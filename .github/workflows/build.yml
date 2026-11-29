@@ -9,6 +9,19 @@ permissions:
   contents: read
 
 jobs:
+  config-version:
+    if: github.event_name == 'pull_request' || github.event.before != '0000000000000000000000000000000000000000'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a version bump for a changed config template
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 tools/check_config_version.py --base "$BASE_SHA"
+
   linux:
     name: Linux ${{ matrix.configuration }}
     runs-on: ubuntu-24.04
@@ -48,6 +61,8 @@ jobs:
         run: cmake --install out/build/linux-${{ matrix.configuration }}
       - name: Verify relocated installed runtime
         run: python tests/bundled_runtime.py --converter out/install/linux-${{ matrix.configuration }}/bin/AudioLibraryToolkit
+      - name: Verify installed config migration
+        run: python tests/config_migration.py out/install/linux-${{ matrix.configuration }}/bin/AudioLibraryToolkit
       - name: Create development package
         if: matrix.configuration == 'release'
         run: python tools/package_application.py --build-dir out/build/linux-release --development
@@ -90,6 +105,8 @@ jobs:
         run: cmake --install out/build/windows-${{ matrix.configuration }}
       - name: Verify relocated installed runtime
         run: python tests/bundled_runtime.py --converter out/install/windows-${{ matrix.configuration }}/bin/AudioLibraryToolkit.exe
+      - name: Verify installed config migration
+        run: python tests/config_migration.py out/install/windows-${{ matrix.configuration }}/bin/AudioLibraryToolkit.exe
       - name: Create development package
         if: matrix.configuration == 'release'
         run: python tools/package_application.py --build-dir out/build/windows-release --development

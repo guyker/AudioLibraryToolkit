@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),
   discoverBackend: () => ipcRenderer.invoke("backend:discover"),
   readBackendConfiguration: () => ipcRenderer.invoke("backend:configuration:read"),
+  checkConfigurationUpgrade: () => ipcRenderer.invoke("backend:configuration:check-upgrade"),
+  migrateConfiguration: (revision) => ipcRenderer.invoke("backend:configuration:migrate", revision),
   validateBackendConfiguration: (revision, patch) =>
     ipcRenderer.invoke("backend:configuration:validate", revision, patch),
   saveBackendConfiguration: (revision, patch) =>

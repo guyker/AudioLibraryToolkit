@@ -2,6 +2,7 @@
 #include "AlbumCollection.h"
 #include "PlatformUtils.h"
 #include "FFmpegRuntime.h"
+#include "DuplicateReview.h"
 
 #include <filesystem>
 #include <fstream>
@@ -10,11 +11,10 @@
 #include <format>
 #include <string>
 #include <algorithm>
+#include <charconv>
 #include <cctype>
-#include <chrono>
 #include <map>
 #include <sstream>
-#include <thread>
 #include <vector>
 #include <set>
 #include <system_error>
@@ -375,6 +375,74 @@ std::string withTrailingNewline(std::string text)
     return text + (text.find("\r\n") != std::string::npos ? "\r\n" : "\n");
 }
 
+std::optional<std::array<unsigned, 3>> configVersionParts(std::string_view text)
+{
+    std::array<unsigned, 3> parts{};
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto dot = text.find('.');
+        const auto part = text.substr(0, dot);
+        if (part.empty() || (part.size() > 1 && part.front() == '0') ||
+            (dot == text.npos) != (i == parts.size() - 1)) return std::nullopt;
+        const auto end = part.data() + part.size();
+        const auto [ptr, ec] = std::from_chars(part.data(), end, parts[i]);
+        if (ec != std::errc{} || ptr != end) return std::nullopt;
+        if (dot != text.npos) text.remove_prefix(dot + 1);
+    }
+    return parts;
+}
+
+bool uniqueKeys(const rapidjson::Value& value)
+{
+    if (value.IsArray()) {
+        for (const auto& item : value.GetArray()) if (!uniqueKeys(item)) return false;
+    }
+    if (!value.IsObject()) return true;
+    std::set<std::string_view> names;
+    for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it) {
+        if (!names.emplace(it->name.GetString(), it->name.GetStringLength()).second ||
+            !uniqueKeys(it->value)) return false;
+    }
+    return true;
+}
+
+bool mergeMissingSettings(rapidjson::Value& installed, const rapidjson::Value& defaults,
+    rapidjson::Value& patch, rapidjson::Document::AllocatorType& allocator,
+    const std::string& prefix, std::string& error)
+{
+    for (auto field = defaults.MemberBegin(); field != defaults.MemberEnd(); ++field) {
+        const auto& member = *field;
+        const auto it = installed.FindMember(member.name);
+        const auto key = prefix + member.name.GetString();
+        rapidjson::Value addition;
+        if (it == installed.MemberEnd()) {
+            const auto* value = &member.value;
+            if (key == "UseAsyncMetadataReads" && installed.HasMember("UseAsyncFFmpegCalls")) {
+                value = &installed["UseAsyncFFmpegCalls"];
+                if (!value->IsBool()) {
+                    error = "Cannot migrate non-boolean UseAsyncFFmpegCalls.";
+                    return false;
+                }
+            }
+            addition.CopyFrom(*value, allocator);
+            installed.AddMember(rapidjson::Value(member.name, allocator), rapidjson::Value(addition, allocator), allocator);
+        } else {
+            auto& value = it->value;
+            if ((value.GetType() != member.value.GetType() && !(value.IsBool() && member.value.IsBool())) ||
+                (member.value.IsInt() && !value.IsInt() && key != "JsonBatchTargetBytes") ||
+                (key == "JsonBatchTargetBytes" && !value.IsUint64())) {
+                error = "Incompatible configuration type for " + key + ".";
+                return false;
+            }
+            if (!value.IsObject()) continue;
+            addition.SetObject();
+            if (!mergeMissingSettings(value, member.value, addition, allocator, key + ".", error)) return false;
+            if (addition.ObjectEmpty()) continue;
+        }
+        patch.AddMember(rapidjson::Value(member.name, allocator), addition, allocator);
+    }
+    return true;
+}
+
 bool validateConfigurationText(const std::string& content, AppSettingsJson& settings, std::string& error)
 {
     if (!settings.loadFromJsonText(content)) {
@@ -471,6 +539,7 @@ bool saveConfigText(const fs::path& path, const std::string& content,
         ~LockCleanup()
         {
             std::error_code ignored;
+            fs::remove(pathForInspection(path / "candidate.json"), ignored);
             fs::remove(pathForInspection(path), ignored);
         }
     } lockCleanup{ lockPath };
@@ -483,21 +552,19 @@ bool saveConfigText(const fs::path& path, const std::string& content,
         error = "Configuration changed before the save could be committed. Reload it before applying edits.";
         return false;
     }
-    const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-        "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-    auto temporary = path;
-    temporary += ".tmp." + suffix;
+    const auto temporary = lockPath / "candidate.json";
     auto backup = path;
     backup += ".bak";
-    {
-        std::ofstream output(pathForInspection(temporary), std::ios::binary | std::ios::trunc);
-        output.write(content.data(), static_cast<std::streamsize>(content.size()));
-        output.flush();
-        if (!output) {
-            error = "Cannot write temporary configuration file.";
-            fs::remove(pathForInspection(temporary), ec);
-            return false;
-        }
+    const auto backupFile = pathForInspection(backup);
+    if (currentExists && fs::exists(fs::symlink_status(backupFile)) &&
+        (!fs::is_regular_file(backupFile) || PlatformUtils::IsLinkOrReparsePoint(backup) ||
+            fs::hard_link_count(backupFile) != 1)) {
+        error = "Cannot replace a linked or non-regular configuration backup.";
+        return false;
+    }
+    if (!PlatformUtils::WriteNewTextFile(temporary, content, ec)) {
+        error = "Cannot create temporary configuration: " + ec.message();
+        return false;
     }
     if (currentExists) {
         fs::copy_file(pathForInspection(path), pathForInspection(backup),
@@ -847,6 +914,112 @@ bool AppSettingsJson::ReadConfigurationSnapshot(
     return true;
 }
 
+bool AppSettingsJson::UpgradeConfiguration(const std::optional<fs::path>& explicitConfigPath,
+    const std::optional<std::string>& expectedRevision, std::string& result, std::string& error)
+{
+    const auto path = ResolveConfigPath(explicitConfigPath, error);
+    if (path.empty()) return false;
+    bool exists = false;
+    std::string original;
+    if (!readConfigText(path, exists, original, error)) return false;
+    if (!exists) {
+        error = "No installed configuration at " + CommonUtils::path_to_utf8(path) +
+            ". Create a default configuration first.";
+        return false;
+    }
+    const auto revision = configRevisionFor(original);
+    if (expectedRevision && *expectedRevision != revision) {
+        error = "Configuration changed since the upgrade check. Reload it and check again.";
+        return false;
+    }
+    const auto templatePath = FindDefaultConfigTemplate();
+    if (!templatePath) {
+        error = "The installed config.default.json is missing. Reinstall the toolkit.";
+        return false;
+    }
+    auto text = readConfigTemplate(*templatePath, error);
+    if (!text) {
+        error = "Installed config.default.json " + error + ".";
+        return false;
+    }
+    rapidjson::Document defaults, builtin, installed;
+    defaults.Parse<rapidjson::kParseCommentsFlag>(text->data(), text->size());
+    builtin.Parse(GetDefaultSettings().toJsonString().c_str());
+    if (text->find('\0') != std::string::npos || defaults.HasParseError() || !uniqueKeys(defaults) || defaults != builtin) {
+        error = "Installed template does not match this toolkit's configuration defaults. Reinstall it.";
+        return false;
+    }
+    installed.Parse<rapidjson::kParseCommentsFlag>(original.data(), original.size());
+    if (original.find('\0') != std::string::npos || installed.HasParseError() ||
+        !installed.IsObject() || !uniqueKeys(installed)) {
+        error = "Installed configuration must be a JSONC object with unique keys.";
+        return false;
+    }
+    const bool versioned = installed.HasMember("Version");
+    if (versioned && !installed["Version"].IsString()) {
+        error = "Installed Version must be a string.";
+        return false;
+    }
+    const std::string version = versioned
+        ? std::string(installed["Version"].GetString(), installed["Version"].GetStringLength()) : "unversioned";
+    const auto sourceVersion = configVersionParts(version);
+    const auto targetVersion = configVersionParts(ConfigVersion);
+    if (!targetVersion || (versioned && (!sourceVersion || sourceVersion->front() != targetVersion->front() ||
+            *sourceVersion > *targetVersion))) {
+        error = "Unsupported installed configuration version " + version + "; refusing to overwrite or downgrade.";
+        return false;
+    }
+    rapidjson::Document patch(rapidjson::kObjectType);
+    auto& allocator = installed.GetAllocator();
+    if (!mergeMissingSettings(installed, defaults, patch, allocator, "", error)) return false;
+    if (versioned && version != ConfigVersion) {
+        patch.AddMember("Version", rapidjson::StringRef(ConfigVersion), allocator);
+        installed["Version"].SetString(rapidjson::StringRef(ConfigVersion));
+    }
+    std::string candidate;
+    if (!patchJsonObject(original, patch, candidate)) {
+        error = "Cannot safely merge the template into this configuration.";
+        return false;
+    }
+    rapidjson::Document merged;
+    merged.Parse<rapidjson::kParseCommentsFlag>(candidate.data(), candidate.size());
+    if (merged.HasParseError() || merged != installed) {
+        error = "Merged file does not contain the expected configuration; nothing was saved.";
+        return false;
+    }
+    auto settings = GetDefaultSettings();
+    if (!validateConfigurationText(candidate, settings, error)) return false;
+    if (!expectedRevision) {
+        rapidjson::Document status(rapidjson::kObjectType);
+        auto& alloc = status.GetAllocator();
+        status.AddMember("path", rapidjson::Value(CommonUtils::path_to_utf8(path).c_str(), alloc), alloc);
+        status.AddMember("revision", rapidjson::Value(revision.c_str(), alloc), alloc);
+        status.AddMember("installedVersion", rapidjson::Value(version.c_str(), alloc), alloc);
+        status.AddMember("targetVersion", rapidjson::StringRef(ConfigVersion), alloc);
+        status.AddMember("needsMigration", !patch.ObjectEmpty(), alloc);
+        result = serializeJsonValue(status);
+        return true;
+    }
+    if (!patch.ObjectEmpty()) {
+        const auto target = fs::canonical(pathForInspection(path));
+        if (PlatformUtils::IsLinkOrReparsePoint(path) || fs::equivalent(target, pathForInspection(*templatePath))) {
+            error = "Cannot migrate a linked config or the shipped template itself.";
+            return false;
+        }
+        for (const auto& media : settings.MediaDirectoryList) {
+            if (media.mediaPath.empty()) continue;
+            const auto library = fs::weakly_canonical(pathForInspection(fs::absolute(CommonUtils::path_from_utf8(media.mediaPath))));
+            if (DuplicateReview::IsSameOrChildPath(target, library)) {
+                error = "Cannot write a config or backup inside a configured source library.";
+                return false;
+            }
+        }
+        if (!saveConfigText(path, candidate, revision, error)) return false;
+    }
+    result = snapshotJson(path, true, configRevisionFor(candidate), settings);
+    return true;
+}
+
 bool AppSettingsJson::ApplyConfigurationPatch(
     const std::optional<fs::path>& explicitConfigPath, const std::string& expectedRevision,
     const std::string& patchJson, bool persist, std::string& snapshot, std::string& errorMessage)
@@ -868,6 +1041,17 @@ bool AppSettingsJson::ApplyConfigurationPatch(
         errorMessage = "Configuration patch must be a valid JSON object.";
         return false;
     }
+    const auto base = exists ? original : GetDefaultSettings().toJsonString();
+    if (patchDocument.HasMember("Version")) {
+        // Older clients may echo unchanged fields; only migration may advance the stored Version.
+        rapidjson::Document saved;
+        saved.Parse<rapidjson::kParseCommentsFlag>(base.data(), base.size());
+        if (saved.HasParseError() || !saved.IsObject() || !saved.HasMember("Version") ||
+            saved["Version"] != patchDocument["Version"]) {
+            errorMessage = "Version is managed by configuration migration, not a settings patch.";
+            return false;
+        }
+    }
     std::set<std::string> patchKeys;
     for (auto member = patchDocument.MemberBegin(); member != patchDocument.MemberEnd(); ++member) {
         if (!patchKeys.emplace(member->name.GetString(), member->name.GetStringLength()).second) {
@@ -880,7 +1064,6 @@ bool AppSettingsJson::ApplyConfigurationPatch(
         return false;
     }
 
-    const auto base = exists ? original : GetDefaultSettings().toJsonString();
     std::string candidate;
     if (!patchJsonObject(base, patchDocument, candidate)) {
         errorMessage = "Configuration could not be safely updated; the original file was not changed.";

@@ -5,7 +5,8 @@ Status: experimental
 ## Behaviour
 External applications and automation launch the executable with `--worker` and exchange versioned UTF-8 JSON Lines.
 The toolkit supports conversion, scan, duplicate detection/quarantine, SQLite import, repair, template-based default
-configuration initialization, and revision-checked configuration read/validate/save. It validates requests and remains
+configuration initialization, revision-checked configuration read/validate/save, and explicit configuration
+upgrade checks and migration (F-007). It validates requests and remains
 authoritative for filesystem safety, audio verification and output
 installation. It has no graphical, client-source or JavaScript runtime dependency.
 The worker uses the same bundled FFmpeg policy as CLI/menu (F-013); startup library diagnostics stay on stderr.

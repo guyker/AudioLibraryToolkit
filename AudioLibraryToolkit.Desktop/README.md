@@ -23,7 +23,9 @@ the UI and TypeScript worker client, not the C++ backend or FFmpeg.
 
 In the app's Settings, choose or discover a separately built `AudioLibraryToolkit` executable. Optionally select its
 config file. Settings can load and edit an existing backend configuration or explicitly create an editable default
-from the backend's shipped template, without overwriting an existing file. Conversion and repair show non-mutating
+from the backend's shipped template, without overwriting an existing file. After a toolkit upgrade, open
+**Settings > Backend connection**, load the existing configuration, and choose **Check for configuration update**.
+The check shows whether an update is needed; confirm to migrate or cancel to leave the file alone. Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
 lets you open each matching album's folder, select albums and confirm a copy-only quarantine. The app never deletes albums.
 

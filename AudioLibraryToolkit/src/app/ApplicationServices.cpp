@@ -67,6 +67,18 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             std::cout << "Default configuration created at " << pathToUtf8(path) << ".\n";
             return 0;
         }
+        if (options.action == CommandAction::CheckConfigurationUpgrade ||
+            options.action == CommandAction::MigrateConfiguration) {
+            std::string result, error;
+            if (!AppSettingsJson::UpgradeConfiguration(explicitConfigPath,
+                    options.action == CommandAction::MigrateConfiguration ? std::optional{options.configRevision}
+                        : std::nullopt, result, error)) {
+                std::cerr << "Configuration upgrade error: " << error << '\n';
+                return 1;
+            }
+            std::cout << result;
+            return 0;
+        }
         if (options.action == CommandAction::ReadConfiguration) {
             std::string snapshot;
             std::string error;

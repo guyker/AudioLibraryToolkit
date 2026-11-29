@@ -61,6 +61,12 @@ directly. The explicit worker `initializeDefaultConfig` operation instead create
 shipped commented template when valid, or built-in defaults otherwise; it never presets library/output paths or
 overwrites an existing file.
 
+After upgrading, run the installed `bin/migrate_config.py` to merge the shipped template into the per-user
+config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
+Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
+value. The version advances only with a successful, revision-checked replacement and backup (K-082).
+An invalid or newer file is not downgraded. Normal startup does not migrate files.
+
 ## Entry points
 - `app/AppSettings.cpp#AppSettingsJson::LoadForCommandLine` (CLI), `app/AppSettings.cpp#AppSettingsJson::AppSetting` (menu),
   both through `app/AppSettings.cpp#AppSettingsJson::LoadWithDefaults`
@@ -73,6 +79,9 @@ overwrites an existing file.
 - K-061 per-user configuration and explicit required paths
 
 ## Acceptance checks
+- [x] A check leaves the config and backup untouched; applying an upgrade adds missing nested settings and
+      changes `Version` together. Repeating it on a current file does not replace the backup. A stale revision,
+      incompatible type, duplicate key or unsupported version leaves the original intact.
 - [ ] `--config missing.json` exits non-zero with a clear message.
 - [ ] First interactive setup asks for an output directory and existing input library and saves them.
 - [ ] Unicode and long paths entered on Windows are saved without corruption.

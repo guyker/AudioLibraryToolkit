@@ -45,6 +45,8 @@ Logs never open automatically; previews and failures point to them from the stat
   external capabilities, not private backend code.
 
 ## Acceptance checks
+- [x] Checking for a config update never applies it without confirmation. A current file or cancelled
+      prompt is left alone; confirming a matching check sends its revision and refreshes the editors.
 - [x] `npm test` and `npm run build` succeed without backend source.
 - [x] An unpacked Windows package includes the renderer and Node client but no native toolkit executable or
       toolkit FFmpeg SDK/tools.

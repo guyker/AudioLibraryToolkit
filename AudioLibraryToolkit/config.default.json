@@ -1,5 +1,5 @@
 {
-  "Version": "1.0.0",
+  "Version": "1.1.0",
   "OutDirectory": "",
   "DatabaseFileName": "all_albums.db",
   "FLACSettings": {
@@ -55,12 +55,13 @@
   // Duplicate track durations match within max(DuplicateDurationToleranceSeconds,
   // SizeMatchPercentageThreshold % of the longer track).
   "SizeMatchPercentageThreshold": 1,
-  "DuplicateDurationToleranceSeconds": 2,
+  "DuplicateDurationToleranceSeconds": 2.0,
   // Opt-in duplicate matching: similar names (same artists), ignoring edition text, partial track lists.
   "DuplicateFuzzyNames": false,
   "DuplicateStripEditionText": false,
   "DuplicatePartialMatches": false,
   "DuplicatePartialMinCoverage": 80,
   "RecursionDirectorySearchDepth": 10,
-  "AlbumsSplitThreshold": 2000
+  "AlbumsSplitThreshold": 2000,
+  "JsonBatchTargetBytes": 0
 }

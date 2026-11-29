@@ -26,3 +26,17 @@ export function buildConfigurationPatch(snapshotConfiguration, draft, text) {
   }
   return patch;
 }
+
+export async function checkConfigurationUpgrade(bridge, loaded, confirm) {
+  const check = await bridge.checkConfigurationUpgrade();
+  if (check.path !== loaded.path || check.revision !== loaded.revision)
+    throw new Error("The configuration changed. Reload it before checking again.");
+  if (!check.needsMigration)
+    return { message: `Configuration is up to date (${check.targetVersion}).` };
+  const description = `Configuration update: ${check.installedVersion} to ${check.targetVersion}.`;
+  if (!confirm(`${description}\n\nMigrate ${check.path} now? Existing settings are kept. ` +
+      `The previous file will be saved to ${check.path}.bak.`))
+    return { message: `${description} No changes made.` };
+  const snapshot = await bridge.migrateConfiguration(check.revision);
+  return { snapshot, message: `Migrated to ${snapshot.configuration.Version}. Backup: ${snapshot.path}.bak` };
+}

@@ -12,7 +12,8 @@ export type WorkerOperation =
   | "repair";
 
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
-  "readConfiguration" | "validateConfiguration" | "saveConfiguration";
+  "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
+  "checkConfigurationUpgrade" | "migrateConfiguration";
 
 export type TagIssueKind =
   | "emptyValues"

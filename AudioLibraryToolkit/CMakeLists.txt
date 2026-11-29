@@ -80,10 +80,13 @@ add_executable(AudioLibraryToolkit
     src/app/WorkerProtocol.cpp)
 target_link_libraries(AudioLibraryToolkit PRIVATE AudioLibraryToolkitCore)
 # Stage the first-run configuration template beside the built executable.
+set_property(TARGET AudioLibraryToolkit APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/config.default.json" "${PROJECT_SOURCE_DIR}/tools/migrate_config.py")
 add_custom_command(TARGET AudioLibraryToolkit POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/config.default.json"
-        "$<TARGET_FILE_DIR:AudioLibraryToolkit>/config.default.json"
+        "${PROJECT_SOURCE_DIR}/tools/migrate_config.py"
+        "$<TARGET_FILE_DIR:AudioLibraryToolkit>"
     VERBATIM)
 
 foreach(_target IN ITEMS sqlite3 AudioLibraryToolkitCore AudioLibraryToolkit)

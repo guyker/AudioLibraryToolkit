@@ -335,6 +335,20 @@ the executable and `cmake --install` places in `share/AudioLibraryToolkit`; its 
 settings. If the template is missing or invalid, a warning is shown and built-in defaults are written instead. The
 source copy is `AudioLibraryToolkit\config.default.json`.
 
+**After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
+
+```text
+python bin\migrate_config.py --check
+python bin\migrate_config.py
+```
+
+Use `bin/migrate_config.py` on Linux. `--check` does not write the config. Omit it to add missing
+template keys and advance `Version` in one validated save; the original is kept as `config.json.bak`.
+Existing choices (including arrays), unknown keys and existing comments are retained. Rerunning on a
+complete, current file does nothing. Use `--config <file>` for a non-default configuration, or
+`--backend <executable>` when running `tools/migrate_config.py` from a checkout. Migration does not
+perform first-time setup or silently overwrite invalid or newer configs.
+
 ## Headless interface
 
 Other applications can launch `AudioLibraryToolkit --worker` and exchange versioned UTF-8 JSON Lines over stdin/stdout.

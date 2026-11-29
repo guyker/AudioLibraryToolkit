@@ -135,11 +135,12 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
+	static constexpr const char* ConfigVersion = "1.1.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
 
-	std::string Version{ "1.0.0" };
+	std::string Version{ ConfigVersion };
 	
 	std::string OutDirectory{};
 	std::string DatabaseFileName{};
@@ -205,6 +206,8 @@ struct AppSettingsJson
 		const std::optional<std::filesystem::path>& explicitConfigPath, std::string& errorMessage);
 	static bool ReadConfigurationSnapshot(const std::optional<std::filesystem::path>& explicitConfigPath,
 		std::string& snapshotJson, std::string& errorMessage);
+	static bool UpgradeConfiguration(const std::optional<std::filesystem::path>& explicitConfigPath,
+		const std::optional<std::string>& expectedRevision, std::string& result, std::string& error);
 	static bool ApplyConfigurationPatch(const std::optional<std::filesystem::path>& explicitConfigPath,
 		const std::string& expectedRevision, const std::string& patchJson, bool persist,
 		std::string& snapshotJson, std::string& errorMessage);
@@ -213,7 +216,7 @@ struct AppSettingsJson
 	{
 		AppSettingsJson appSettingsJson
 		{	
-			"1.0.0",
+			ConfigVersion,
 			"",
 			AppSettingsJson::DefaultDatabaseFileName,
 			1,

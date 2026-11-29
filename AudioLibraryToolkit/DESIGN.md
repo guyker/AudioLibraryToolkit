@@ -662,6 +662,19 @@ Windows setup reads console paths as UTF-16 and converts them to UTF-8 before va
 Defaults contain no libraries or output path. The menu rejects an incomplete existing file; CLI operations take
 their explicit input and require `OutDirectory` or `--output-dir`, except duplicate reporting, which needs no output
 root. Existing incomplete files are not changed automatically.
+
+`Version` identifies the on-disk configuration format, not the executable or worker protocol.
+`AppSettingsJson::UpgradeConfiguration` compares the raw JSONC object (not the defaults-overlaid read snapshot)
+with the installed template. Check constructs and validates the candidate without writing. Explicit migration
+adds missing object members, preserves arrays and existing values, carries `UseAsyncFFmpegCalls` into
+`UseAsyncMetadataReads` if needed, and installs the new version and changes together using the revision-checked
+config save and `.bak` recovery copy. Additive migrations accept unversioned files and earlier numeric
+`major.minor.patch` versions with the same major; `1.1.0` can also complete
+a partially populated `1.1.0` file. Unknown versions, duplicate keys, incompatible types and mismatched or
+missing templates are errors, never grounds for first-run fallback. A complete current file is not rewritten.
+Every change to `config.default.json` requires a higher `Version`, matching built-in defaults, and migration
+coverage for the previously shipped version. A rename or type change needs an explicit rule, not a guessed
+conversion. `tools/check_config_version.py --base <revision>` checks the version bump on pull requests and pushes to main.
 `MediaDirectoryList` entries must be objects; `isActive` must be boolean and `mediaPath` a string when present; an
 active entry requires a non-empty `mediaPath` (an empty path would resolve to the working directory). Violations
 fail configuration loading.

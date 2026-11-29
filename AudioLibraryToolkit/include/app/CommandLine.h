@@ -18,6 +18,8 @@ enum class CommandAction
     InitializeConfig,
     InitializeDefaultConfig,
     ReadConfiguration,
+    CheckConfigurationUpgrade,
+    MigrateConfiguration,
     ValidateConfiguration,
     SaveConfiguration
 };

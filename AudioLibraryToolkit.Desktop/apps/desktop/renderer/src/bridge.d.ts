@@ -38,6 +38,10 @@ interface AudioLibraryBridge {
   pickFile(kind: "backend" | "config"): Promise<string | null>;
   discoverBackend(): Promise<string | null>;
   readBackendConfiguration(): Promise<BackendConfigurationSnapshot>;
+  checkConfigurationUpgrade(): Promise<{
+    path: string; revision: string; installedVersion: string; targetVersion: string; needsMigration: boolean;
+  }>;
+  migrateConfiguration(revision: string): Promise<BackendConfigurationSnapshot>;
   validateBackendConfiguration(
     revision: string,
     patch: Record<string, unknown>,

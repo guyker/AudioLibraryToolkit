@@ -148,6 +148,13 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
     else if (operation == "readConfiguration") {
         options.action = CommandAction::ReadConfiguration;
     }
+    else if (operation == "checkConfigurationUpgrade") {
+        options.action = CommandAction::CheckConfigurationUpgrade;
+    }
+    else if (operation == "migrateConfiguration") {
+        options.action = CommandAction::MigrateConfiguration;
+        if (!getString(params, "configRevision", options.configRevision, true, error)) return false;
+    }
     else if (operation == "validateConfiguration") {
         options.action = CommandAction::ValidateConfiguration;
     }
@@ -324,7 +331,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         for (const auto* capability : std::array{
                 "convert", "scan", "duplicates", "databaseImport", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
-                "saveConfiguration" }) {
+                "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration" }) {
             writer.String(capability);
         }
         writer.EndArray();

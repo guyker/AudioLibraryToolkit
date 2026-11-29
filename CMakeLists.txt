@@ -117,6 +117,7 @@ install(TARGETS AudioLibraryToolkit
 # The executable finds this template at <bindir>/../share/AudioLibraryToolkit with the default layout.
 install(FILES AudioLibraryToolkit/config.default.json
     DESTINATION "${CMAKE_INSTALL_DATADIR}/AudioLibraryToolkit")
+install(FILES tools/migrate_config.py DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 install(FILES LICENSE THIRD_PARTY_NOTICES.md
     DESTINATION "${CMAKE_INSTALL_DOCDIR}")

@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   buildConfigurationPatch,
+  checkConfigurationUpgrade,
   complexConfigurationKeys,
   configurationEditorState,
 } from "../renderer/src/configurationEditor.mjs";
@@ -61,4 +62,28 @@ test("invalid JSON in an editor throws, so nothing is sent", () => {
     () => buildConfigurationPatch(configuration, draft, { ...text, MediaDirectoryList: "[" }),
     SyntaxError,
   );
+});
+
+test("upgrade writes only after a matching check and confirmation; refreshes from the saved snapshot", async () => {
+  const loaded = { path: "user.json", revision: "old" };
+  const snapshot = { ...loaded, revision: "new", configuration: { Version: "1.1.0" } };
+  const status = { ...loaded, installedVersion: "1.0.0", targetVersion: "1.1.0", needsMigration: true };
+  const revisions = [];
+  const bridge = {
+    checkConfigurationUpgrade: async () => status,
+    migrateConfiguration: async (revision) => { revisions.push(revision); return snapshot; },
+  };
+  assert.match((await checkConfigurationUpgrade(bridge, loaded, () => false)).message, /No changes made/);
+  await assert.rejects(checkConfigurationUpgrade(bridge, { ...loaded, revision: "stale" }, assert.fail), /Reload/);
+  await assert.rejects(checkConfigurationUpgrade(bridge, { ...loaded, path: "other.json" }, assert.fail), /Reload/);
+  status.needsMigration = false;
+  assert.match((await checkConfigurationUpgrade(bridge, loaded, assert.fail)).message, /up to date/);
+  assert.deepEqual(revisions, []);
+  status.needsMigration = true;
+  const saved = await checkConfigurationUpgrade(bridge, loaded, (prompt) => {
+    assert.match(prompt, /user\.json\.bak/);
+    return true;
+  });
+  assert.deepEqual(saved.snapshot, snapshot);
+  assert.deepEqual(revisions, ["old"]);
 });

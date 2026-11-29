@@ -90,5 +90,7 @@ Read applicable scoped instructions and owning design documents before edits. Fo
 `.github/instructions/knowledge-protocol.instructions.md` for knowledge lookup, recording and post-change maintenance.
 For code changes, assess whether important behaviour, design, contracts, schemas or risks changed; update the
 relevant DESIGN and feature entries only when needed. Do not create change-history entries for routine edits.
+When changing `AudioLibraryToolkit/config.default.json`, increment its `Version`, align the native defaults,
+and verify migration from the preceding template (F-007). The executable and protocol versions are independent.
 For material or uncertain impact, `python tools\doc_impact.py --details` helps locate candidate documents; it is
 advisory, not a substitute for review.

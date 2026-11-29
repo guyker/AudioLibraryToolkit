@@ -24,6 +24,8 @@ checks, collision handling, and output safety rules remain authoritative.
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
 | `initializeDefaultConfig` | none | `configPath` |
 | `readConfiguration` | none | `configPath` |
+| `checkConfigurationUpgrade` | none | `configPath` |
+| `migrateConfiguration` | `configRevision` from the check | `configPath` |
 | `validateConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
 | `saveConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
 
@@ -76,6 +78,14 @@ defaults otherwise) and refuses to overwrite an existing file. Replacing an exis
 unknown keys, keeps unchanged text, atomically replaces the file, and retains the prior file as `<config>.bak`. The
 backend owns the serialization and validation; clients should not write the file directly.
 
+`checkConfigurationUpgrade` checks an **existing** file against the selected executable's shipped
+template without writing. Its JSON output contains `path`, `revision`, `installedVersion` (`"unversioned"`
+if absent), `targetVersion`, and `needsMigration`. Missing template keys can require migration even at the
+same version. `migrateConfiguration` recomputes and validates the merge, checks `configRevision`, and returns
+a normal saved configuration snapshot. Preserve the checked target and revision when confirming. Unknown
+versions, invalid inputs or stale revisions fail without replacing the file. The `.bak` is refreshed only
+when the file changes. `Version` is managed by migration; a normal patch may echo but not change it.
+
 Duplicate review is a two-request flow: run `duplicates` with a new `reportPath`, inspect the schema-v1 report, then
 send selected album paths in `duplicateQuarantinePaths`. The backend recomputes the groups and validates the choices
 against the current scan. Quarantine requires `outputDirectory` (or configured `OutDirectory`) and at least one active
@@ -87,7 +97,8 @@ The report shape is defined by the [duplicate-report v1 JSON Schema](../schemas/
 
 The worker first emits a `ready` event with `protocolVersion` and the supported operation names in `capabilities`:
 `convert`, `scan`, `duplicates`, `databaseImport`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
-`readConfiguration`, `validateConfiguration`, and `saveConfiguration`. Clients must check that the requested operation
+`readConfiguration`, `validateConfiguration`, `saveConfiguration`, `checkConfigurationUpgrade`, and
+`migrateConfiguration`. Clients must check that the requested operation
 is advertised before writing its request; a v1 worker may support only a subset. For each accepted request
 it emits `started`, zero or more `progress` and `output` events, then `completed`. Invalid or unsupported requests
 emit `error` with a message and do not start an operation. Every subsequent event carries the request's `requestId`.

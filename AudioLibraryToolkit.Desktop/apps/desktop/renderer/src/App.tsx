@@ -11,6 +11,7 @@ import type { BackendConfigurationSnapshot } from "./bridge";
 import { LogViewer, latestLogLine } from "./LogViewer";
 import {
   buildConfigurationPatch,
+  checkConfigurationUpgrade,
   complexConfigurationKeys,
   configurationEditorState,
 } from "./configurationEditor.mjs";
@@ -118,7 +119,7 @@ const configurationGroups: Record<string, string[]> = {
     "ExtraAudioQualityMetrics", "AlbumsSplitThreshold", "JsonBatchTargetBytes",
     "RecursionDirectorySearchDepth",
   ],
-  Advanced: ["Version", "LogLevel"],
+  Advanced: ["LogLevel"],
 };
 
 function mediaLibraryPath(configuration: Record<string, unknown>): string {
@@ -223,6 +224,7 @@ export function App() {
   const [configurationText, setConfigurationText] = useState<Record<string, string>>({});
   const [configurationTab, setConfigurationTab] = useState("Library & paths");
   const [configurationMessage, setConfigurationMessage] = useState("");
+  const [checkingUpgrade, setCheckingUpgrade] = useState(false);
   const [discoveringBackend, setDiscoveringBackend] = useState(false);
   const [options, setOptions] = useState<Record<string, string | boolean | number>>({
     target: "flac",
@@ -508,6 +510,25 @@ export function App() {
     } catch (error) {
       setConfigurationSnapshot(null);
       setConfigurationMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function checkBackendUpgrade() {
+    if (!configurationSnapshot?.exists) return;
+    setCheckingUpgrade(true);
+    try {
+      if (Object.keys(buildConfigurationPatch(configurationSnapshot.configuration,
+          configurationDraft, configurationText)).length) {
+        throw new Error("Save or reload your unsaved backend settings before migration.");
+      }
+      const { message, snapshot } = await checkConfigurationUpgrade(window.audioLibrary,
+        configurationSnapshot, (prompt) => window.confirm(prompt));
+      if (snapshot) showConfigurationSnapshot(snapshot);
+      setConfigurationMessage(message);
+    } catch (error) {
+      setConfigurationMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCheckingUpgrade(false);
     }
   }
 
@@ -816,7 +837,7 @@ export function App() {
         )}
 
         {screen === "settings" ? (
-          <section className="settings-page">
+          <section className="settings-page" inert={checkingUpgrade}>
             <div className="section-heading">
               <h2>Application settings</h2>
               <p>The desktop keeps its connection preferences separately. Backend settings are read and edited in place.</p>
@@ -884,6 +905,11 @@ export function App() {
                     type="button"
                   >
                     Create with backend defaults
+                  </button>
+                  <button className="quiet-button" type="button" onClick={() => void checkBackendUpgrade()}
+                    disabled={!configurationSnapshot?.exists || discoveringBackend ||
+                      settingsDraft.backendPath !== settings.backendPath || settingsDraft.configPath !== settings.configPath}>
+                    {checkingUpgrade ? "Checking configuration..." : "Check for configuration update"}
                   </button>
                   <button className="primary-button" onClick={() => void saveSettings()} type="button">
                     Save desktop settings

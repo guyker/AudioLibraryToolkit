@@ -3678,6 +3678,8 @@ const char* workerOperationName(CommandAction action)
     case CommandAction::DatabaseImport: return "db import";
     case CommandAction::InitializeDefaultConfig: return "initialize default config";
     case CommandAction::ReadConfiguration: return "read configuration";
+    case CommandAction::CheckConfigurationUpgrade: return "check configuration upgrade";
+    case CommandAction::MigrateConfiguration: return "migrate configuration";
     case CommandAction::ValidateConfiguration: return "validate configuration";
     case CommandAction::SaveConfiguration: return "save configuration";
     default: return "unknown";

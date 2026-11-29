@@ -19,7 +19,7 @@ bool isBlankPath(const std::string& value)
 
 const std::string kConfigurationHelp =
     "Configuration keys (CLI input and output paths override the configured paths):\n"
-    "  Version (string, default 1.0.0): informational config value; --version reports the executable version.\n"
+    "  Version (string): configuration template revision, managed by migration; --version reports the executable version.\n"
     "  OutDirectory (path): required output root unless --output-dir is supplied.\n"
     "  DatabaseFileName (string, default all_albums.db): legacy value; db import uses a library-named database.\n"
     "  FLACSettings.ffmpeg_exe_name (string, default bundled): bundled encoder; an absolute path opts into an external encoder with a warning. No PATH lookup.\n"

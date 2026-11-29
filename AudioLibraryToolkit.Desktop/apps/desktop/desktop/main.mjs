@@ -174,18 +174,20 @@ async function discoverBackend() {
 async function runConfigurationOperation(operation, revision, patch) {
   const settings = await getSettings();
   if (!settings.backendPath) throw new Error("Choose or discover the AudioLibraryToolkit executable first.");
-  if (!["readConfiguration", "validateConfiguration", "saveConfiguration"].includes(operation)) {
+  if (!["readConfiguration", "validateConfiguration", "saveConfiguration",
+        "checkConfigurationUpgrade", "migrateConfiguration"].includes(operation)) {
     throw new TypeError("Unsupported configuration operation.");
   }
   const parameters = {
     ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
   };
-  if (operation !== "readConfiguration") {
-    if (typeof revision !== "string" || !revision ||
-        typeof patch !== "object" || patch === null || Array.isArray(patch)) {
-      throw new TypeError("A configuration revision and settings object are required.");
-    }
+  if (["migrateConfiguration", "validateConfiguration", "saveConfiguration"].includes(operation)) {
+    if (typeof revision !== "string" || !revision) throw new TypeError("A configuration revision is required.");
     parameters.configRevision = revision;
+  }
+  if (operation === "validateConfiguration" || operation === "saveConfiguration") {
+    if (typeof patch !== "object" || patch === null || Array.isArray(patch))
+      throw new TypeError("A configuration patch object is required.");
     parameters.configurationPatch = JSON.stringify(patch);
   }
   const result = await new WorkerClient(settings.backendPath).run({ operation, parameters });
@@ -269,6 +271,9 @@ ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("backend:discover", discoverBackend);
 ipcMain.handle("backend:configuration:read", () => runConfigurationOperation("readConfiguration"));
+ipcMain.handle("backend:configuration:check-upgrade", () => runConfigurationOperation("checkConfigurationUpgrade"));
+ipcMain.handle("backend:configuration:migrate", (_event, revision) =>
+  runConfigurationOperation("migrateConfiguration", revision));
 ipcMain.handle("backend:configuration:validate", (_event, revision, patch) =>
   runConfigurationOperation("validateConfiguration", revision, patch));
 ipcMain.handle("backend:configuration:save", (_event, revision, patch) =>

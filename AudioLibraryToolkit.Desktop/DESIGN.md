@@ -43,6 +43,10 @@ require a reload. Grouped tabs expose all backend-serialized settings. Load, cre
 rebuild the editors from the snapshot the backend returned, and a save sends only the settings the user changed. The
 backend preserves comments and unknown keys, merges nested settings objects member by member, replaces an edited list
 as a whole (comments inside that list are lost) and remains responsible for validation and safe file replacement.
+In Backend connection, **Check for configuration update** calls the
+selected worker for the loaded file. A matching path and revision plus explicit confirmation are required
+before migration; the returned snapshot refreshes the editors. An unavailable capability or stale revision
+is an error, not an up-to-date result. The client never invokes Python or edits the file itself.
 Operation forms prefill the configured source path and send the selected input explicitly; catalog JSON inputs remain
 separate from audio-library inputs. An unchanged output root is omitted from ordinary operation requests; a changed
 output override is sent, and the separate quarantine request sends its required output root.
