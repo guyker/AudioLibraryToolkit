@@ -3412,6 +3412,8 @@ constexpr std::array<MenuEntry, 6> MenuEntries{ {
         "              are copied, with all files in those folders retained unchanged otherwise.\n"
         "      Metadata and stream integrity support off/detect/fix. Container and strict full decode\n"
         "      support off/detect. Detect only reports findings; integrity fixes require PCM proof.\n"
+        "      MP3 stream fixes remove only unframed edge bytes; Xing/Info/VBRI prefixes stay for review.\n"
+        "      Audio fixes change file bytes but never decoded audio.\n"
         "      Type CATEGORIES at the overwrite prompt to change the configured modes for this run.\n"
         "      Non-redundant, conflicting or unreadable metadata is left unchanged for manual review.\n"
         "      repair-report.json records findings, applied rules and installation states.\n"

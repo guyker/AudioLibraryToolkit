@@ -171,11 +171,12 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         });
     add_config_option(repair, options);
     repair->footer(command_footer(
-        "Detect reports findings without making edits. Metadata fixes preserve the copied audio byte range. Integrity fixes may change file bytes but require proof of unchanged compressed frames and decoded PCM, even with --decode-mode off. Container and full-decode checks never make edits. Redundant MP3 ID3v1 tags are kept by default; --remove-id3v1 requires metadata fix mode. --dry-run prints a complete JSON report without writing repair output. Only affected folders are copied; sources are never modified. Findings needing review exit with code 1. Existing destinations fail unless --overwrite is supplied.",
+        "Detect reports findings without making edits. Metadata fixes preserve the copied audio byte range. Integrity fixes may change file bytes but never decoded audio; they require strict PCM proof even with --decode-mode off. MP3 edge rules remove only unframed leading/trailing bytes; a leading Xing/Info/VBRI carrier remains for review. Container and full-decode checks never make edits. Redundant MP3 ID3v1 tags are kept by default; --remove-id3v1 requires metadata fix mode. --dry-run prints a complete JSON report without writing repair output. Only affected folders are copied; sources are never modified. Findings needing review exit with code 1. Existing destinations fail unless --overwrite is supplied.",
         "  AudioLibraryToolkit repair \"D:\\Music\"\n"
         "  AudioLibraryToolkit repair \"D:\\Music\" --output-dir \"E:\\Repaired\"\n"
         "  AudioLibraryToolkit repair \"D:\\Music\" --rules flac.duplicate-comments,mp3.redundant-id3v1\n"
-        "  AudioLibraryToolkit repair \"D:\\Music\" --integrity-mode fix --rules flac.trailing-data --dry-run"));
+        "  AudioLibraryToolkit repair \"D:\\Music\" --integrity-mode fix --rules flac.trailing-data --dry-run\n"
+        "  AudioLibraryToolkit repair \"D:\\Music\" --integrity-mode fix --rules mp3.leading-data,mp3.trailing-data"));
     repair->callback([&options] {
         options.action = CommandAction::Repair;
         // Old CLI scripts consume progress as well as a schema-2 JSON line. Workers never opt in.

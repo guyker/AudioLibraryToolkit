@@ -13,7 +13,9 @@ No protocol fields are added: explicit encoder overrides remain configuration se
 
 Worker requests and CLI commands share typed application-service dispatch. Conversion and repair offer non-mutating
 previews; execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature
-and supply per-request categories; older requests work unchanged. Clients supply explicit MP3 tag choices and album paths for quarantine.
+and supply per-request categories; older requests work unchanged. With `integrity: "fix"`, the existing repair
+category selection enables proof-gated MP3 edge-junk removal without adding a wire field or changing protocol v1.
+Clients supply explicit MP3 tag choices and album paths for quarantine.
 Configuration initialization uses supplied paths or creates an editable blank config from its shipped template and
 refuses to overwrite an existing config. Configuration snapshots and validation do not create missing files. Saving
 edits from a missing snapshot creates a file from built-in defaults without a backup; explicit default initialization
@@ -38,7 +40,7 @@ values, reject stale revisions, and atomically replace the file. Replacing an ex
 - [x] MP3 worker conversion validates explicit tag-issue choices; supported choices are applied, while invalid values
       return an explicit request error.
 - [x] CTest `worker-protocol` (`tests/worker_protocol.py`) verifies request validation, initial config creation/refusal to overwrite,
-      and successful dry-run repair.
+      successful dry-run repair, and acceptance of MP3 edge rules through the existing integrity category field.
 - [x] Worker configuration read/validate/save verifies missing-file defaults without creation, validation failures,
       comment/unknown-key preservation (including inside merged nested objects), backup creation when replacing an
       existing file, and stale-revision refusal.

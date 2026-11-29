@@ -46,6 +46,8 @@ def test_repair_selection(executable, root, env):
         request("configured", rules=[]),
         request("override", repairCategories={"metadata": "off"}, rules=["flac.trailing-data"]),
         request("preview", "preview", repairCategories={"metadata": "off"}, rules=["flac.trailing-data"]),
+        request("mp3-edge-rule", repairCategories={"metadata": "off", "integrity": "fix"},
+                rules=["mp3.trailing-data"]),
         request("id3-union", repairCategories=defaults, rules=["mp3.text-encoding"], removeId3v1=True),
         request("id3-detect", repairCategories={"metadata": "detect"}, rules=["mp3.redundant-id3v1"]),
         request("id3-conflict", repairCategories={"metadata": "detect"}, removeId3v1=True, dryRun=False),
@@ -84,6 +86,7 @@ def test_repair_selection(executable, root, env):
     assert selected["categories"] == {**defaults, "metadata": "off", "integrity": "detect"}
     assert replies("preview")[-1].get("exitCode") == 0 and "PCM" in text("preview")
     assert "integrity=detect" in text("preview") and "Metadata=off" in text("preview")
+    assert report("mp3-edge-rule")["rules"] == ["mp3.trailing-data"]
     assert set(report("id3-union")["rules"]) == {"mp3.text-encoding", "mp3.redundant-id3v1"}
     assert report("id3-detect")["rules"] == ["mp3.redundant-id3v1"]
     assert snapshot() == before and not output.exists()

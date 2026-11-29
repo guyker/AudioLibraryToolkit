@@ -59,8 +59,8 @@ const std::vector<RuleInfo> kCatalog{
     { "flac.fill-md5", "flac", true, "Establish a previously missing STREAMINFO PCM digest." },
     { "flac.seek-target", "flac", true, "Seek point inconsistent with actual target frame." },
     { "flac.unsupported-stream", "flac", false, "Cannot establish exact FLAC frame structure." },
-    { "mp3.leading-data", "mp3", false, "Data before the first confirmed Layer III frame." },
-    { "mp3.trailing-data", "mp3", false, "Data after the last confirmed Layer III frame." },
+    { "mp3.leading-data", "mp3", true, "Unframed prefix removed only after strict PCM identity is proved; leading VBR carriers are review-only." },
+    { "mp3.trailing-data", "mp3", true, "Unframed suffix removed only after strict PCM identity is proved; recognized trailing tags are preserved." },
     { "mp3.truncated-frame", "mp3", false, "Incomplete final Layer III frame." },
     { "mp3.lost-sync", "mp3", false, "Interrupted Layer III frame sequence." },
     { "mp3.xing-counts", "mp3", false, "Xing/Info totals disagree with the frame walk." },
@@ -1666,7 +1666,8 @@ void Write(const fs::path& source, const Edit& edit, const WriteSink& sink)
     if (edit.stream) {
         std::array<char, 65536> buffer;
         std::uint64_t cursor = 0;
-        const auto consume = [&](std::uint64_t count, bool copy, const Bytes* expected) {
+        const auto consume = [&](std::uint64_t count, bool copy, const Bytes* expected,
+            bool arbitraryRemoval = false) {
             std::uint64_t pos = 0;
             while (pos < count) {
                 const auto n = static_cast<std::size_t>((std::min<std::uint64_t>)(buffer.size(), count-pos));
@@ -1674,7 +1675,8 @@ void Write(const fs::path& source, const Edit& edit, const WriteSink& sink)
                 if (copy) sink(buffer.data(), n);
                 else if (expected ? !std::equal(expected->begin()+pos, expected->begin()+pos+n,
                             reinterpret_cast<const std::uint8_t*>(buffer.data())) :
-                        std::any_of(buffer.begin(), buffer.begin()+n, [](char ch) {return ch != 0;}))
+                        (!arbitraryRemoval &&
+                            std::any_of(buffer.begin(), buffer.begin()+n, [](char ch) {return ch != 0;})))
                     throw std::runtime_error("Source bytes differ from declared edit before-image.");
                 pos += n;
             }
@@ -1686,7 +1688,7 @@ void Write(const fs::path& source, const Edit& edit, const WriteSink& sink)
                 throw std::runtime_error("Invalid source edit position.");
             consume(patch.offset - cursor, true, nullptr);
             consume(patch.removeSize ? patch.removeSize : patch.before.size(), false,
-                patch.removeSize ? nullptr : &patch.before);
+                patch.removeSize ? nullptr : &patch.before, patch.arbitraryRemoval);
             if (!patch.after.empty()) sink(reinterpret_cast<const char*>(patch.after.data()), patch.after.size());
         }
         if (cursor > sourceSize) throw std::runtime_error("Invalid source edit length.");
@@ -1728,12 +1730,13 @@ bool Verify(const fs::path& source, const fs::path& output, const Edit& edit,
             }
             if (sourceSize - from != outputSize - to || !compareRange(original, from, staged, to, sourceSize - from))
                 throw std::runtime_error("Staged length or unchanged trailing bytes differ.");
-            const auto checked = RepairIntegrity::ScanFlac(output);
+            const auto checked = edit.stream->flac ? RepairIntegrity::ScanFlac(output) :
+                RepairIntegrity::ScanMp3(output);
             if (!checked.complete || std::any_of(checked.issues.begin(), checked.issues.end(),
                 [&](const auto& issue) {return !issue.informational && (!issue.patch || enabled.contains(issue.rule));}))
-                throw std::runtime_error("Staged FLAC did not pass frame reinspection.");
+                throw std::runtime_error("Staged native audio did not pass frame reinspection.");
             if (!edit.stream->metadataFixes.empty() && analyzeAs(output, source, edit.stream->metadataFixes).edit)
-                throw std::runtime_error("Staged FLAC still needs the selected metadata repair.");
+                throw std::runtime_error("Staged audio still needs the selected metadata repair.");
             return true;
         }
         std::error_code ec;

@@ -29,6 +29,7 @@ struct Patch
     std::uint64_t offset;
     Bytes before, after;
     std::uint64_t removeSize = 0;
+    bool arbitraryRemoval = false;
     bool operator==(const Patch&) const = default;
 };
 struct Issue
@@ -46,6 +47,9 @@ struct Inspection
     int bits = 0;
     std::string md5;
     std::uint64_t declaredSamples = 0;
+    std::uint64_t streamStart = 0;
+    bool flac = true;
+    bool hasVbrCarrier = false;
     bool complete = false;
 };
 Inspection ScanFlac(const std::filesystem::path& path);

@@ -161,10 +161,12 @@ std::string EditDigest(const Edit::StreamEdit& edit)
         av_hash_update(raw, bytes.data(), bytes.size());
     };
     number(edit.samples); number(edit.declaredSamples); number(edit.bits);
-    number(edit.needsMd5); number(edit.suffixOnly); number(edit.md5.size());
+    number(edit.sourceFrameOffset); number(edit.outputFrameOffset);
+    number(edit.flac); number(edit.needsMd5); number(edit.suffixOnly); number(edit.mp3EdgeOnly);
+    number(edit.md5.size());
     av_hash_update(raw, reinterpret_cast<const std::uint8_t*>(edit.md5.data()), edit.md5.size());
     for (const auto& patch : edit.patches) {
-        number(patch.offset); number(patch.removeSize);
+        number(patch.offset); number(patch.removeSize); number(patch.arbitraryRemoval);
         for (const auto* bytes : {&patch.before, &patch.after}) {
             number(bytes->size());
             if (!bytes->empty()) av_hash_update(raw, bytes->data(), bytes->size());
@@ -245,6 +247,9 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
     edits.bits = scan.bits;
     edits.declaredSamples = scan.declaredSamples;
     edits.md5 = scan.md5;
+    edits.flac = flac;
+    edits.sourceFrameOffset = scan.streamStart;
+    edits.outputFrameOffset = scan.streamStart;
     const bool unsafeStream = !scan.complete || std::any_of(scan.issues.begin(), scan.issues.end(),
         [](const Issue& i) {return !i.patch && !i.informational;});
     for (const auto& issue : scan.issues) {
@@ -256,18 +261,29 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
         }
         const bool candidate = c.integrity == Mode::Fix && issue.patch.has_value();
         const bool suffix = issue.rule == "flac.trailing-data";
+        const bool mp3Edge = !flac && scan.complete &&
+            (issue.rule == "mp3.leading-data" || issue.rule == "mp3.trailing-data");
+        const bool leadingVbrRisk = issue.rule == "mp3.leading-data" && scan.hasVbrCarrier;
         const bool exceptional = suffix && type.complete && a.decoded && !a.decoded->clean &&
             scan.declaredSamples == scan.samples && presentMd5(scan.md5);
-        const bool fix = candidate && !unsafeStream && (!blocked || exceptional);
+        const bool fix = candidate && !unsafeStream && !leadingVbrRisk &&
+            (!blocked || exceptional || mp3Edge);
         auto f = observation(issue, fix);
         f.detectionOnly = c.integrity == Mode::Detect && issue.patch.has_value();
+        if (leadingVbrRisk) {
+            f.proofStatus = "refused";
+            f.detail += " Not removed because the leading Xing/Info/VBRI carrier may change gapless presentation.";
+        }
         if (!relatedRule.empty()) f.detail += " Also identified by " + relatedRule + ".";
-        if (candidate && !fix) f.proofStatus = "refused";
+        if (candidate && !fix && !leadingVbrRisk) f.proofStatus = "refused";
         a.findings.push_back(std::move(f));
         if (fix) {
             edits.patches.push_back(*issue.patch);
             edits.needsMd5 |= issue.rule == "flac.fill-md5";
             edits.suffixOnly = suffix;
+            edits.mp3EdgeOnly = !flac && (issue.rule == "mp3.leading-data" || issue.rule == "mp3.trailing-data");
+            if (issue.rule == "mp3.leading-data")
+                edits.outputFrameOffset = issue.patch->offset;
         }
     }
     const auto refuse = [&](std::string_view reason) {
@@ -293,7 +309,15 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
         return a;
     }
     edits.suffixOnly = edits.suffixOnly && edits.patches.size() == 1 && !a.edit;
-    if (blocked && !edits.suffixOnly) {
+    const bool mp3EdgeOnly = !flac && !a.edit && !edits.patches.empty() &&
+        std::all_of(edits.patches.begin(), edits.patches.end(), [&](const auto& patch) {
+            return std::any_of(scan.issues.begin(), scan.issues.end(), [&](const auto& issue) {
+                return issue.patch && *issue.patch == patch &&
+                    (issue.rule == "mp3.leading-data" || issue.rule == "mp3.trailing-data");
+            });
+        });
+    edits.mp3EdgeOnly = mp3EdgeOnly && scan.complete;
+    if (blocked && !edits.suffixOnly && !(mp3EdgeOnly && scan.complete)) {
         refuse("A strict source error prevents a combined repair.");
         return a;
     }
@@ -326,7 +350,8 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
 bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& e, Proof& p)
 {
     p.status = "refused";
-    p.source = DecodeAnalyzer::Prove(source, true);
+    p.source = DecodeAnalyzer::Prove(source, e.flac,
+        e.flac ? std::nullopt : std::optional{e.sourceFrameOffset}, e.mp3EdgeOnly);
     const auto& decoded = *p.source;
     if (!decoded.clean) {
         // A demuxed packet may contain the valid last frame AND the fill. The
@@ -337,18 +362,30 @@ bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& e, Proo
         const bool suffixPacket = e.suffixOnly && e.patches.size() == 1 && decoded.invalidBitstream &&
             decoded.errorOffset && decoded.errorPacketSize && intersects(*decoded.errorOffset, *decoded.errorPacketSize,
                 e.patches.front().offset, e.patches.front().removeSize);
-        if (!suffixPacket || !presentMd5(e.md5) || e.samples == 0 || e.declaredSamples != e.samples) {
+        const bool mp3EdgePacket = e.mp3EdgeOnly && decoded.invalidBitstream &&
+            decoded.errorOffset && decoded.errorPacketSize && std::any_of(e.patches.begin(), e.patches.end(),
+                [&](const auto& patch) {
+                    return patch.removeSize && (decoded.errorOffset.value() <= patch.offset
+                        ? patch.offset - decoded.errorOffset.value() < decoded.errorPacketSize.value()
+                        : decoded.errorOffset.value() - patch.offset < patch.removeSize);
+                });
+        if (e.flac && (!suffixPacket || !presentMd5(e.md5) || e.samples == 0 || e.declaredSamples != e.samples)) {
             p.error = "Source strict decode failed: " + decoded.error;
             return false;
         }
-        p.method = "original-streaminfo-md5-and-complete-frame-prefix";
+        if (!e.flac && (!mp3EdgePacket || decoded.samples == 0 || decoded.pcmSha256.empty())) {
+            p.error = "Source strict decode failed outside a proven MP3 edge edit: " + decoded.error;
+            return false;
+        }
+        p.method = e.flac ? "original-streaminfo-md5-and-complete-frame-prefix" :
+            "strict-output-matches-source-pcm-before-edge-error";
     } else {
-        if (decoded.samples != e.samples || decoded.bits != e.bits ||
+        if ((e.flac && (decoded.samples != e.samples || decoded.bits != e.bits)) ||
             (presentMd5(e.md5) && decoded.flacMd5 != e.md5)) {
             p.error = "Strict source PCM, count or precision disagrees with independent frame evidence.";
             return false;
         }
-        p.method = "strict-source-and-output";
+        p.method = e.flac ? "strict-source-and-output" : "strict-source-and-output-pcm-hash";
         if (e.needsMd5) {
             if (!presentMd5(decoded.flacMd5)) { p.error = "No complete source PCM MD5."; return false; }
             auto it = std::find_if(e.patches.begin(), e.patches.end(), [](const auto& patch) {
@@ -365,12 +402,16 @@ bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& e, Proo
 
 bool VerifyProof(const std::filesystem::path& output, const Edit::StreamEdit& e, Proof& p)
 {
-    p.output = DecodeAnalyzer::Prove(output, true);
+    p.output = DecodeAnalyzer::Prove(output, e.flac,
+        e.flac ? std::nullopt : std::optional{e.outputFrameOffset});
     const auto& decoded = *p.output;
-    if (!decoded.clean || !p.source || decoded.samples != e.samples || decoded.bits != e.bits ||
-        decoded.flacMd5.empty() || (presentMd5(e.md5) && decoded.flacMd5 != e.md5) ||
-        (p.source->clean && (p.source->pcmSha256 != decoded.pcmSha256 ||
-            p.source->samples != decoded.samples || p.source->format != decoded.format))) {
+    const bool flacInvalid = e.flac && (decoded.samples != e.samples || decoded.bits != e.bits ||
+        decoded.flacMd5.empty() || (presentMd5(e.md5) && decoded.flacMd5 != e.md5));
+    const bool pcmMismatch = !p.source || p.source->pcmSha256.empty() ||
+        p.source->pcmSha256 != decoded.pcmSha256 || p.source->samples != decoded.samples ||
+        p.source->format != decoded.format;
+    if (!decoded.clean || flacInvalid || (!e.flac && pcmMismatch) ||
+        (e.flac && p.source->clean && pcmMismatch)) {
         p.status = "refused";
         p.error = decoded.clean ? "Staged PCM differs from the independent source evidence." : decoded.error;
         return false;

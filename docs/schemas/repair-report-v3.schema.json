@@ -58,6 +58,7 @@
     "proofStatus": {"enum": ["not-required", "pending", "passed", "refused", "failed"]},
     "decoded": {"type": "object", "required": ["strictDecode"], "properties": {
       "strictDecode": {"enum": ["passed", "failed"]}, "samplesPerChannel": {"$ref": "#/$defs/count"},
+      "partialPcm": {"type": "boolean"},
       "format": {"type": "string"}, "pcmSha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
       "flacPcmMd5": {"type": "string", "pattern": "^[a-fA-F0-9]{32}$"}, "reason": {"type": "string"}
     }}

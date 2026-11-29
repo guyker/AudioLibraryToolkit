@@ -991,9 +991,102 @@ class ConversionTests(unittest.TestCase):
             found = {(f["source"], f["rule"]) for f in report["findings"]}
             self.assertEqual(found, {("sample.mp3", "mp3.trailing-data"), ("looks-like.flac", "container.mismatch"),
                                      ("empty.mp3", "container.empty")})
-            self.assertEqual((report["files"], report["decodeChecks"]), ([], []))
+            self.assertEqual([item["source"] for item in report["files"] if item["action"] == "repair"],
+                             ["sample.mp3"])
+            self.assertEqual(report["decodeChecks"], [])
             self.assertEqual({p.name: hashlib.sha256(p.read_bytes()).digest() for p in library.iterdir()}, before)
             self.assertFalse(self.output.exists())
+
+    def test_repair_integrity_removes_only_proven_mp3_edge_junk(self):
+        library = self.work / "mp3-edges"
+        library.mkdir()
+        clean_path = self.work / "clean-cbr.mp3"
+        checked(ARGS.ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "sine=frequency=440:sample_rate=44100:duration=1", "-c:a", "libmp3lame",
+                "-b:a", "128k", "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
+                clean_path)
+        clean = clean_path.read_bytes()
+        leading = library / "leading.mp3"
+        leading.write_bytes(b"junk" + clean)
+        trailing = library / "trailing.mp3"
+        trailer = id3v1(b"Preserved")
+        trailing.write_bytes(clean + b"\x13\x00\x00\x00" + trailer)
+        before = {path: hashlib.sha256(path.read_bytes()).digest() for path in (leading, trailing)}
+
+        defaults_library = self.work / "mp3-edge-default"
+        defaults_library.mkdir()
+        default_track = defaults_library / "trailing.mp3"
+        default_track.write_bytes(clean + b"\x13\x00\x00\x00")
+        default_hash = hashlib.sha256(default_track.read_bytes()).digest()
+        default_result = self.repair(defaults_library, "--dry-run", output=self.work / "mp3-edge-default-output")
+        self.assertEqual(default_result.returncode, 0, default_result.stdout + default_result.stderr)
+        default_report = json.loads(next(line for line in default_result.stdout.splitlines()
+                                         if line.startswith('{"schemaVersion"')))
+        self.assertEqual(default_report["schemaVersion"], 2)
+        self.assertFalse(default_report["findings"])
+        self.assertEqual(hashlib.sha256(default_track.read_bytes()).digest(), default_hash)
+
+        disabled = self.repair(library, "--metadata-mode", "off", "--integrity-mode", "off",
+                               "--container-mode", "detect", "--rules", "container.mismatch", "--dry-run",
+                               output=self.work / "mp3-edge-disabled")
+        self.assertEqual(disabled.returncode, 0, disabled.stdout + disabled.stderr)
+        disabled_report = json.loads(next(line for line in disabled.stdout.splitlines()
+                                          if line.startswith('{"schemaVersion"')))
+        self.assertFalse(disabled_report["findings"])
+        self.assertEqual({path: hashlib.sha256(path.read_bytes()).digest() for path in before}, before)
+        self.assertFalse((self.work / "mp3-edge-disabled").exists())
+
+        detected = self.repair(library, "--metadata-mode", "off", "--integrity-mode", "detect",
+                               "--rules", "mp3.leading-data,mp3.trailing-data", "--dry-run",
+                               output=self.work / "mp3-edge-detect")
+        self.assertEqual(detected.returncode, 1, detected.stdout + detected.stderr)
+        findings = json.loads(detected.stdout)["findings"]
+        self.assertEqual({(item["source"], item["rule"]) for item in findings},
+                         {("leading.mp3", "mp3.leading-data"), ("trailing.mp3", "mp3.trailing-data")})
+        self.assertEqual({path: hashlib.sha256(path.read_bytes()).digest() for path in before}, before)
+        self.assertFalse((self.work / "mp3-edge-detect").exists())
+
+        fixed_output = self.work / "mp3-edge-fixed"
+        fixed = self.repair(library, "--metadata-mode", "off", "--integrity-mode", "fix",
+                            "--rules", "mp3.leading-data,mp3.trailing-data", output=fixed_output)
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        self.assertEqual({path: hashlib.sha256(path.read_bytes()).digest() for path in before}, before)
+        folder = fixed_output / "repaired-metadata" / library.name
+        self.assertEqual((folder / leading.name).read_bytes(), clean)
+        self.assertEqual((folder / trailing.name).read_bytes(), clean + trailer)
+        report = json.loads((folder / "repair-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["repairedFiles"], 2)
+        self.assertEqual({item["rule"] for item in report["findings"]},
+                         {"mp3.leading-data", "mp3.trailing-data"})
+        for item in report["files"]:
+            proof = item["proof"]
+            self.assertEqual(proof["status"], "passed")
+            self.assertEqual(proof["source"]["pcmSha256"], proof["output"]["pcmSha256"])
+            checked(ARGS.ffmpeg, "-nostdin", "-xerror", "-v", "error", "-i",
+                    folder / Path(item["source"]).name, "-f", "null", "-")
+        trailing_proof = next(item["proof"] for item in report["files"] if item["source"] == "trailing.mp3")
+        self.assertTrue(trailing_proof["source"]["partialPcm"])
+
+    def test_repair_integrity_refuses_mp3_prefix_removal_before_gapless_carrier(self):
+        library = self.work / "mp3-vbr-prefix"
+        library.mkdir()
+        track = library / "vbr.mp3"
+        checked(ARGS.ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "sine=frequency=440:sample_rate=44100:duration=1", "-c:a", "libmp3lame",
+                "-q:a", "3", "-map_metadata", "-1", "-id3v2_version", "0", track)
+        original = track.read_bytes()
+        track.write_bytes(b"junk" + original)
+        before = hashlib.sha256(track.read_bytes()).digest()
+        result = self.repair(library, "--metadata-mode", "off", "--integrity-mode", "fix",
+                             "--rules", "mp3.leading-data", "--dry-run",
+                             output=self.work / "mp3-vbr-prefix-output")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        finding = next(item for item in report["findings"] if item["rule"] == "mp3.leading-data")
+        self.assertEqual(finding["proofStatus"], "refused")
+        self.assertIn("gapless presentation", finding["detail"])
+        self.assertEqual(hashlib.sha256(track.read_bytes()).digest(), before)
+        self.assertFalse((self.work / "mp3-vbr-prefix-output").exists())
 
     def test_repair_integrity_fills_only_missing_md5(self):
         pristine = self.plain

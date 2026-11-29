@@ -9,7 +9,9 @@ fully redundant extra FLAC comment blocks, wrong picture MIME types or FLAC pict
 v2.4-only text encodings. Lyrics3 tags are reported, not removed. Tags are removed only when empty, exact duplicates,
 or fully redundant; conflicting values
 (including conflicting or semicolon-joined CDTOC), invalid comments, missing FLAC MD5, MP3 stream garbage,
-unsupported ID3 layouts and unreadable files are reported for manual review. `--rules <id,...>` limits the CLI to selected rules.
+unsupported ID3 layouts and unreadable files are reported for manual review. Integrity mode can also remove unframed
+MP3 bytes before the first confirmed frame or after the last complete frame (before recognized trailing tags), but
+only after strict PCM proof; a leading Xing/Info/VBRI carrier is review-only. `--rules <id,...>` limits the CLI to selected rules.
 MP3 ID3v1 tags are kept by default for older players; remove redundant ones only with `--remove-id3v1`,
 an explicit `--rules mp3.redundant-id3v1` selection, or the menu's per-run opt-in. Existing FLAC padding is
 preserved and metadata shrinkage is absorbed into padding when possible.
@@ -59,7 +61,7 @@ of terminal control sequences. Phase boundaries are retained in the session log 
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Metadata repair; rules in `AudioLibraryToolkit/src/repair/RepairRules.cpp#RepairRules::Analyze`
-- Knowledge: K-065 operation-based output layout; K-080 explains the original PCM witnesses required for a stream edit.
+- Knowledge: K-065 operation-based output layout; K-080 explains FLAC source witnesses; K-081 records MP3 edge-cut proof and gapless limits.
 
 ## Acceptance checks
 - [ ] Identical duplicate CDTOC comments are reduced to one in the output; source bytes remain unchanged.
@@ -97,8 +99,10 @@ of terminal control sequences. Phase boundaries are retained in the session log 
       The source remains unchanged; a missing or contradictory PCM witness never authorizes a failing-source trim.
 - [ ] STREAMINFO and seek corrections retain the complete compressed frames; metadata detect mode does not silently
       apply a tag change during an integrity repair. Only a strictly verified installation lists applied rules.
-- [ ] MP3 stream anomalies and wrong containers never authorize an audio edit. A structural-only run has no full-decode
-      result; explicitly requesting decode reports the whole-file result separately from installation.
+- [ ] MP3 leading/trailing unframed bytes are removed only when frame parsing fixes the exact edit range and strict
+      PCM proof passes; ID3v1/APE trailers remain byte-identical, and a leading Xing/Info/VBRI carrier is refused.
+      Mid-stream gaps, truncated frames, CRC errors and VBR-header inconsistencies remain detection-only. A structural-only
+      run has no full-decode result; explicitly requesting decode reports the whole-file result separately from installation.
 
 ## Opt-in integrity behavior
 
@@ -106,21 +110,27 @@ Structural inspection checks actual native FLAC frame boundaries, CRCs, continui
 seek targets. A proven post-frame fill region may be removed; unrecognized trailers, truncated frames and gaps
 are not cut. Eligible FLAC field edits correct unambiguous declarations, fill a previously unknown MD5 or correct
 a seek offset/length for an existing real sample target. Nonzero MD5 mismatches are never restamped. MP3 frame
-boundaries, counts, VBR headers/tables, CRCs, embedded tags and parameter changes are diagnostic only.
+boundaries, counts, VBR headers/tables, CRCs, embedded tags and parameter changes are diagnostic only, except that
+unframed leading/trailing edge bytes have dedicated rules and may be removed after strict PCM proof. Recognized
+external ID3v1/APE trailers are not part of the removed range. Leading data is not removed when the first frame has
+a Xing/Info/VBRI carrier because dropping a prefix can alter gapless interpretation.
 Container inspection distinguishes mismatches and empty/no-audio inputs under supported extensions; no renaming,
 demuxing or discovery of other extensions. `decode=detect` checks whole-file decoding independently.
 
 Each integrity edit requires an exact edit map, comparison of every unchanged byte, and a strict staged decode
 with matching PCM and sample count. Without an original FLAC MD5 both whole files must decode cleanly and match.
-The only exception for a strict source failure is independently proven FLAC suffix fill with original nonzero MD5
-and declared count matching the complete retained program. Default JSON stays schema 2. Non-default runs use
+For MP3, a failed strict source decode is eligible only when its rejected packet intersects the exact edge bytes being
+removed and its partial PCM SHA-256/sample count matches the complete strict output; otherwise the fix is refused.
+For FLAC, the only exception is independently proven suffix fill with original nonzero MD5 and declared count matching
+the complete retained program. Default JSON stays schema 2. Non-default runs use
 [schema 3](../schemas/repair-report-v3.schema.json), separating detections, pending/refused proofs and installed changes.
 Both HTML views show the selected categories. Detect-only is not an edit; no structural finding is not a PCM certificate.
 
 ## Known limitations
 - Only FLAC and MP3 are supported; only the first leading ID3v2 tag of an MP3 is rewritten.
-- Different values are never reconciled automatically. MP3 writes remain metadata-only; no VBR header insertion,
-  CRC regeneration, re-encoding, sample insertion or deletion. Unknown or ambiguous data stays for review.
+- Different values are never reconciled automatically. MP3 stream edits are limited to proven unframed edge bytes;
+  no VBR header insertion, CRC regeneration, re-encoding, sample insertion or deletion. Unknown or ambiguous data
+  stays for review.
 - Metadata-only mode intentionally does not parse FLAC frames or certify the stream. Enable integrity explicitly.
 - Output staging uses held directory handles and no-follow file operations where supported; output paths are revalidated
   during preparation, staging, installation and reporting. A separate same-permission process deliberately moving

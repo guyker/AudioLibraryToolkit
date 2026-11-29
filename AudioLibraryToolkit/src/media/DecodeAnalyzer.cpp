@@ -111,11 +111,24 @@ int openInput(const std::filesystem::path& path, FormatPtr& format, const char* 
 
 // Raw demuxers can probe past arbitrary leading junk. Inspect the same opened
 // input, allowing leading ID3v2 tags but not a resync to an unrelated stream.
-bool hasNativeHeader(AVIOContext* input, bool flac)
+bool hasNativeHeader(AVIOContext* input, bool flac, std::optional<std::uint64_t> frameOffset)
 {
     if (!input) return false;
     const auto saved = avio_tell(input);
-    if (saved < 0 || avio_seek(input, 0, SEEK_SET) != 0) return false;
+    if (saved < 0) return false;
+    if (frameOffset) {
+        std::array<std::uint8_t, 4> header{};
+        const bool validOffset = *frameOffset <= static_cast<std::uint64_t>(INT64_MAX) &&
+            avio_seek(input, static_cast<std::int64_t>(*frameOffset), SEEK_SET) ==
+                static_cast<std::int64_t>(*frameOffset) &&
+            avio_read(input, header.data(), static_cast<int>(header.size())) ==
+                static_cast<int>(header.size());
+        const bool matched = validOffset && (flac
+            ? header[0] == 0xff && (header[1] & 0xfe) == 0xf8
+            : header[0] == 0xff && (header[1] & 0xe6) == 0xe2 && (header[1] & 0x18) != 8);
+        return avio_seek(input, saved, SEEK_SET) == saved && matched;
+    }
+    if (avio_seek(input, 0, SEEK_SET) != 0) return false;
     bool matched = false;
     std::array<std::uint8_t, 10> header{};
     while (avio_read(input, header.data(), static_cast<int>(header.size())) == static_cast<int>(header.size())) {
@@ -556,7 +569,10 @@ std::string decodePackets(AVFormatContext& format, AVCodecContext& codec, int st
                 failure.invalidBitstream = (packet.flags & AV_PKT_FLAG_CORRUPT) != 0;
                 return "Demuxer returned a corrupt, discarded or empty audio packet.";
             }
-            if (!validatePacket(packet)) return "Incomplete or unsupported native audio packet.";
+            if (!validatePacket(packet)) {
+                failure.invalidBitstream = strict;
+                return "Incomplete or unsupported native audio packet.";
+            }
             result = avcodec_send_packet(&codec, &packet);
             if (result == AVERROR(EAGAIN)) {
                 if (strict) failure.position = -1; // A pending frame predates this packet.
@@ -633,7 +649,8 @@ std::optional<std::string> DecodeAnalyzer::FileSha256(const std::filesystem::pat
     return hexDigest(digest.data(), digest.size());
 }
 
-RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool flac)
+RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool flac,
+    std::optional<std::uint64_t> frameOffset, bool retainPartialPcm)
 {
     const auto failure = [](std::string message) {
         RepairPcmProof proof;
@@ -645,7 +662,7 @@ RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool fla
     FormatPtr format;
     int result = openInput(path, format, nativeFormat);
     if (result < 0) return failure("Cannot open native audio input: " + ffmpegError(result));
-    if (!hasNativeHeader(format->pb, flac)) return failure("Cannot verify the native audio header.");
+    if (!hasNativeHeader(format->pb, flac, frameOffset)) return failure("Cannot verify the native audio header.");
     result = avformat_find_stream_info(format.get(), nullptr);
     if (result < 0) return failure("Cannot read audio stream information: " + ffmpegError(result));
     int streamIndex = -1;
@@ -698,6 +715,27 @@ RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool fla
     std::vector<std::uint8_t> bytes;
     AVSampleFormat firstFormat = AV_SAMPLE_FMT_NONE;
     std::uint64_t samples = 0;
+    const auto finishProof = [&](bool clean, std::string error) {
+        RepairPcmProof proof;
+        proof.clean = clean;
+        proof.samples = clean || retainPartialPcm ? samples : 0;
+        proof.bits = bits;
+        proof.error = std::move(error);
+        if ((clean || retainPartialPcm) && samples != 0 && firstFormat != AV_SAMPLE_FMT_NONE) {
+            proof.format = std::string(nativeFormat) + ":" + av_get_sample_fmt_name(firstFormat) +
+                ":" + std::to_string(bits) + "bit:" + std::to_string(rate) + "Hz:channel-mask=" +
+                std::to_string(channelMask) + ":interleaved-le";
+            std::array<std::uint8_t, 32> shaBytes{};
+            av_sha_final(sha.get(), shaBytes.data());
+            proof.pcmSha256 = hexDigest(shaBytes.data(), shaBytes.size());
+            if (md5) {
+                std::array<std::uint8_t, 16> md5Bytes{};
+                av_md5_final(md5.get(), md5Bytes.data());
+                proof.flacMd5 = hexDigest(md5Bytes.data(), md5Bytes.size());
+            }
+        }
+        return proof;
+    };
     DecodeFailure rejected;
     // The MP3 decoder can return complete-looking PCM from a short final packet by
     // reading padding. Require libav's independent Layer III parser to emit a whole
@@ -739,7 +777,7 @@ RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool fla
         samples += static_cast<std::uint64_t>(decoded.nb_samples);
     });
     if (!error.empty()) {
-        auto proof = failure(std::move(error));
+        auto proof = finishProof(false, std::move(error));
         proof.invalidBitstream = rejected.invalidBitstream;
         if (matchesSourcePacket(format->pb, *packet, rejected.position)) {
             proof.errorOffset = static_cast<std::uint64_t>(rejected.position);
@@ -748,25 +786,10 @@ RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool fla
         return proof;
     }
     for (const auto& log : logCapture.TakeLogs()) {
-        if (log.level == "error") return failure(log.component + ": " + log.message);
+        if (log.level == "error") return finishProof(false, log.component + ": " + log.message);
     }
-    if (samples == 0) return failure("Decoder produced no audio samples.");
-    RepairPcmProof proof;
-    proof.bits = bits;
-    proof.samples = samples;
-    proof.format = std::string(nativeFormat) + ":" + av_get_sample_fmt_name(firstFormat) +
-        ":" + std::to_string(bits) + "bit:" + std::to_string(rate) + "Hz:channel-mask=" +
-        std::to_string(channelMask) + ":interleaved-le";
-    std::array<std::uint8_t, 32> shaBytes{};
-    av_sha_final(sha.get(), shaBytes.data());
-    proof.pcmSha256 = hexDigest(shaBytes.data(), shaBytes.size());
-    if (md5) {
-        std::array<std::uint8_t, 16> md5Bytes{};
-        av_md5_final(md5.get(), md5Bytes.data());
-        proof.flacMd5 = hexDigest(md5Bytes.data(), md5Bytes.size());
-    }
-    proof.clean = true;
-    return proof;
+    if (samples == 0) return finishProof(false, "Decoder produced no audio samples.");
+    return finishProof(true, {});
 }
 
 static void analyzeAudio(const std::filesystem::path& filePath,

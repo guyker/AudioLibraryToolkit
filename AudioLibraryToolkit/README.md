@@ -389,6 +389,7 @@ AudioLibraryToolkit repair "D:\Music" --dry-run --jobs 2
 AudioLibraryToolkit repair "D:\Music" --remove-id3v1
 AudioLibraryToolkit repair "D:\Music" --metadata-mode off --integrity-mode detect --container-mode detect --dry-run
 AudioLibraryToolkit repair "D:\Music" --integrity-mode fix --rules flac.trailing-data
+AudioLibraryToolkit repair "D:\Music" --integrity-mode fix --rules mp3.leading-data,mp3.trailing-data
 ```
 
 `convert` writes FLAC files to a separate output tree and preserves source files. Sources below 16-bit or 44.1 kHz, or
@@ -419,7 +420,9 @@ opening folders; pass `--open` to open matched folders in Explorer. `db import` 
 `fix`; `--container-mode` and `--decode-mode` accept `off` or `detect`. Optional `RepairCategories` configuration
 uses the keys `metadata`, `integrity`, `container`, `decode` (defaults `fix`, `off`, `off`, `off`).
 Explicit per-run fields override only those configured fields. Structural detection does not decode. Every stream edit
-requires strict PCM verification even when `--decode-mode off`. MP3 stream anomalies are reported, not rewritten.
+requires strict PCM verification even when `--decode-mode off`. MP3 leading/trailing unframed bytes may be removed only
+when exact frame boundaries and unchanged decoded PCM are proven; recognized ID3v1/APE trailers are preserved, and a
+leading Xing/Info/VBRI carrier is review-only. Other MP3 stream anomalies remain diagnostic-only.
 See [F-011](../docs/features/F-011-metadata-repair.md) for proof limits and reports.
 
 ### FLAC output preservation

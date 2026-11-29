@@ -33,7 +33,9 @@ struct Fixtures
         if (Bytes(std::istreambuf_iterator<char>(in), {}) != data ||
             std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) != 1)
             throw std::runtime_error("The scanner changed the fixture tree.");
-        for (const auto& issue : result.issues) if (issue.patch) throw std::runtime_error("Unexpected patch.");
+        for (const auto& issue : result.issues)
+            if (issue.patch && issue.rule != "mp3.leading-data" && issue.rule != "mp3.trailing-data")
+                throw std::runtime_error("Unexpected patch.");
         return result;
     }
 };
@@ -117,8 +119,17 @@ void frames(Fixtures& f)
     auto change = f.Check(join(one, frame(2, 9, 3)));
     if (expect(change, "mp3.stream-parameters").informational) throw std::runtime_error("Undisclosed parameter change.");
     auto prefix = Bytes(70000, 0x42);
-    expect(f.Check(join(prefix, two)), "mp3.leading-data", 0);
-    expect(f.Check(join(two, Bytes{1,2,3})), "mp3.trailing-data", two.size());
+    const auto leading = f.Check(join(prefix, two));
+    const auto leadingIssue = expect(leading, "mp3.leading-data", 0);
+    if (!leading.complete || !leadingIssue.patch || leadingIssue.patch->offset != 0 ||
+        leadingIssue.patch->removeSize != prefix.size() || !leadingIssue.patch->arbitraryRemoval)
+        throw std::runtime_error("Leading edge edit does not match the verified prefix.");
+    const Bytes suffix{1,2,3};
+    const auto trailing = f.Check(join(two, suffix));
+    const auto trailingIssue = expect(trailing, "mp3.trailing-data", two.size());
+    if (!trailing.complete || !trailingIssue.patch || trailingIssue.patch->offset != two.size() ||
+        trailingIssue.patch->removeSize != suffix.size() || !trailingIssue.patch->arbitraryRemoval)
+        throw std::runtime_error("Trailing edge edit does not match the verified suffix.");
     auto trunc = one; trunc.resize(80);
     expect(f.Check(join(two, trunc)), "mp3.truncated-frame", two.size());
     auto gap = join(join(two, Bytes{1,2,3}), two);

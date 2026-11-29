@@ -24,6 +24,7 @@ class DecodeAnalyzer
 public:
     static void Analyze(const std::filesystem::path& filePath, MediaRecord& record,
         bool includeSignalAnalysis);
-    static RepairPcmProof Prove(const std::filesystem::path& path, bool flac);
+    static RepairPcmProof Prove(const std::filesystem::path& path, bool flac,
+        std::optional<std::uint64_t> frameOffset = {}, bool retainPartialPcm = false);
     static std::optional<std::string> FileSha256(const std::filesystem::path& path);
 };

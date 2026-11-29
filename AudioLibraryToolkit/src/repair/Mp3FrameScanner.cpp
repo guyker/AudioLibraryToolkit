@@ -539,14 +539,18 @@ void walk(Reader& f, Inspection& r)
     if (!h) {
         const auto first = findRun(f, p, end);
         if (!first) throw Indeterminate("No confirmed indexed Layer III frame run.");
-        add(r, "mp3.leading-data", "Unidentified bytes before a corroborated Layer III frame run.", p, *first - p);
+        Issue issue{"mp3.leading-data", "Unidentified bytes before a corroborated Layer III frame run.",
+            p, *first - p, {}, {}, false, {}};
+        issue.patch = Patch{p, {}, {}, *first - p, true};
+        r.issues.push_back(std::move(issue));
         p = *first;
     }
     const Offset start = p;
+    r.streamStart = start;
     Offset musicFrames = 0, musicBytes = 0;
     unsigned reservoir = 0;
     std::optional<Header> prev;
-    bool varied = false, consistent = true, cleanRun = start == bounds.start, notedMode = false, notedFormat = false;
+    bool varied = false, consistent = true, cleanRun = true, notedMode = false, notedFormat = false;
     Carrier c;
     while (p < end) {
         h = header(f.Get(p, 4));
@@ -564,7 +568,15 @@ void walk(Reader& f, Inspection& r)
             const auto next = findRun(f, p + 1, end);
             if (next) add(r, "mp3.lost-sync", "Expected boundary is not a header; a later run is only a recovery candidate.", p, *next - p);
             else if (bounds.ambiguousTail) throw Indeterminate("Unvalidated trailing tag layout.", p, end - p);
-            else add(r, "mp3.trailing-data", "Unidentified bytes after the last complete frame, excluding recognized tags.", p, end - p);
+            else {
+                Issue issue{"mp3.trailing-data",
+                    "Unidentified bytes after the last complete frame, excluding recognized tags.",
+                    p, end - p, {}, {}, false, {}};
+                issue.patch = Patch{p, {}, {}, end - p, true};
+                r.issues.push_back(std::move(issue));
+                p = end;
+                break;
+            }
             return; // A candidate is not a basis for a count, CRC, or reservoir verdict.
         }
         if (!h->bytes) throw Indeterminate("Free-format Layer III frame; its length is not indexed.", p, 4);
@@ -584,7 +596,10 @@ void walk(Reader& f, Inspection& r)
         }
         const auto v = f.Get(p, h->bytes);
         const auto s = sideInfo(v, *h);
-        if (p == start) c = carrier(v, *h, s, p, r);
+        if (p == start) {
+            c = carrier(v, *h, s, p, r);
+            r.hasVbrCarrier = c.present;
+        }
         else if (!s.back && !s.codedBits && (magic(v, 4 + h->side, "Xing") || magic(v, 4 + h->side, "Info") ||
             magic(v, h->Prefix(), "Xing") || magic(v, h->Prefix(), "Info") || magic(v, 36, "VBRI")))
             throw Indeterminate("Another potential encoder carrier interrupts the music run; totals are indeterminate.", p, h->bytes);
@@ -902,6 +917,7 @@ Inspection ScanMp3(const std::filesystem::path& path)
 {
     Reader f(path);
     Inspection r;
+    r.flac = false;
     try { walk(f, r); }
     catch (const Indeterminate& e) { r.issues.push_back({"mp3.unsupported-stream", e.what(), e.offset, e.length, {}, {}, false, {}}); }
     return r;

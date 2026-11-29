@@ -51,7 +51,10 @@ Each field overrides its `RepairCategories` configuration member, otherwise the 
 An empty or omitted `rules` array does not widen these modes. A filter naming a rule from a disabled category, an
 all-off selection, or an invalid mode is an error. Detection alone cannot authorize an edit. Structural inspection
 does not imply a full decode. A non-default category selection produces a [schema-3 repair report](../schemas/repair-report-v3.schema.json);
-default categories retain schema 2. Source and installation safety apply to both.
+default categories retain schema 2. With `integrity: "fix"`, only `mp3.leading-data` and `mp3.trailing-data` can
+remove unframed edge bytes, and only after exact frame-boundary, byte-preservation and strict PCM checks pass;
+recognized trailing ID3v1/APE tags are retained, and a leading Xing/Info/VBRI carrier is review-only. This adds no
+worker field and does not change protocol version. Source and installation safety apply to both.
 
 `initializeConfig` creates a new configuration from the backend defaults/template using the selected output and
 library paths. It refuses to overwrite an existing file; when `configPath` is omitted, the backend's per-user

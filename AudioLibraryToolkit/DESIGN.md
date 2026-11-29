@@ -333,7 +333,11 @@ it never locates the last frame by scanning backwards for nonzero bytes. The rep
 region *outside* a fully parsed program, not any zero run. Frame CRC, numbering, discontinuities, unknown tags and
 partial frames cannot be repaired by rewriting checksums or discarding samples. Reconcile only supported, unambiguous
 STREAMINFO fields and seek targets. Layer III lengths, protected CRCs and reservoir references, Xing/Info/LAME and
-VBRI are inspected without rewriting MP3 frames: even a count-only edit can affect gapless presentation.
+VBRI are inspected without rewriting MP3 frames: even a count-only edit can affect gapless presentation. The
+`mp3.leading-data` and `mp3.trailing-data` rules are the narrow exception: only bytes outside a fully corroborated
+frame run and recognized external tags can be removed. Prefix removal is refused when the first frame carries
+Xing/Info/VBRI because player gapless behavior may depend on it. CRC, VBR counts/tables, mid-stream loss of sync,
+truncated frames and parameter changes remain diagnostic-only.
 
 An eligible stream edit is an ordered map of source byte ranges; comparison reconstructs the plan and verifies
 replacement bytes, **all unchanged bytes**, exact output length and frame structure. The original source SHA-256
@@ -341,16 +345,17 @@ binds preview evidence to execution. `DecodeAnalyzer::Prove` supplies strict PCM
 Every stream edit requires strict decode of the held staged file, checking sample count, precision and the original
 nonzero FLAC MD5 (signed little-endian interleaved original-width PCM); absent a stored digest, both complete files
 must decode strictly with matching sample interpretation, count and SHA-256. A digest computed during repair cannot
-authorize a suffix trim from a failing original. Only an isolated post-frame FLAC fill with independent original
-nonzero count and MD5 matching all retained frames can qualify despite a source suffix decode error. Other unproven
-edits remain for manual review. For that exception, the rejected codec packet must have a verified source byte
-range intersecting the fill. A packet can also contain a valid frame: the CRC-checked frame boundary, not the packet
-start, determines what is removed. An unattributed, I/O or setup failure is not an exception. There is no
+authorize a suffix trim from a failing original. The strict-source-failure exceptions are independently proven FLAC
+suffix fill with original nonzero MD5 and declared count matching all retained frames, or an MP3 edge cut whose
+rejected packet is attributed to the exact removed range and whose already-decoded PCM hash/sample count matches the
+complete strict output. A packet can also contain a valid frame: the frame boundary, not the packet start, determines
+what is removed. An unattributed, I/O or setup failure is not an exception. There is no
 re-encoding, concealment, remuxing or repair of compressed samples.
 
 Default category selections retain JSON schema 2. Non-default runs use [repair report schema 3](../docs/schemas/repair-report-v3.schema.json):
 effective modes, per-finding category and source-relative byte evidence, strict decode results, and per-file edit
-ranges and proof. A successful proof does not imply publication; only installed and verified files get `appliedRules`.
+ranges and proof, including partial source PCM evidence when strict decoding fails at a packet intersecting a proposed
+MP3 edge edit. A successful proof does not imply publication; only installed and verified files get `appliedRules`.
 Both HTML views distinguish changing file bytes from changing decoded audio. The worker advertises optional category
 support separately from its v1 `repair` operation. The existing output tree, parallelism and failure policy below apply to both paths.
 Repair preparation announces its source before discovery and reports discovery, inspection and planning progress,

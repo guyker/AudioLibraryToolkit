@@ -881,12 +881,18 @@ using ReportWriter = rapidjson::Writer<rapidjson::StringBuffer>;
 void writeDecoded(ReportWriter& writer, const RepairPcmProof& decoded)
 {
     writer.Key("strictDecode"); writer.String(decoded.clean ? "passed" : "failed");
-    if (decoded.clean) {
+    if (decoded.samples != 0) {
         writer.Key("samplesPerChannel"); writer.Uint64(decoded.samples);
+        writer.Key("partialPcm"); writer.Bool(!decoded.clean);
+    }
+    if (!decoded.format.empty()) {
         writer.Key("format"); writer.String(decoded.format.c_str());
+    }
+    if (!decoded.pcmSha256.empty()) {
         writer.Key("pcmSha256"); writer.String(decoded.pcmSha256.c_str());
-        if (!decoded.flacMd5.empty()) {writer.Key("flacPcmMd5"); writer.String(decoded.flacMd5.c_str());}
-    } else {
+    }
+    if (!decoded.flacMd5.empty()) {writer.Key("flacPcmMd5"); writer.String(decoded.flacMd5.c_str());}
+    if (!decoded.clean) {
         writer.Key("reason"); writer.String(decoded.error.c_str());
         if (decoded.errorOffset) {writer.Key("offset"); writer.Uint64(*decoded.errorOffset);}
         if (decoded.errorPacketSize) {writer.Key("packetLength"); writer.Uint64(*decoded.errorPacketSize);}

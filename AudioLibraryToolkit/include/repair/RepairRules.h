@@ -50,9 +50,10 @@ struct Edit
     {
         std::vector<RepairIntegrity::Patch> patches;
         std::uint64_t samples{}, declaredSamples{};
+        std::uint64_t sourceFrameOffset{}, outputFrameOffset{};
         int bits{};
         std::string md5;
-        bool suffixOnly{}, needsMd5{};
+        bool flac{true}, suffixOnly{}, mp3EdgeOnly{}, needsMd5{};
         std::set<std::string> metadataFixes;
     };
     std::optional<StreamEdit> stream;
