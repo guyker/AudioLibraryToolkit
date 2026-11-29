@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   TagIssueAction,
   TagIssueKind,
@@ -15,6 +15,12 @@ import {
   complexConfigurationKeys,
   configurationEditorState,
 } from "./configurationEditor.mjs";
+import {
+  configurationFields,
+  configurationGroups,
+  type ConfigurationFieldDescriptor,
+  type ConfigurationOption,
+} from "./configurationFields.mjs";
 import {
   canSelectAlbum,
   duplicateFindParameters,
@@ -105,21 +111,17 @@ const tagIssueFields: {
 
 const emptySettings: Settings = { backendPath: "", configPath: "", outputDirectory: "", libraryPath: "" };
 
-const configurationGroups: Record<string, string[]> = {
-  "Library & paths": ["OutDirectory", "DatabaseFileName", "MediaDirectoryList"],
-  Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions"],
-  Conversion: ["FLACSettings", "MetadataSidecars", "TagIssueResolution"],
-  Duplicates: [
-    "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
-    "DuplicateDurationToleranceSeconds", "DuplicateFuzzyNames",
-    "DuplicateStripEditionText", "DuplicatePartialMatches", "DuplicatePartialMinCoverage",
-  ],
-  Performance: [
-    "UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers",
-    "ExtraAudioQualityMetrics", "AlbumsSplitThreshold", "JsonBatchTargetBytes",
-    "RecursionDirectorySearchDepth",
-  ],
-  Advanced: ["LogLevel"],
+const buttonHelp = {
+  discover: "Looks in a bounded set of likely locations for the toolkit executable and confirms each candidate " +
+    "with a worker handshake before filling in the path. Nothing is changed.",
+  load: "Reads the configuration file at the path above without changing it.",
+  create: "Creates a new configuration file from the toolkit's shipped template. It never overwrites an existing file.",
+  upgrade: "Compares this file's Version with the installed template. If the template is newer you can migrate: " +
+    "only missing keys are added, your values are kept and a .bak backup is written. " +
+    "Save the desktop settings first if you changed the paths.",
+  saveDesktop: "Saves the executable and configuration file paths for this app and reloads the backend configuration.",
+  saveBackend: "Sends only the settings you changed to the backend. The backend validates them before it writes " +
+    "the configuration file.",
 };
 
 function mediaLibraryPath(configuration: Record<string, unknown>): string {
@@ -864,6 +866,7 @@ export function App() {
                 <div className="path-field">
                   <PathField
                     label="AudioLibraryToolkit executable"
+                    help="The headless AudioLibraryToolkit program (AudioLibraryToolkit.exe on Windows). Every scan, conversion, repair and duplicate check runs through it as a separate process. Use Discover to find it automatically."
                     value={settingsDraft.backendPath}
                     placeholder="Select AudioLibraryToolkit.exe or the Linux executable"
                     onChange={(value) => setSettingsDraft((current) => ({ ...current, backendPath: value }))}
@@ -876,6 +879,7 @@ export function App() {
                     className="quiet-button"
                     disabled={discoveringBackend}
                     onClick={() => void discoverBackend()}
+                    title={buttonHelp.discover}
                     type="button"
                   >
                     {discoveringBackend ? "Searching…" : "Discover executable"}
@@ -883,6 +887,7 @@ export function App() {
                 </div>
                 <PathField
                   label="Optional configuration file"
+                  help="The backend config.json that holds the settings on the other tabs. Leave blank to use the backend's per-user config.json. Set a path to use a different file, for example a copy for testing."
                   value={settingsDraft.configPath}
                   placeholder="Blank uses the backend's per-user config.json"
                   onChange={(value) => setSettingsDraft((current) => ({ ...current, configPath: value }))}
@@ -895,6 +900,7 @@ export function App() {
                   <button
                     className="quiet-button"
                     onClick={() => void loadBackendConfiguration()}
+                    title={buttonHelp.load}
                     type="button"
                   >
                     Use existing configuration
@@ -902,16 +908,18 @@ export function App() {
                   <button
                     className="quiet-button"
                     onClick={() => void createBackendConfiguration()}
+                    title={buttonHelp.create}
                     type="button"
                   >
                     Create with backend defaults
                   </button>
                   <button className="quiet-button" type="button" onClick={() => void checkBackendUpgrade()}
+                    title={buttonHelp.upgrade}
                     disabled={!configurationSnapshot?.exists || discoveringBackend ||
                       settingsDraft.backendPath !== settings.backendPath || settingsDraft.configPath !== settings.configPath}>
                     {checkingUpgrade ? "Checking configuration..." : "Check for configuration update"}
                   </button>
-                  <button className="primary-button" onClick={() => void saveSettings()} type="button">
+                  <button className="primary-button" onClick={() => void saveSettings()} title={buttonHelp.saveDesktop} type="button">
                     Save desktop settings
                   </button>
                 </div>
@@ -926,7 +934,10 @@ export function App() {
               <div className="configuration-panel" role="tabpanel">
                 <div className="section-heading">
                   <h3>{configurationTab}</h3>
-                  <p>These values are validated by the backend before any file is changed.</p>
+                  <p>
+                    These values are validated by the backend before any file is changed. Point at or select the ?
+                    beside a setting to see what it does and what changes when you edit it.
+                  </p>
                 </div>
                 {configurationSnapshot ? (
                   <>
@@ -941,7 +952,7 @@ export function App() {
                       />
                     ))}
                     <div className="configuration-actions">
-                      <button className="primary-button" onClick={() => void saveBackendConfiguration()} type="button">
+                      <button className="primary-button" onClick={() => void saveBackendConfiguration()} title={buttonHelp.saveBackend} type="button">
                         Validate and save backend settings
                       </button>
                       <span className="safety-note">
@@ -1214,18 +1225,70 @@ interface PathFieldProps {
   onChange: (value: string) => void;
   onBrowse: () => void;
   browseLabel: string;
+  help?: string;
 }
 
-function PathField({ label, value, placeholder, onChange, onBrowse, browseLabel }: PathFieldProps) {
+function PathField({ label, value, placeholder, onChange, onBrowse, browseLabel, help }: PathFieldProps) {
+  const id = useId();
   return (
-    <label className="field path-field">
-      <span>{label}</span>
+    <div className="field path-field">
+      <FieldHeading id={id} htmlFor={id} label={label} help={help} />
       <div className="path-control">
-        <input value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} />
+        <input
+          id={id}
+          aria-describedby={help ? `${id}-help` : undefined}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+        />
         <button className="browse-button" onClick={onBrowse} type="button">{browseLabel}</button>
       </div>
-    </label>
+    </div>
   );
+}
+
+function HelpTip({ id, label, text }: { id: string; label: string; text: string }) {
+  return (
+    <span className="help-tip">
+      <button
+        type="button"
+        className="help-button"
+        aria-label={`About ${label}`}
+        aria-describedby={id}
+        onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.blur(); }}
+      >
+        ?
+      </button>
+      <span className="help-bubble" role="tooltip" id={id}>{text}</span>
+    </span>
+  );
+}
+
+function FieldHeading({ id, htmlFor, label, keyName, help }: {
+  id: string;
+  htmlFor?: string;
+  label: string;
+  keyName?: string;
+  help?: string;
+}) {
+  return (
+    <div className="field-heading">
+      {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span id={`${id}-title`}>{label}</span>}
+      {keyName && <small className="field-key">{keyName}</small>}
+      {help && <HelpTip id={`${id}-help`} label={label} text={help} />}
+    </div>
+  );
+}
+
+function withCurrentOption(options: readonly ConfigurationOption[], current: string): readonly ConfigurationOption[] {
+  return current === "" || options.some((option) => option.value === current)
+    ? options : [{ value: current, label: `${current} (current value)` }, ...options];
+}
+
+function OptionList({ options, current }: { options: readonly ConfigurationOption[]; current: string }) {
+  return withCurrentOption(options, current).map((option) => (
+    <option key={option.value} value={option.value}>{option.label}</option>
+  ));
 }
 
 function ConfigurationField({
@@ -1237,50 +1300,118 @@ function ConfigurationField({
   onValueChange: (value: unknown) => void;
   onTextChange: (value: string) => void;
 }) {
-  if (complexConfigurationKeys.has(name)) {
+  const descriptor = (configurationFields as Record<string, ConfigurationFieldDescriptor | undefined>)[name];
+  const help = descriptor?.help;
+  const id = `config-${name}`;
+  const describedBy = help ? `${id}-help` : undefined;
+  if (descriptor?.control === "modes") {
+    return <ModeGroup id={id} name={name} descriptor={descriptor} value={value} onValueChange={onValueChange} />;
+  }
+  if (descriptor?.control === "json" || complexConfigurationKeys.has(name)) {
     return (
-      <label className="field configuration-field">
-        <span>{name}</span>
+      <div className="field configuration-field">
+        <FieldHeading id={id} htmlFor={id} label={name} help={help} />
         <textarea
+          id={id}
+          aria-describedby={describedBy}
           spellCheck={false}
           value={textValue}
           onChange={(event) => onTextChange(event.target.value)}
         />
-      </label>
+      </div>
     );
   }
   if (typeof value === "boolean") {
     return (
-      <CheckField label={name} checked={value} onChange={(checked) => onValueChange(checked)} />
+      <div className="check-row configuration-field">
+        <CheckField label={name} checked={value} describedBy={describedBy} onChange={(checked) => onValueChange(checked)} />
+        {help && <HelpTip id={`${id}-help`} label={name} text={help} />}
+      </div>
+    );
+  }
+  if (descriptor?.control === "select" && descriptor.options) {
+    const current = typeof value === "string" ? value : "";
+    return (
+      <div className="field configuration-field">
+        <FieldHeading id={id} htmlFor={id} label={name} help={help} />
+        <select id={id} aria-describedby={describedBy} value={current} onChange={(event) => onValueChange(event.target.value)}>
+          <OptionList options={descriptor.options} current={current} />
+        </select>
+      </div>
     );
   }
   if (typeof value === "number") {
     return (
-      <label className="field configuration-field">
-        <span>{name}</span>
+      <div className="field configuration-field">
+        <FieldHeading id={id} htmlFor={id} label={name} help={help} />
         <input
+          id={id}
+          aria-describedby={describedBy}
           type="number"
+          min={descriptor?.min}
+          max={descriptor?.max}
+          step={descriptor?.step}
           value={Number.isFinite(value) ? value : ""}
           onChange={(event) => onValueChange(event.target.value === "" ? "" : event.target.valueAsNumber)}
         />
-      </label>
+      </div>
     );
   }
   return (
-    <label className="field configuration-field">
-      <span>{name}</span>
+    <div className="field configuration-field">
+      <FieldHeading id={id} htmlFor={id} label={name} help={help} />
       <input
+        id={id}
+        aria-describedby={describedBy}
         value={typeof value === "string" ? value : ""}
         onChange={(event) => onValueChange(event.target.value)}
       />
-    </label>
+    </div>
   );
 }
 
-function CheckField({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
+function ModeGroup({ id, name, descriptor, value, onValueChange }: {
+  id: string;
+  name: string;
+  descriptor: ConfigurationFieldDescriptor;
+  value: unknown;
+  onValueChange: (value: unknown) => void;
+}) {
+  const current: Record<string, unknown> = value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+  return (
+    <div className="configuration-field mode-group" role="group" aria-labelledby={`${id}-title`}>
+      <FieldHeading id={id} label={name} help={descriptor.help} />
+      {descriptor.members?.map((member) => {
+        const memberId = `${id}-${member.key}`;
+        const selected = typeof current[member.key] === "string" ? current[member.key] as string : "";
+        return (
+          <div className="field mode-field" key={member.key}>
+            <FieldHeading id={memberId} htmlFor={memberId} label={member.label} keyName={member.key} help={member.help} />
+            <select
+              id={memberId}
+              aria-describedby={`${memberId}-help`}
+              value={selected}
+              onChange={(event) => onValueChange({ ...current, [member.key]: event.target.value })}
+            >
+              <OptionList options={member.options} current={selected} />
+            </select>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CheckField({ label, checked, onChange, describedBy }: {
+  label: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  describedBy?: string;
+}) {
   return (
     <label className="check-field">
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" checked={checked} aria-describedby={describedBy} onChange={(event) => onChange(event.target.checked)} />
       <span className="check-indicator" aria-hidden="true" />
       <span>{label}</span>
     </label>

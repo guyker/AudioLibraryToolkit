@@ -11,7 +11,7 @@ console wording are not APIs.
 
 | Component | Location | Responsibility |
 |---|---|---|
-| Renderer | `apps/desktop/renderer/src/App.tsx` | Operation forms, previews, results, tag choices, settings editors and duplicate review; request/selection and settings-patch rules live in UI-independent `duplicateReview.mjs` and `configurationEditor.mjs` |
+| Renderer | `apps/desktop/renderer/src/App.tsx` | Operation forms, previews, results, tag choices, settings editors and duplicate review; request/selection and settings-patch rules live in UI-independent `duplicateReview.mjs` and `configurationEditor.mjs`; the Settings tabs, control types, allowed values and tooltip text for every backend setting live in `configurationFields.mjs` |
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
 | Main process | `apps/desktop/desktop/main.mjs` | Settings, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
@@ -39,7 +39,14 @@ builds also check the repository's `out/build` candidate, so packaged discovery 
 Reading or validating a missing config creates nothing. Saving edits from a missing snapshot creates a config from
 built-in defaults without a backup; explicit Create uses the shipped commented template when available and refuses
 to overwrite an existing file. Replacing an existing config retains a `.bak` recovery copy, and revision conflicts
-require a reload. Grouped tabs expose all backend-serialized settings. Load, create and save all
+require a reload. Grouped tabs expose all backend-serialized settings. Each setting has a descriptor in
+`configurationFields.mjs` that picks its control (checkbox, number with bounds, dropdown for enumerated values such as
+`ScanTier` and `TagIssueResolution`, JSON for lists/objects) and a "?" tooltip explaining its usage and impact; the
+Backend connection buttons carry the same kind of title text. `RepairCategories` is edited as four dropdowns
+(`metadata`, `integrity`, `container`, `decode`) and offers `fix` only where the backend accepts it, so the UI cannot
+send the rejected `container`/`decode` = `fix`. A new backend setting must be added to the groups and descriptors; a
+unit test fails when a setting has no tab or no tooltip. Settings the backend does not serialize (for example keys
+added by a newer backend than the one connected) are not shown. Load, create and save all
 rebuild the editors from the snapshot the backend returned, and a save sends only the settings the user changed. The
 backend preserves comments and unknown keys, merges nested settings objects member by member, replaces an edited list
 as a whole (comments inside that list are lost) and remains responsible for validation and safe file replacement.

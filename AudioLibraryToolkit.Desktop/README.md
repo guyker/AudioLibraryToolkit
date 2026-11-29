@@ -25,7 +25,9 @@ In the app's Settings, choose or discover a separately built `AudioLibraryToolki
 config file. Settings can load and edit an existing backend configuration or explicitly create an editable default
 from the backend's shipped template, without overwriting an existing file. After a toolkit upgrade, open
 **Settings > Backend connection**, load the existing configuration, and choose **Check for configuration update**.
-The check shows whether an update is needed; confirm to migrate or cancel to leave the file alone. Conversion and repair show non-mutating
+The check shows whether an update is needed; confirm to migrate or cancel to leave the file alone. Every backend
+setting is listed on a Settings tab; select or point at the "?" beside it for what it does and what changes when you
+edit it. Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
 lets you open each matching album's folder, select albums and confirm a copy-only quarantine. The app never deletes albums.
 

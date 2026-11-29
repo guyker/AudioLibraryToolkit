@@ -9,7 +9,9 @@ configuration or create an editable configuration from the backend's shipped tem
 per-user or explicitly selected configuration file. Grouped settings edit backend-serialized values through
 revision-checked worker operations; a save sends only the settings the user changed, and the backend preserves
 comments/unknown keys (also inside nested objects; an edited list is replaced whole) and atomically saves validated
-changes. Operation forms prefill and send the selected input path, including a configured default; catalog inputs
+changes. Every backend setting appears on a tab (Library & paths, Scanning, Conversion, Repair, Duplicates,
+Performance, Advanced) with a "?" tooltip describing its usage and impact; enumerated settings are dropdowns and the
+repair categories are four dropdowns where container and decode offer only off/detect. Operation forms prefill and send the selected input path, including a configured default; catalog inputs
 remain distinct from audio-library paths. An unchanged output root is omitted from ordinary requests, while a changed
 output override is sent. Duplicate review and SQLite import prefill the catalog directory produced
 by a worker scan of the selected source.
@@ -35,6 +37,8 @@ Logs never open automatically; previews and failures point to them from the stat
 - `apps/desktop/desktop/album-folders.mjs` allows opening only albums of the latest validated duplicate report.
 - `apps/desktop/renderer/src/duplicateReview.mjs` and `configurationEditor.mjs` hold the duplicate request/selection
   rules and the settings patch logic as UI-independent, unit-tested modules.
+- `apps/desktop/renderer/src/configurationFields.mjs` holds the Settings tab layout and each setting's control, allowed
+  values and tooltip text (unit-tested for coverage).
 
 ## Design and knowledge
 - [DESIGN](../../DESIGN.md): interaction contracts and independent delivery.
@@ -58,6 +62,8 @@ Logs never open automatically; previews and failures point to them from the stat
 - [ ] Default creation uses the backend template, leaves library/output paths unset, and refuses to overwrite a file.
 - [ ] Invalid edits and stale revisions leave the backend configuration unchanged; comments and unknown keys survive saves.
 - [ ] Backend settings are grouped and validated by the worker; catalog and audio-library source paths stay separate.
+- [x] Every serialized backend setting is on exactly one Settings tab with a tooltip; enumerated settings are
+      dropdowns, and the Repair tab cannot send `fix` for container or decode.
 - [x] Duplicate/import catalog inputs default to the selected source's scan output; duplicate reports get unique
       output-root filenames without creating files. Refreshing defaults does not replace manually edited paths.
 - [ ] Conversion/repair require preview then execute; quarantine sends only confirmed selected album paths.

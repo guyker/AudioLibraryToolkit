@@ -1,0 +1,67 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { buildConfigurationPatch, complexConfigurationKeys, configurationEditorState } from "../renderer/src/configurationEditor.mjs";
+import { configurationFields, configurationGroups } from "../renderer/src/configurationFields.mjs";
+
+// The backend's editable settings (config.default.json without Version). A new backend setting must be added
+// here and to the Settings pages with help text, which is what this list guards.
+const backendSettings = [
+  "OutDirectory", "DatabaseFileName", "MediaDirectoryList", "Incremental", "ScanFlacMetadataArchives", "ScanTier",
+  "CatalogExtensions", "FLACSettings", "MetadataSidecars", "TagIssueResolution", "RepairCategories",
+  "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold", "DuplicateDurationToleranceSeconds",
+  "DuplicateFuzzyNames", "DuplicateStripEditionText", "DuplicatePartialMatches", "DuplicatePartialMinCoverage",
+  "UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers", "ExtraAudioQualityMetrics",
+  "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth", "LogLevel",
+];
+
+test("every backend setting appears on exactly one Settings tab", () => {
+  const shown = Object.values(configurationGroups).flat();
+  assert.deepEqual([...shown].sort(), [...backendSettings].sort());
+  assert.equal(new Set(shown).size, shown.length);
+  assert.ok(!shown.includes("Version"), "Version changes only through configuration migration");
+});
+
+test("every setting has a control and a help text that explains it", () => {
+  assert.deepEqual(Object.keys(configurationFields).sort(), [...backendSettings].sort());
+  for (const [key, field] of Object.entries(configurationFields)) {
+    assert.ok(field.help.length >= 40, `${key} needs a real help text`);
+  }
+});
+
+test("JSON editors are exactly the keys the editor state turns into text", () => {
+  const jsonKeys = Object.entries(configurationFields)
+    .filter(([, field]) => field.control === "json").map(([key]) => key);
+  assert.deepEqual(jsonKeys.sort(), [...complexConfigurationKeys].sort());
+});
+
+test("enumerated settings offer only values the backend accepts", () => {
+  const values = (key) => configurationFields[key].options.map((option) => option.value);
+  assert.deepEqual(values("ScanTier"), ["catalog", "integrity", "analysis"]);
+  assert.deepEqual(values("TagIssueResolution"), ["ask", "auto"]);
+});
+
+test("repair categories offer fix only where the backend can fix", () => {
+  const { members } = configurationFields.RepairCategories;
+  assert.deepEqual(members.map((member) => member.key), ["metadata", "integrity", "container", "decode"]);
+  const options = Object.fromEntries(members.map((member) => [member.key, member.options.map((o) => o.value)]));
+  assert.deepEqual(options.metadata, ["off", "detect", "fix"]);
+  assert.deepEqual(options.integrity, ["off", "detect", "fix"]);
+  assert.deepEqual(options.container, ["off", "detect"]);
+  assert.deepEqual(options.decode, ["off", "detect"]);
+  for (const member of members) assert.ok(member.help.length >= 40, `${member.key} needs help text`);
+});
+
+test("editing one repair category sends the whole object in its original key order", () => {
+  const configuration = {
+    LogLevel: 1,
+    RepairCategories: { metadata: "fix", integrity: "off", container: "off", decode: "off" },
+  };
+  const { draft, text } = configurationEditorState(configuration);
+  assert.deepEqual(buildConfigurationPatch(configuration, draft, text), {});
+  const edited = { ...draft, RepairCategories: { ...draft.RepairCategories, container: "detect" } };
+  const patch = buildConfigurationPatch(configuration, edited, text);
+  assert.deepEqual(patch, {
+    RepairCategories: { metadata: "fix", integrity: "off", container: "detect", decode: "off" },
+  });
+  assert.deepEqual(Object.keys(patch.RepairCategories), ["metadata", "integrity", "container", "decode"]);
+});
