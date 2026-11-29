@@ -178,7 +178,7 @@ std::string EditDigest(const Edit::StreamEdit& edit)
 }
 
 Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::string>& rules,
-    const RepairIntegrity::Categories& c)
+    const RepairIntegrity::Categories& c, const RepairPcmProof* knownDecode)
 {
     if (c.Legacy()) return Analyze(path, rules);
     const auto ext = path.extension().string();
@@ -228,7 +228,7 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
     const bool wantsDecode = rules.contains("decode.strict") || (flac && rules.contains("flac.md5-mismatch"));
     bool blocked = !type.complete;
     if (wantsDecode && type.complete) {
-        a.decoded = DecodeAnalyzer::Prove(path, flac);
+        a.decoded = knownDecode ? *knownDecode : DecodeAnalyzer::Prove(path, flac);
         const auto& pcm = *a.decoded;
         if (!pcm.clean) {
             blocked = true;
@@ -347,10 +347,11 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
     return a;
 }
 
-bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& e, Proof& p)
+bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& e, Proof& p,
+    const RepairPcmProof* sourceDecode)
 {
     p.status = "refused";
-    p.source = DecodeAnalyzer::Prove(source, e.flac,
+    p.source = e.flac && sourceDecode ? *sourceDecode : DecodeAnalyzer::Prove(source, e.flac,
         e.flac ? std::nullopt : std::optional{e.sourceFrameOffset}, e.mp3EdgeOnly);
     const auto& decoded = *p.source;
     if (!decoded.clean) {

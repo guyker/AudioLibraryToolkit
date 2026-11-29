@@ -50,6 +50,8 @@ struct PlannedFile
     std::vector<std::pair<std::string, std::size_t>> fixes;
     std::string status{ "not-attempted" };
     std::string sourceDigest, editDigest, originalMd5;
+    // SHA-256 of the source bytes that produced plan.decoded[source]; empty when that decode may not be reused.
+    std::string decodedDigest;
     std::uint64_t frameSamples{}, declaredSamples{};
     RepairRules::Proof proof;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> editRanges;

@@ -931,6 +931,11 @@ class ConversionTests(unittest.TestCase):
                           "--overwrite")
         verify_source()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        console = res.stdout + res.stderr
+        # The inspection decode is reused for the proof; FFmpeg's detail stays in the session log.
+        self.assertIn("reusing the strict source decode from inspection", console)
+        self.assertNotIn("strict source decode for", console)
+        self.assertNotIn("[repair-decode]", console)
         report = json.loads((folder / "repair-report.json").read_bytes())
         self.assertEqual(report["status"], "completed")
         self.assertEqual(report["files"][0]["proof"]["output"]["flacPcmMd5"], expected_md5)

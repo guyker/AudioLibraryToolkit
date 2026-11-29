@@ -34,7 +34,8 @@ The config `LogLevel` (integer spdlog level 0–6) controls the detailed file lo
 `--log-level info|debug|trace`. Start and finish entries are always written when the log is available. The file
 threshold does not suppress console application warnings or errors. FFmpeg warnings are file-only at warning
 level, including messages without file context and diagnostics from worker threads; linked-FFmpeg errors still
-appear on the console. FFmpeg child-process output is also file-only, while unsuccessful exits are reported as
+appear on the console, except expected errors from repair strict decodes (`repair-decode`), which are file-only and
+summarized by one console warning per failed decode. FFmpeg child-process output is also file-only, while unsuccessful exits are reported as
 console errors. TagLib debug messages remain file-only at debug level. File-only messages respect the configured
 threshold; warnings are not echoed to the console when their file logging is disabled or unavailable.
 Conversion audit and scan-report JSON remain the authoritative structured records; session logs supplement them. TagLib and FFmpeg diagnostics are
@@ -70,7 +71,8 @@ and reports the failure.
 - [ ] FFmpeg child diagnostics and TagLib debug messages are associated with their source file in the detailed log.
 - [ ] MP3 scans with many estimated-duration warnings do not print those warnings; every path-linked warning
       remains in the session log at `info` or a more verbose threshold and in `scan-report.json`.
-- [ ] Scoped, worker-thread and unattributed FFmpeg warnings are file-only; corresponding errors remain visible,
+- [ ] Scoped, worker-thread and unattributed FFmpeg warnings are file-only; corresponding errors remain visible
+      (repair strict-decode errors appear as one console warning with details in the session log),
       and disabling file logging does not turn warnings into console output.
 - [ ] Scan warnings/errors remain in `scan-report.json`; unscoped FFmpeg entries remain unattributed and are not lost from the session log.
 - [ ] Redirected scan output contains no terminal control sequences.

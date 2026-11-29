@@ -1697,7 +1697,7 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
         std::vector<Finding> findings;
         FixList fixes;
         bool repair{ false };
-        std::string sourceDigest, editDigest, originalMd5;
+        std::string sourceDigest, editDigest, originalMd5, decodedDigest;
         std::uint64_t frameSamples{}, declaredSamples{};
         std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
         std::optional<RepairPcmProof> decoded;
@@ -1711,6 +1711,10 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
             const auto& path = candidates[index];
             auto& inspection = inspections[index];
             try {
+                std::error_code statError;
+                const auto sizeBefore = fs::file_size(path, statError);
+                const auto modifiedBefore = statError ? fs::file_time_type{} : fs::last_write_time(path, statError);
+                const bool statBefore = !statError;
                 const auto analysis = RepairRules::AnalyzeSelected(path, plan.rules, categories);
                 inspection.decoded = analysis.decoded;
                 for (const auto& finding : analysis.findings) {
@@ -1731,6 +1735,16 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
                     }
                     inspection.fixes = fixesOf(analysis);
                     inspection.repair = true;
+                    if (analysis.decoded && statBefore && !categories.Legacy()) {
+                        // Bind the strict decode to the exact bytes so execution can reuse it instead of decoding
+                        // the unchanged source again.
+                        auto digest = inspection.sourceDigest.empty() ? RepairRules::FileDigest(path) :
+                            inspection.sourceDigest;
+                        const auto sizeAfter = fs::file_size(path, statError);
+                        const auto modifiedAfter = statError ? fs::file_time_type{} : fs::last_write_time(path, statError);
+                        if (!statError && sizeAfter == sizeBefore && modifiedAfter == modifiedBefore)
+                            inspection.decodedDigest = std::move(digest);
+                    }
                 }
             }
             catch (const std::exception& exception) {
@@ -1857,6 +1871,7 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
                 if (repair && !categories.Legacy()) {
                     const auto idx = std::lower_bound(candidates.begin(), candidates.end(), entry.path()) - candidates.begin();
                     plan.files.back().sourceDigest = inspections[idx].sourceDigest;
+                    plan.files.back().decodedDigest = inspections[idx].decodedDigest;
                     plan.files.back().editDigest = inspections[idx].editDigest;
                     plan.files.back().originalMd5 = inspections[idx].originalMd5;
                     plan.files.back().frameSamples = inspections[idx].frameSamples;
@@ -2097,7 +2112,19 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
                 try {
                     if (file.repair) {
                         spdlog::info("Checking repair candidate: {}", utf8(file.source.lexically_relative(plan.input)));
-                        auto analysis = RepairRules::AnalyzeSelected(file.source, plan.rules, plan.categories);
+                        std::string currentDigest;
+                        const RepairPcmProof* knownDecode = nullptr;
+                        if (!file.decodedDigest.empty()) {
+                            if (const auto known = plan.decoded.find(file.source); known != plan.decoded.end()) {
+                                currentDigest = RepairRules::FileDigest(file.source);
+                                if (currentDigest != file.decodedDigest) {
+                                    result.error = "source changed after repair preview: " + utf8(file.source);
+                                    return;
+                                }
+                                knownDecode = &known->second;
+                            }
+                        }
+                        auto analysis = RepairRules::AnalyzeSelected(file.source, plan.rules, plan.categories, knownDecode);
                         if (!analysis.edit || fixesOf(analysis) != file.fixes) {
                             result.error = "repair finding changed after preview: " + utf8(file.source);
                             return;
@@ -2107,14 +2134,23 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
                             std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
                             for (const auto& patch : result.edit->stream->patches)
                                 ranges.emplace_back(patch.offset, patch.removeSize ? patch.removeSize : patch.before.size());
+                            if (currentDigest.empty()) currentDigest = RepairRules::FileDigest(file.source);
                             if (ranges != file.editRanges || RepairRules::EditDigest(*result.edit->stream) != file.editDigest ||
-                                RepairRules::FileDigest(file.source) != file.sourceDigest) {
+                                currentDigest != file.sourceDigest) {
                                 result.error = "Source or edit regions changed after structural inspection.";
                                 return;
                             }
-                            spdlog::info("Repair proof: strict source decode for '{}'.", utf8(file.source));
-                            execution.SetDetail("Strict source decode: " + utf8(relative));
-                            if (!RepairRules::PrepareProof(file.source, *result.edit->stream, file.proof)) {
+                            const bool reuseDecode = knownDecode && result.edit->stream->flac;
+                            if (reuseDecode) {
+                                spdlog::info("Repair proof: reusing the strict source decode from inspection for '{}' "
+                                    "(source SHA-256 unchanged).", utf8(file.source));
+                            }
+                            else {
+                                spdlog::info("Repair proof: strict source decode for '{}'.", utf8(file.source));
+                                execution.SetDetail("Strict source decode: " + utf8(relative));
+                            }
+                            if (!RepairRules::PrepareProof(file.source, *result.edit->stream, file.proof,
+                                    reuseDecode ? knownDecode : nullptr)) {
                                 result.error = file.proof.error;
                                 return;
                             }

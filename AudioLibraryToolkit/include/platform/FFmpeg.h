@@ -26,7 +26,8 @@ namespace FFmpeg
     class ScopedLogCapture
     {
     public:
-        ScopedLogCapture(const std::filesystem::path& filePath, std::string stage);
+        // consoleErrors=false keeps FFmpeg errors file-only for callers that report the outcome themselves.
+        ScopedLogCapture(const std::filesystem::path& filePath, std::string stage, bool consoleErrors = true);
         ~ScopedLogCapture();
         ScopedLogCapture(const ScopedLogCapture&) = delete;
         ScopedLogCapture& operator=(const ScopedLogCapture&) = delete;
@@ -39,6 +40,7 @@ namespace FFmpeg
 
         std::string _filePath;
         std::string _stage;
+        bool _consoleErrors{ true };
         std::vector<FFmpegLogItem> _logs;
         std::mutex _mutex;
         ScopedLogCapture* _previous{ nullptr };

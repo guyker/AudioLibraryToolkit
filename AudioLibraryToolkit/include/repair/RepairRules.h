@@ -68,14 +68,18 @@ struct Analysis
 
 // An empty rule set enables every rule. Throws std::runtime_error when the file cannot be parsed.
 Analysis Analyze(const std::filesystem::path& path, const std::set<std::string>& enabled);
+// knownDecode is a strict decode of this exact source (bound by the caller, e.g. by its SHA-256); it replaces a
+// fresh decode when present.
 Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::string>& rules,
-    const RepairIntegrity::Categories& categories);
+    const RepairIntegrity::Categories& categories, const RepairPcmProof* knownDecode = nullptr);
 struct Proof
 {
     std::string status, method, error;
     std::optional<RepairPcmProof> source, output;
 };
-bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& edit, Proof& proof);
+// sourceDecode is reused only for FLAC, whose proof uses the same whole-file strict decode as AnalyzeSelected.
+bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& edit, Proof& proof,
+    const RepairPcmProof* sourceDecode = nullptr);
 bool VerifyProof(const std::filesystem::path& output, const Edit::StreamEdit& edit, Proof& proof);
 std::string FileDigest(const std::filesystem::path& path);
 std::string EditDigest(const Edit::StreamEdit& edit);

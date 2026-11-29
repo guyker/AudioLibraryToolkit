@@ -133,7 +133,9 @@ public SDK; the executable's versioned process protocol is the supported integra
 `RunWithArguments` creates one uniquely named session log for the process request, shared by CLI commands and the
 interactive menu. The console sink is fixed at `info`: conversion progress/completion, application warnings and errors
 remain visible, while per-file successes and expected generated-field normalization are debug-only. FFmpeg warnings
-are file-only via `RunLogging::RecordWarning`; linked-FFmpeg errors still reach the console with their known context.
+are file-only via `RunLogging::RecordWarning`; linked-FFmpeg errors still reach the console with their known context,
+except during `DecodeAnalyzer::Prove` (stage `repair-decode`), whose expected strict-decode errors are file-only and
+summarized by one console warning per failed decode because the repair finding or proof reports the outcome.
 The file sink
 uses config `LogLevel` (0–6) or the CLI `--log-level` override. FFmpeg child-process output is captured without a
 shell and logged only to the file with the source path; failed child processes still report their exit error on the
@@ -342,6 +344,10 @@ truncated frames and parameter changes remain diagnostic-only.
 An eligible stream edit is an ordered map of source byte ranges; comparison reconstructs the plan and verifies
 replacement bytes, **all unchanged bytes**, exact output length and frame structure. The original source SHA-256
 binds preview evidence to execution. `DecodeAnalyzer::Prove` supplies strict PCM evidence separately from scan reports.
+When inspection already strictly decoded a repair candidate, `PlannedFile::decodedDigest` binds that decode to the
+source SHA-256 (recorded only if size and modification time were unchanged across analysis); execution re-checks the
+digest, reuses the decode for re-analysis and, for FLAC, as the source proof instead of decoding the source again. A
+digest mismatch fails the file. MP3 proofs always decode the source again because they use a different frame offset.
 Every stream edit requires strict decode of the held staged file, checking sample count, precision and the original
 nonzero FLAC MD5 (signed little-endian interleaved original-width PCM); absent a stored digest, both complete files
 must decode strictly with matching sample interpretation, count and SHA-256. A digest computed during repair cannot

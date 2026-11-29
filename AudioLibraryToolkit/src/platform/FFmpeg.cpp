@@ -43,9 +43,10 @@ namespace FFmpeg {
     std::shared_ptr<RunLogSink> activeRunLogCapture;
     }
 
-    ScopedLogCapture::ScopedLogCapture(const std::filesystem::path& filePath, std::string stage)
+    ScopedLogCapture::ScopedLogCapture(const std::filesystem::path& filePath, std::string stage, bool consoleErrors)
         : _filePath(CommonUtils::path_to_utf8(filePath)),
           _stage(std::move(stage)),
+          _consoleErrors(consoleErrors),
           _previous(activeLogCapture)
     {
         activeLogCapture = this;
@@ -131,11 +132,14 @@ namespace FFmpeg {
             level <= AV_LOG_ERROR ? "error" : "warning";
         if (activeLogCapture != nullptr) {
             const auto context = activeLogCapture->_filePath + " [" + activeLogCapture->_stage + "]";
+            const auto text = ::fmt::format("FFmpeg [{}]: {}: {}", context, component, message);
             if (severity == "error") {
-                spdlog::error("FFmpeg [{}]: {}: {}", context, component, message);
+                if (activeLogCapture->_consoleErrors || !RunLogging::RecordError(text)) {
+                    spdlog::error("{}", text);
+                }
             }
             else {
-                RunLogging::RecordWarning(::fmt::format("FFmpeg [{}]: {}: {}", context, component, message));
+                RunLogging::RecordWarning(text);
             }
             activeLogCapture->Add({
                 activeLogCapture->_filePath,

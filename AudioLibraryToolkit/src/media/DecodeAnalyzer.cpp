@@ -657,7 +657,8 @@ RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool fla
         proof.error = std::move(message);
         return proof;
     };
-    FFmpeg::ScopedLogCapture logCapture(path, "repair-decode");
+    // Strict-decode failures are findings reported by the caller; keep FFmpeg's detail in the session log.
+    FFmpeg::ScopedLogCapture logCapture(path, "repair-decode", false);
     const char* nativeFormat = flac ? "flac" : "mp3";
     FormatPtr format;
     int result = openInput(path, format, nativeFormat);
@@ -783,10 +784,26 @@ RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool fla
             proof.errorOffset = static_cast<std::uint64_t>(rejected.position);
             proof.errorPacketSize = static_cast<std::uint64_t>(packet->size);
         }
+        const auto logs = logCapture.TakeLogs();
+        if (std::any_of(logs.begin(), logs.end(), [](const auto& log) { return log.level == "error"; })) {
+            if (proof.errorOffset) {
+                spdlog::warn("Strict decode stopped for '{}' at the packet at byte {} ({} bytes): {}; "
+                    "FFmpeg details are in the session log.", CommonUtils::path_to_utf8(path),
+                    *proof.errorOffset, proof.errorPacketSize.value_or(0), proof.error);
+            }
+            else {
+                spdlog::warn("Strict decode stopped for '{}': {}; FFmpeg details are in the session log.",
+                    CommonUtils::path_to_utf8(path), proof.error);
+            }
+        }
         return proof;
     }
     for (const auto& log : logCapture.TakeLogs()) {
-        if (log.level == "error") return finishProof(false, log.component + ": " + log.message);
+        if (log.level == "error") {
+            spdlog::warn("Strict decode reported a decoder error for '{}': {}: {}; FFmpeg details are in the "
+                "session log.", CommonUtils::path_to_utf8(path), log.component, log.message);
+            return finishProof(false, log.component + ": " + log.message);
+        }
     }
     if (samples == 0) return finishProof(false, "Decoder produced no audio samples.");
     return finishProof(true, {});

@@ -5,7 +5,7 @@ title: "Keep stream inspection opt-in and prove FLAC edits before publication"
 area: [AudioLibraryToolkit]
 status: active
 created: 2026-11-28
-reviewed: 2026-11-28
+reviewed: 2026-11-29
 cites:
   - path: AudioLibraryToolkit/src/repair/RepairIntegrity.cpp
     symbol: PrepareProof
