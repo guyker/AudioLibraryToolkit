@@ -3,7 +3,8 @@ id: UI-K-002
 kind: decision
 title: "Duplicate review reports first; quarantine is a separate confirmed copy"
 area: [Desktop]
-status: active
+status: superseded
+superseded_by: UI-K-004
 created: 2026-11-26
 reviewed: 2026-11-26
 cites:

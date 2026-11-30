@@ -2845,6 +2845,19 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                 }
             }
         }
+        // Checked for every group before any album is copied or moved.
+        for (std::size_t groupIndex = 0; groupIndex < matches.groups.size(); ++groupIndex) {
+            const auto& group = matches.groups[groupIndex];
+            if (!selectedAlbumsByGroup[groupIndex].empty() &&
+                selectedAlbumsByGroup[groupIndex].size() >= group.albums.size()) {
+                RunLogging::ReportDiagnostic({ "duplicate-selection-invalid",
+                    "Every album of a duplicate group was selected; at least one album must remain.",
+                    pathToUtf8(albums[group.albums.front()].path.path()),
+                    { "Clear the selection of at least one album in this group and try again.",
+                      "Nothing was copied, moved or removed for this request." }, false });
+                return 1;
+            }
+        }
     }
     const auto& stats = matches.statistics;
     for (const auto& alias : matches.aliases) {
@@ -3090,7 +3103,11 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                         const auto remainingCount = paths.size() -
                             static_cast<std::size_t>(std::ranges::count(simulatedMoved, true));
                         if (remainingCount <= 1 || simulatedMoved[source]) {
-                            spdlog::error("Duplicate quarantine selection must leave at least one album in each group.");
+                            RunLogging::ReportDiagnostic({ "duplicate-selection-invalid",
+                                "Every album of a duplicate group was selected; at least one album must remain.",
+                                pathToUtf8(paths.front()),
+                                { "Clear the selection of at least one album in this group and try again.",
+                                  "Nothing was copied, moved or removed for this request." }, false });
                             return 1;
                         }
                         if (remainingCount > 2) {
@@ -3128,17 +3145,18 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                     }
                     std::ostringstream scripted;
                     for (const auto selected : selectedPositions) {
-                        scripted << selected + 1 << "\nCOPY\n";
+                        scripted << selected + 1 << (review->moveSources ? "\nMOVE\n" : "\nCOPY\n");
                     }
                     scripted << '\n';
                     std::istringstream scriptedInput(scripted.str());
                     std::ostringstream scriptedOutput;
-                    decision = DuplicateReview::ReviewGroup(paths, directMatches,
-                        review->libraryRoots, review->outputRoot, false, scriptedInput, scriptedOutput);
+                    decision = DuplicateReview::ReviewGroup(paths, directMatches, review->libraryRoots,
+                        review->outputRoot, false, scriptedInput, scriptedOutput, review->moveSources);
                     std::cout << scriptedOutput.str();
                     if (decision.action != DuplicateReview::Action::Continue ||
                         decision.movedAlbums.size() != selectedPositions.size()) {
-                        spdlog::error("Duplicate review did not apply every selected quarantine decision.");
+                        spdlog::error("Duplicate review did not apply every selected {} decision.",
+                            review->moveSources ? "move" : "quarantine");
                         return 1;
                     }
                 }
@@ -3351,12 +3369,12 @@ int ApplicationServiceOperations::Scan(const fs::path& input, const fs::path& ou
 
 int ApplicationServiceOperations::FindDuplicates(const fs::path& jsonDirectory, bool openFolders,
     const fs::path& reportPath, const std::vector<fs::path>& quarantinePaths,
-    const fs::path& outputRoot)
+    const fs::path& outputRoot, bool moveSources)
 {
     if (!quarantinePaths.empty()) {
         const auto settings = AppSettingsJson::AppSetting();
         if (!settings) return 1;
-        DuplicateReview::Options review{ outputRoot, {} };
+        DuplicateReview::Options review{ outputRoot, {}, moveSources };
         for (const auto& library : settings->MediaDirectoryList) {
             if (library.isActive && !library.mediaPath.empty()) {
                 review.libraryRoots.push_back(pathFromUtf8(library.mediaPath));
@@ -3366,8 +3384,15 @@ int ApplicationServiceOperations::FindDuplicates(const fs::path& jsonDirectory, 
             spdlog::error("Duplicate quarantine requires at least one active source library in the configuration.");
             return 1;
         }
-        std::cout << "Quarantining selected duplicate albums using verified copies; "
-            "catalog JSON and databases will not be updated.\n";
+        if (moveSources) {
+            std::cout << "Moving selected duplicate albums to "
+                << pathToUtf8(OutputLayout::RemovedDuplicates(outputRoot))
+                << " (verified copy, then source removal); catalog JSON and databases will not be updated.\n";
+        }
+        else {
+            std::cout << "Quarantining selected duplicate albums using verified copies; "
+                "catalog JSON and databases will not be updated.\n";
+        }
         return ScanFolderProcessJSONAndFindDuplicates(
             findJsonFiles(jsonDirectory), false, nullptr, &review, reportPath, &quarantinePaths);
     }

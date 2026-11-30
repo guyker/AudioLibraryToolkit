@@ -9,6 +9,58 @@ import tempfile
 from pathlib import Path
 
 
+def test_conversion_diagnostics(executable, root, env):
+    source = root / "diagnostic-source"
+    source.mkdir()
+    (source / "notes.txt").write_bytes(b"source stays untouched")
+    output = root / "diagnostic-output"
+    destination = output / "normalized-flac" / source.name
+    marker = destination / ".conversion-in-progress"
+    marker.mkdir(parents=True)
+    (destination / "completed.txt").write_bytes(b"keep prior output")
+
+    def snapshot(path):
+        return {p.relative_to(path): p.read_bytes() if p.is_file() else None for p in path.rglob("*")}
+
+    before_source, before_output = snapshot(source), snapshot(output)
+    def request(name, output_root=output):
+        return {"protocolVersion": 1, "requestId": name, "type": "preview", "operation": "convert",
+                "parameters": {"inputPath": str(source), "outputDirectory": str(output_root),
+                               "configPath": str(root / "config.json"), "target": "flac", "overwrite": True}}
+    requests = [request("blocked"), request("fresh", root / "fresh-output")]
+    run = subprocess.run([str(executable), "--worker"],
+                         input="".join(json.dumps(r) + "\n" for r in requests), env=env,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    completed = {e["requestId"]: e for e in map(json.loads, run.stdout.splitlines()) if e["type"] == "completed"}
+    blocked = completed["blocked"]
+    assert blocked["status"] == "failed", (blocked, run.stderr)
+    diagnostic = next(d for d in blocked["diagnostics"] if d["code"] == "conversion-output-incomplete")
+    assert Path(diagnostic["path"]) == marker and diagnostic["recovery"] == "chooseOutput", diagnostic
+    assert any("--output-dir" in a for a in diagnostic["actions"]), diagnostic
+    assert completed["fresh"]["status"] == "succeeded" and not completed["fresh"].get("diagnostics"), completed
+    assert not (root / "fresh-output").exists()
+    assert snapshot(source) == before_source and snapshot(output) == before_output
+
+    cli = subprocess.run([str(executable), "convert", str(source), "--config", str(root / "config.json"),
+                          "--output-dir", str(output), "--overwrite"], env=env, capture_output=True,
+                         text=True, encoding="utf-8", timeout=60)
+    assert cli.returncode != 0 and str(marker) in cli.stdout + cli.stderr, cli
+    assert "--output-dir <new-root>" in cli.stdout + cli.stderr
+    source_marker = source / ".CONVERSION-IN-PROGRESS"
+    source_marker.mkdir()
+    with_source_marker = snapshot(source)
+    run = subprocess.run([str(executable), "--worker"],
+                         input=json.dumps(request("source-marker", root / "source-marker-output")) + "\n",
+                         env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    reply = next(e for e in map(json.loads, run.stdout.splitlines()) if e["type"] == "completed")
+    diagnostic = next(d for d in reply["diagnostics"] if d["code"] == "conversion-source-state")
+    assert Path(diagnostic["path"]).name.lower() == source_marker.name.lower(), diagnostic
+    assert "recovery" not in diagnostic and snapshot(source) == with_source_marker
+    assert snapshot(output) == before_output
+
+
 def test_repair_selection(executable, root, env):
     source = root / "selection"
     source.mkdir()
@@ -166,6 +218,13 @@ def main():
             {"protocolVersion": 1, "requestId": "bad-quarantine-paths", "type": "run",
              "operation": "duplicates",
              "parameters": {"jsonDirectory": str(json_dir), "duplicateQuarantinePaths": "album"}},
+            {"protocolVersion": 1, "requestId": "bad-selection-action", "type": "run",
+             "operation": "duplicates",
+             "parameters": {"jsonDirectory": str(json_dir), "duplicateQuarantinePaths": ["album"],
+                            "duplicateSelectionAction": "delete"}},
+            {"protocolVersion": 1, "requestId": "move-without-paths", "type": "run",
+             "operation": "duplicates",
+             "parameters": {"jsonDirectory": str(json_dir), "duplicateSelectionAction": "move"}},
             {"protocolVersion": 1, "requestId": "initialize-config", "type": "run",
              "operation": "initializeConfig",
              "parameters": {"libraryPath": str(input_dir),
@@ -200,6 +259,9 @@ def main():
         assert "Invalid tag issue resolution" in errors["bad-tag-resolution"]["message"], errors
         assert "Preview is supported only" in errors["invalid-preview"]["message"], errors
         assert "duplicateQuarantinePaths must be an array" in errors["bad-quarantine-paths"]["message"], errors
+        assert "must be 'copy' or 'move'" in errors["bad-selection-action"]["message"], errors
+        assert "requires a non-empty" in errors["move-without-paths"]["message"], errors
+        assert "duplicates.move.v1" in events[0]["features"], events[0]
         initialized = next(event for event in events
                            if event["type"] == "completed" and event["requestId"] == "initialize-config")
         assert initialized["status"] == "succeeded", (initialized, result.stderr)
@@ -215,6 +277,8 @@ def main():
                          if event["type"] == "completed" and event["requestId"] == "valid-repair")
         assert completed["status"] == "succeeded", (completed, result.stderr)
         assert all(event.get("protocolVersion") == 1 for event in events), events
+        assert refused_overwrite["diagnostics"], refused_overwrite
+        test_conversion_diagnostics(executable, root, env)
         test_repair_selection(executable, root, env)
 
         editable_config = root / "editable.json"

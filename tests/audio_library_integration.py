@@ -3089,6 +3089,45 @@ class ConversionTests(unittest.TestCase):
         copied = receipts[0].parent / Path(selected_album).name / "track.flac"
         self.assertEqual(copied.read_bytes(), (Path(selected_album) / "track.flac").read_bytes())
 
+        def completed_event(result, request_id):
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            return next(event for event in events
+                        if event.get("requestId") == request_id and event["type"] == "completed")
+
+        all_result = worker_request("duplicate-move-all", {
+            "jsonDirectory": str(catalog),
+            "outputDirectory": str(worker_output),
+            "configPath": str(config),
+            "duplicateQuarantinePaths": report["groups"][0]["albums"],
+            "duplicateSelectionAction": "move",
+        })
+        all_completed = completed_event(all_result, "duplicate-move-all")
+        self.assertEqual(all_completed["status"], "failed", all_result.stdout)
+        self.assertIn("duplicate-selection-invalid", json.dumps(all_completed))
+        self.assertEqual(source_snapshot(), source_before, "Refused full-group move changed the source")
+        self.assertFalse((worker_output / "removed-duplicates").exists())
+
+        moved_bytes = (Path(selected_album) / "track.flac").read_bytes()
+        move_result = worker_request("duplicate-move", {
+            "jsonDirectory": str(catalog),
+            "outputDirectory": str(worker_output),
+            "configPath": str(config),
+            "duplicateQuarantinePaths": [selected_album],
+            "duplicateSelectionAction": "move",
+        })
+        self.assertEqual(completed_event(move_result, "duplicate-move")["status"], "succeeded",
+                         move_result.stdout + move_result.stderr)
+        self.assertFalse(Path(selected_album).exists(), "Moved album still exists in the source")
+        remaining = [album for album in albums if album.name != Path(selected_album).name]
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual((remaining[0] / "track.flac").read_bytes(), self.fixture.read_bytes())
+        move_receipts = list((worker_output / "removed-duplicates").rglob("move.json"))
+        self.assertEqual(len(move_receipts), 1)
+        move_receipt = json.loads(move_receipts[0].read_text(encoding="utf-8"))
+        self.assertEqual((move_receipt["state"], move_receipt["mode"]), ("moved", "move"))
+        self.assertEqual((move_receipts[0].parent / Path(selected_album).name / "track.flac").read_bytes(),
+                         moved_bytes)
+
     def test_scan_ffmpeg_warnings_are_file_only_and_preserved_in_report(self):
         self.track.unlink()
         template = self.work / "duration-warning.mp3"

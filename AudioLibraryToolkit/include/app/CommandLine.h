@@ -37,6 +37,8 @@ struct CommandLineOptions
     std::set<std::string> repairRules;
     RepairCategoryOptions::Overrides repairCategories;
     std::vector<std::string> duplicateQuarantinePaths;
+    // Worker-only: move selected duplicates out of the source library instead of copying them.
+    bool duplicateMoveSources{ false };
     std::size_t repairJobs{ 4 };
     bool repairDryRun{ false };
     bool legacyRepairProgress{ false };

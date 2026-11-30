@@ -23,6 +23,11 @@ are file-only warnings; the audit still records all such differences (F-010).
 If a source tree contains internal conversion temporary files, preparation fails before creating output, with
 guidance to review the recovery artifacts outside the source tree (F-001). Existing artifacts are left untouched;
 no new audit or failure folder is created for this preflight failure.
+An existing output marker blocks retries even with overwrite. The error names its full path, distinguishes it from
+source-state artifacts, and suggests waiting for an active conversion or using a different output root. After all
+conversions stop, users may inspect and manually archive/remove the affected output library folder; the application
+never clears the marker or deletes partial work automatically. CLI/menu show this guidance directly, and worker
+clients receive it as typed failure details (F-012).
 Missing, mismatched or incapable encoder selections also fail before output creation, without a new audit/marker
 or failure folder (F-013). Failures after encoding begins retain the normal audit and failure-marking behaviour.
 
@@ -45,6 +50,9 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
 - [ ] Failure in a pre-existing output folder: folder **not** renamed.
 - [ ] Source containing `conversion-audit.json` or `.conversion-in-progress`, in any letter case on Windows or Linux,
       is rejected at plan time before writing output.
+- [ ] An output marker produces `conversion-output-incomplete` details with its full path and alternative-output
+      guidance; a source marker produces `conversion-source-state` with no output-recovery action. CLI reports the
+      same guidance, and both cases leave source and existing output contents unchanged (`worker-protocol`).
 - [ ] Recognized `.afc-convert-<pid>-<time>-<n>[.<suffix>]` source files, including nested temporary audio, decoder
       input, metadata and companion files, fail preparation without deleting recovery data or creating a new output.
 - [ ] Replacing or renaming an anchored output directory cannot redirect writes into the source library.

@@ -56,7 +56,7 @@ before migration; the returned snapshot refreshes the editors. An unavailable ca
 is an error, not an up-to-date result. The client never invokes Python or edits the file itself.
 Operation forms prefill the configured source path and send the selected input explicitly; catalog JSON inputs remain
 separate from audio-library inputs. An unchanged output root is omitted from ordinary operation requests; a changed
-output override is sent, and the separate quarantine request sends its required output root.
+output override is sent, and the separate move request sends its required output root.
 Duplicate and import forms default their catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching
 worker scan output. Duplicate reports default to a unique JSON file in the output root, refreshed after each attempt
 so another run does not overwrite the previous report. Manual catalog/report choices (including cleared fields) are
@@ -69,16 +69,30 @@ Blank MP3 choices preserve the backend's configured tag policy.
 
 Duplicate reports are accepted only as regular files no larger than 20 MiB with supported schema/group/pair fields.
 **Find** is report-only: its request carries no `duplicateQuarantinePaths`, so earlier checkbox selections are never
-re-sent, and the report stays visible afterwards, also after a quarantine (UI-K-002). The main process remembers the
+re-sent, and the report stays visible afterwards, also after a move (UI-K-004). The main process remembers the
 albums of the latest validated report; **Open folder**/**Open all folders** (`duplicates:open-album-folder`) open only
-those existing directories through the shell, so the renderer cannot open arbitrary paths. The app never deletes albums.
-Users select individual albums, keep at least one per group (albums already copied to quarantine count as marked), and
-confirm quarantine, which names its destination `<output-root>/quarantine`, before paths are sent as a separate
-copy-only request; originals, catalog JSON and databases are unchanged.
+those existing directories through the shell, so the renderer cannot open arbitrary paths.
+Users select individual albums, keep at least one per group (albums already moved count as marked), and confirm the
+move (`moveSelectedAlbums`, UI-K-004), which names its destination `<output-root>/removed-duplicates`. Only then are the
+paths sent as a separate `duplicates` request with `duplicateSelectionAction: "move"` (`duplicateMoveParameters`). This
+is the only Desktop action that changes a source library: the backend copies and verifies each album before removing
+the original and refuses a request that would empty a group. Catalog JSON and databases are unchanged; the user scans
+again afterwards. If the run's ready event lacks `duplicates.move.v1`, the older backend only copied to `quarantine`
+and the result says so instead of reporting a move. A failed move shows that some albums may already be moved.
 The UI does not choose a preferred edition or authorize unspecified paths. Backend revalidation is authoritative.
+Each group has a move button restricted to its selected, not-yet-moved albums; the global move button still sends all
+selected albums. Both share the same confirmation and worker request flow. Completing a group move clears only its
+submitted selections, preserving selections in other groups.
 
 Worker startup/version/parse failures and termination without completion must not look successful. Cancellation
 terminates the worker; already installed outputs may remain. Do not imply transactional rollback.
+Failed operations show an `OperationFailure` panel with validated backend diagnostics, full affected paths and known
+resolution steps instead of only a generic status. Older workers fall back to retained stderr/stdout; no log wording
+is parsed into an error code or recovery authorization. Startup/protocol failures keep their real message and raw
+diagnostics. Logs remain available on demand.
+For conversion diagnostics explicitly offering `chooseOutput`, the user can select another output root. This only
+updates the form and invalidates the preview; the user must request a fresh preview and separately confirm execution.
+The app does not delete/move partial output or remove markers. Source-state blockers never offer this output recovery.
 
 Run status, progress and the stop action live in a compact status strip independent of raw worker output.
 No log panel is docked in the workspace. `RunProgress` and `progressPresentation` provide the same fixed 76px strip and

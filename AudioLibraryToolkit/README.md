@@ -20,7 +20,9 @@ audio integrity, repair FLAC and MP3 metadata, convert audio, and export a searc
 Scanning and duplicate checking are read-only with respect to the music library. Conversion and repair write to a
 separate output tree. Source libraries are strictly read-only in every option: no file or folder in a source is ever
 created, modified, renamed or deleted. The interactive duplicate-review menu can optionally copy an album to
-quarantine after explicit confirmation; you delete originals yourself. Review matches yourself: the tool does not automatically choose which copy to keep.
+quarantine after explicit confirmation; you delete originals yourself. The only exception is a worker client
+(the Desktop app) moving duplicate albums the user explicitly selected to `removed-duplicates` after a verified copy,
+always keeping at least one album per group. Review matches yourself: the tool does not automatically choose which copy to keep.
 
 ## Quick start
 
@@ -63,6 +65,7 @@ Found 1 duplicate album pair(s) in 1 group(s) (exact 1, strong 0, probable 0, pa
 | 1 / `convert --to flac` | `normalized-flac\<library-name>` |
 | 2 / `scan` | `catalog-json\<library-name>` |
 | 3 / confirmed duplicate quarantine copy | `quarantine\<unique-move-folder>\<album-folder>` |
+| Worker duplicate move (Desktop) | `removed-duplicates\<unique-move-folder>\<album-folder>` |
 | 4 / `db import` | `catalog-sqlite\<library-name>\catalog-v2.sqlite` |
 | 6 / `convert --to mp3` | `converted-mp3\<library-name>` |
 | 7 / `repair` | `repaired-metadata\<library-name>` |
@@ -209,6 +212,16 @@ The console menu options are:
 - `7` validates FLAC/MP3 metadata and optionally stream integrity and container structure into `OutDirectory\repaired-metadata\<mediaName>` without
    changing sources; it requires `RUN` after preview.
 
+## Interrupted conversion
+
+If conversion refuses an existing `.conversion-in-progress` marker, the error names the full affected path.
+Wait if another conversion is still running. Otherwise use a new output root with `--output-dir <new-root>` (or
+change `OutDirectory` for the interactive menu) to keep previous output intact. To reuse the old destination, inspect
+its partial files/audit and manually archive the affected library folder outside source libraries, or delete only
+that folder if its contents are no longer needed. Do not delete the entire output root or clear only the marker.
+If the artifact is in the source, check whether a previous output was accidentally selected as input; the application
+will not modify source-library artifacts.
+
 ## Build
 
 CMake is the only build system for Windows and Linux; Ninja runs the builds and CTest runs the tests.
@@ -353,7 +366,7 @@ perform first-time setup or silently overwrite invalid or newer configs.
 
 Other applications can launch `AudioLibraryToolkit --worker` and exchange versioned UTF-8 JSON Lines over stdin/stdout.
 The [worker protocol](../docs/api/worker-protocol-v1.md) defines operations, previews, configuration initialization,
-explicit tag/quarantine decisions, progress, errors and completion. Consumers must check the version/capability
+explicit tag/quarantine/duplicate-move decisions, progress, errors and completion. Consumers must check the version/capability
 handshake and must not parse informational console text as an API.
 
 The executable and its native runtime dependencies can be installed and delivered independently. The internal

@@ -3,7 +3,8 @@ id: UI-K-001
 kind: decision
 title: "Confirm individual quarantine selections"
 area: [Desktop]
-status: active
+status: superseded
+superseded_by: UI-K-004
 created: 2026-11-24
 reviewed: 2026-11-29
 cites:

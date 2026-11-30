@@ -109,7 +109,7 @@ void verifyFile(const fs::path& source, const fs::path& target)
 }
 
 void writeReceipt(const fs::path& directory, const fs::path& source,
-    const fs::path& destination, const char* state)
+    const fs::path& destination, const char* state, bool moveSources)
 {
     std::ofstream file(directory / "move.json", std::ios::binary | std::ios::trunc);
     if (!file) throw std::runtime_error("Cannot write duplicate move receipt.");
@@ -118,6 +118,7 @@ void writeReceipt(const fs::path& directory, const fs::path& source,
     const auto sourceText = CommonUtils::path_to_utf8(source);
     const auto destinationText = CommonUtils::path_to_utf8(destination);
     writer.StartObject();
+    writer.Key("mode"); writer.String(moveSources ? "move" : "copy");
     writer.Key("source"); writer.String(sourceText.data(), static_cast<rapidjson::SizeType>(sourceText.size()));
     writer.Key("destination"); writer.String(destinationText.data(), static_cast<rapidjson::SizeType>(destinationText.size()));
     writer.Key("state"); writer.String(state);
@@ -127,6 +128,11 @@ void writeReceipt(const fs::path& directory, const fs::path& source,
     if (!file) throw std::runtime_error("Cannot finish duplicate move receipt.");
 }
 
+fs::path destinationBase(const fs::path& outputRoot, bool moveSources)
+{
+    return moveSources ? OutputLayout::RemovedDuplicates(outputRoot) : OutputLayout::Quarantine(outputRoot);
+}
+
 void validateMove(const fs::path& source, const fs::path& keep,
     const std::vector<fs::path>& roots, const fs::path& outputRoot)
 {
@@ -134,6 +140,7 @@ void validateMove(const fs::path& source, const fs::path& keep,
     const auto keepKey = fs::canonical(keep);
     const auto outputKey = fs::weakly_canonical(outputRoot);
     const auto quarantineKey = fs::weakly_canonical(OutputLayout::Quarantine(outputRoot));
+    const auto removedKey = fs::weakly_canonical(OutputLayout::RemovedDuplicates(outputRoot));
     if (DuplicateReview::IsSameOrChildPath(sourceKey, keepKey) ||
         DuplicateReview::IsSameOrChildPath(keepKey, sourceKey)) {
         throw std::runtime_error("Cannot move identical, aliased or nested duplicate album folders.");
@@ -145,11 +152,11 @@ void validateMove(const fs::path& source, const fs::path& keep,
             throw std::runtime_error("Cannot move a library root or a folder containing a library root.");
         }
         insideLibrary = insideLibrary || DuplicateReview::IsSameOrChildPath(sourceKey, rootKey);
-        if (DuplicateReview::IsSameOrChildPath(outputKey, rootKey) ||
-            DuplicateReview::IsSameOrChildPath(rootKey, outputKey) ||
-            DuplicateReview::IsSameOrChildPath(quarantineKey, rootKey) ||
-            DuplicateReview::IsSameOrChildPath(rootKey, quarantineKey)) {
-            throw std::runtime_error("Quarantine output must not overlap any source library.");
+        for (const auto& outputPart : { outputKey, quarantineKey, removedKey }) {
+            if (DuplicateReview::IsSameOrChildPath(outputPart, rootKey) ||
+                DuplicateReview::IsSameOrChildPath(rootKey, outputPart)) {
+                throw std::runtime_error("Duplicate output folders must not overlap any source library.");
+            }
         }
     }
     if (!insideLibrary) {
@@ -158,29 +165,78 @@ void validateMove(const fs::path& source, const fs::path& keep,
     if (isLink(source)) throw std::runtime_error("Cannot move an album link or reparse point.");
 }
 
-// Source libraries are read-only: the album is copied and verified, never removed or modified.
-void copyAlbumToQuarantine(const fs::path& source, const fs::path& keep,
-    const std::vector<fs::path>& roots, const fs::path& outputRoot, const fs::path& destination)
+void removeVerifiedFile(const fs::path& path, const Entry& expected)
 {
-    RunLogging::PhaseProgress inventoryProgress("Quarantine inventory", std::nullopt,
-        "entries", CommonUtils::path_to_utf8(source), "quarantine.inventory");
+    if (isLink(path) || !fs::is_regular_file(fs::symlink_status(path)) ||
+        fs::file_size(path) != expected.size || fs::last_write_time(path) != expected.modified) {
+        throw std::runtime_error("Source file changed after verification; source removal stopped.");
+    }
+    std::error_code ec;
+    if (fs::remove(path, ec)) return;
+    // Read-only source files cannot be removed on Windows until the attribute is cleared.
+    fs::permissions(path, fs::perms::owner_write, fs::perm_options::add, ec);
+    ec.clear();
+    if (!fs::remove(path, ec)) {
+        throw fs::filesystem_error("Cannot remove verified source file", path, ec);
+    }
+}
+
+// Removes exactly the inventoried, verified entries. Anything added to the album after verification
+// leaves its directory non-empty, so removal stops instead of deleting unverified content.
+void removeVerifiedSource(const fs::path& source, const Inventory& verified,
+    RunLogging::PhaseProgress& progress)
+{
+    for (const auto& [relative, entry] : verified) {
+        if (entry.directory) continue;
+        validateEntryPath(source, relative);
+        progress.SetItem({ CommonUtils::path_to_utf8(relative), "Removing verified source file",
+            std::nullopt, std::nullopt, std::nullopt });
+        removeVerifiedFile(source / relative, entry);
+        progress.Advance();
+    }
+    for (auto entry = verified.rbegin(); entry != verified.rend(); ++entry) {
+        if (!entry->second.directory) continue;
+        validateEntryPath(source, entry->first);
+        std::error_code ec;
+        if (!fs::remove(source / entry->first, ec)) {
+            throw fs::filesystem_error("Cannot remove source album subfolder (it may contain new files)",
+                source / entry->first, ec);
+        }
+    }
+    if (isLink(source)) throw std::runtime_error("Album path became a link or reparse point.");
+    std::error_code ec;
+    if (!fs::remove(source, ec)) {
+        throw fs::filesystem_error("Cannot remove source album folder (it may contain new files)", source, ec);
+    }
+}
+
+// Copies the album and verifies every byte. Without moveSources the source is never modified. With
+// moveSources (explicit duplicate removal only), the verified source files are then removed.
+void copyAlbumToQuarantine(const fs::path& source, const fs::path& keep,
+    const std::vector<fs::path>& roots, const fs::path& outputRoot, const fs::path& destination,
+    bool moveSources)
+{
+    const auto base = destinationBase(outputRoot, moveSources);
+    RunLogging::PhaseProgress inventoryProgress(moveSources ? "Duplicate move inventory" : "Quarantine inventory",
+        std::nullopt, "entries", CommonUtils::path_to_utf8(source), "quarantine.inventory");
     validateMove(source, keep, roots, outputRoot);
     const auto originalKey = fs::canonical(source);
     const auto before = inventory(source);
     const auto fileCount = static_cast<std::size_t>(std::ranges::count_if(before,
         [](const auto& entry) { return !entry.second.directory; }));
     inventoryProgress.Finish();
-    RunLogging::PhaseProgress copying("Quarantine copying and verification", fileCount * 2,
+    RunLogging::PhaseProgress copying(moveSources ? "Moving duplicate album (copy, verify, remove source)" :
+        "Quarantine copying and verification", fileCount * (moveSources ? 3 : 2),
         "file steps processed", "", "quarantine.copy");
     PlatformUtils::ScopedCurrentDirectory anchor;
-    if (!anchor.EnterValidatedDirectory(OutputLayout::Quarantine(outputRoot), source, true)) {
-        throw std::runtime_error("Cannot anchor quarantine output safely.");
+    if (!anchor.EnterValidatedDirectory(base, source, true)) {
+        throw std::runtime_error("Cannot anchor duplicate output folder safely.");
     }
     const auto receiptDirectory = destination.parent_path();
     if (!fs::create_directory(receiptDirectory)) {
         throw std::runtime_error("Duplicate move destination already exists; nothing was overwritten.");
     }
-    writeReceipt(receiptDirectory, source, destination, "copying");
+    writeReceipt(receiptDirectory, source, destination, "copying", moveSources);
     if (!fs::create_directory(destination)) {
         throw std::runtime_error("Duplicate move album destination already exists.");
     }
@@ -223,15 +279,26 @@ void copyAlbumToQuarantine(const fs::path& source, const fs::path& keep,
     }
     validateMove(source, keep, roots, outputRoot);
     if (fs::canonical(source) != originalKey)
-        throw std::runtime_error("Album path changed while copying; the quarantine copy is incomplete.");
+        throw std::runtime_error("Album path changed while copying; the copy is incomplete.");
     if (inventory(source) != before)
-        throw std::runtime_error("Album contents changed while copying; the quarantine copy is incomplete.");
-    if (!anchor.IsAnchored(OutputLayout::Quarantine(outputRoot)))
-        throw std::runtime_error("Quarantine output anchor changed while copying.");
-    writeReceipt(receiptDirectory, source, destination, "completed");
-    copying.Finish();
-    spdlog::info("Verified complete album copy at '{}'; the source album '{}' was not changed.",
+        throw std::runtime_error("Album contents changed while copying; the copy is incomplete.");
+    if (!anchor.IsAnchored(base))
+        throw std::runtime_error("Duplicate output anchor changed while copying.");
+    if (!moveSources) {
+        writeReceipt(receiptDirectory, source, destination, "completed", false);
+        copying.Finish();
+        spdlog::info("Verified complete album copy at '{}'; the source album '{}' was not changed.",
+            CommonUtils::path_to_utf8(destination), CommonUtils::path_to_utf8(source));
+        return;
+    }
+    writeReceipt(receiptDirectory, source, destination, "removing-source", true);
+    spdlog::info("Verified complete album copy at '{}'; removing the selected duplicate source album '{}'.",
         CommonUtils::path_to_utf8(destination), CommonUtils::path_to_utf8(source));
+    removeVerifiedSource(source, before, copying);
+    writeReceipt(receiptDirectory, source, destination, "moved", true);
+    copying.Finish();
+    spdlog::info("Moved duplicate album '{}' to '{}'.",
+        CommonUtils::path_to_utf8(source), CommonUtils::path_to_utf8(destination));
 }
 
 std::string readResponse(std::istream& input)
@@ -246,18 +313,27 @@ std::string readResponse(std::istream& input)
     return first == std::string::npos ? std::string{} : response.substr(first, last - first + 1);
 }
 
-fs::path newDestination(const fs::path& root, const fs::path& source)
+fs::path newDestination(const fs::path& root, const fs::path& source, bool moveSources = false)
 {
     static std::atomic_uint64_t sequence{ 0 };
-    const auto receiptDirectory = OutputLayout::Quarantine(root) /
+    const auto receiptDirectory = destinationBase(root, moveSources) /
         ("album-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
             "-" + std::to_string(sequence.fetch_add(1)));
     return receiptDirectory / source.filename();
 }
 
 std::string confirmMove(const fs::path& source, const fs::path& destination,
-    std::istream& input, std::ostream& output)
+    std::istream& input, std::ostream& output, bool moveSources = false)
 {
+    if (moveSources) {
+        output << "\nMove entire duplicate album out of the source library (including artwork and subfolders):\n"
+               "  From: " << CommonUtils::path_to_utf8(source) << "\n  To: "
+            << CommonUtils::path_to_utf8(destination)
+            << "\nThe copy is verified byte-for-byte before the source files are removed. "
+               "Catalog JSON/databases are not updated.\n"
+               "Type MOVE to confirm, or press Enter to cancel: " << std::flush;
+        return readResponse(input);
+    }
     output << "\nCopy entire folder to quarantine (including artwork and subfolders):\n  From: "
         << CommonUtils::path_to_utf8(source) << "\n  To: "
         << CommonUtils::path_to_utf8(destination)
@@ -328,7 +404,7 @@ DuplicateReview::Result DuplicateReview::ReviewPair(const fs::path& first, const
                 output << "Copy cancelled; nothing was written.\n";
                 continue;
             }
-            copyAlbumToQuarantine(source, keep, roots, root, result.destination);
+            copyAlbumToQuarantine(source, keep, roots, root, result.destination, false);
             result.movedAlbum = selected;
             output << "Album copied to " << CommonUtils::path_to_utf8(result.destination)
                 << "\nThe source album was not changed; delete it yourself after review if wanted.\n";
@@ -346,7 +422,7 @@ DuplicateReview::Result DuplicateReview::ReviewPair(const fs::path& first, const
 DuplicateReview::GroupResult DuplicateReview::ReviewGroup(const std::vector<fs::path>& albums,
     const std::vector<std::pair<std::size_t, std::size_t>>& directMatches,
     const std::vector<fs::path>& libraryRoots, const fs::path& outputRoot, bool openFolders,
-    std::istream& input, std::ostream& output)
+    std::istream& input, std::ostream& output, bool moveSources)
 {
     GroupResult result;
     fs::path pendingDestination;
@@ -380,11 +456,15 @@ DuplicateReview::GroupResult DuplicateReview::ReviewGroup(const std::vector<fs::
             output << '\n';
             for (std::size_t index = 0; index < paths.size(); ++index) {
                 output << "  " << index + 1 << ": " << CommonUtils::path_to_utf8(paths[index])
-                    << (moved[index] ? "  [quarantined]" : "") << '\n';
+                    << (moved[index] ? (moveSources ? "  [moved]" : "  [quarantined]") : "") << '\n';
             }
             const bool canMove = remaining() > 1;
             output << "Press Enter to continue, STOP to finish";
-            if (canMove) output << ", or an album number to copy that entire album to quarantine (source is not changed)";
+            if (canMove) {
+                output << (moveSources ?
+                    ", or an album number to move that entire album out of the source library" :
+                    ", or an album number to copy that entire album to quarantine (source is not changed)");
+            }
             output << ": " << std::flush;
             const auto response = readResponse(input);
             if (response.empty() || response == "CONTINUE") return result;
@@ -425,7 +505,7 @@ DuplicateReview::GroupResult DuplicateReview::ReviewGroup(const std::vector<fs::
                 }
                 const auto connectedCount = static_cast<std::size_t>(std::ranges::count(reachable, true));
                 if (connectedCount != remaining() - 1) {
-                    output << "Cannot quarantine this album: the remaining albums would split into groups without "
+                    output << "Cannot remove this album: the remaining albums would split into groups without "
                         "direct matches.\n";
                     continue;
                 }
@@ -437,30 +517,47 @@ DuplicateReview::GroupResult DuplicateReview::ReviewGroup(const std::vector<fs::
                 validateMove(source, paths[index], roots, root);
                 if (!keepIndex) keepIndex = index;
             }
-            pendingDestination = newDestination(root, source);
-            const auto confirmation = confirmMove(source, pendingDestination, input, output);
+            pendingDestination = newDestination(root, source, moveSources);
+            const auto confirmation = confirmMove(source, pendingDestination, input, output, moveSources);
             if (confirmation == "STOP") {
                 result.action = Action::Stop;
                 return result;
             }
-            if (confirmation != "COPY") {
+            if (confirmation != (moveSources ? "MOVE" : "COPY")) {
                 pendingDestination.clear();
-                output << "Copy cancelled; nothing was written.\n";
+                output << (moveSources ? "Move" : "Copy") << " cancelled; nothing was written.\n";
                 continue;
             }
-            copyAlbumToQuarantine(source, paths[*keepIndex], roots, root, pendingDestination);
+            copyAlbumToQuarantine(source, paths[*keepIndex], roots, root, pendingDestination, moveSources);
             moved[sourceIndex] = true;
             result.movedAlbums.push_back(sourceIndex);
             result.destinations.push_back(pendingDestination);
-            output << "Album copied to " << CommonUtils::path_to_utf8(pendingDestination)
-                << "\nThe source album was not changed; delete it yourself after review if wanted.\n";
+            if (moveSources) {
+                output << "Album moved to " << CommonUtils::path_to_utf8(pendingDestination) << '\n';
+            }
+            else {
+                output << "Album copied to " << CommonUtils::path_to_utf8(pendingDestination)
+                    << "\nThe source album was not changed; delete it yourself after review if wanted.\n";
+            }
             pendingDestination.clear();
         }
     }
     catch (const std::exception& error) {
-        spdlog::error("Duplicate review failed: {}. Any partial quarantine copy is at '{}'; inspect move.json "
-            "before retrying. The source album was not changed.",
-            error.what(), CommonUtils::path_to_utf8(pendingDestination));
+        if (moveSources) {
+            RunLogging::ReportDiagnostic({ "duplicate-move-failed",
+                std::string("Moving a duplicate album failed: ") + error.what(),
+                CommonUtils::path_to_utf8(pendingDestination.parent_path()),
+                { "Open move.json in the reported folder. State 'copying' means the source album was not changed; "
+                  "state 'removing-source' means the copy is complete and verified but some source files remain.",
+                  "Keep the copy until you have compared it with any remaining source files.",
+                  "Fix the reported cause, rescan the library, and run Find duplicates again." },
+                false });
+        }
+        else {
+            spdlog::error("Duplicate review failed: {}. Any partial quarantine copy is at '{}'; inspect move.json "
+                "before retrying. The source album was not changed.",
+                error.what(), CommonUtils::path_to_utf8(pendingDestination));
+        }
         result.action = Action::Error;
         return result;
     }

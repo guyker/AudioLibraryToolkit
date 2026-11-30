@@ -32,6 +32,15 @@ fs::path pathFromUtf8(const std::string& path)
 {
     return CommonUtils::path_from_utf8(path);
 }
+
+int configurationFailure(const std::string& message)
+{
+    std::cerr << message << '\n';
+    RunLogging::RecordError(message);
+    RunLogging::EmitDiagnostic({ "configuration-error", message, {},
+        { "Check the selected configuration file in Settings or use --config <file> on the command line. Correct the reported setting before retrying." }, false });
+    return 1;
+}
 }
 
 int ApplicationServices::Run(const CommandLineOptions& options)
@@ -46,8 +55,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             std::string error;
             if (!AppSettingsJson::CreateInitialConfiguration(configPath,
                     AppSettingsJson::FindDefaultConfigTemplate(), true, input, output, error)) {
-                std::cerr << "Configuration setup failed: " << error << '\n';
-                return 1;
+                return configurationFailure("Configuration setup failed: " + error);
             }
             std::cout << output.str();
             return 0;
@@ -61,8 +69,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             std::string error;
             const auto path = AppSettingsJson::ResolveConfigPath(explicitConfigPath, error);
             if (path.empty() || !AppSettingsJson::CreateDefaultConfiguration(path, error)) {
-                std::cerr << "Configuration setup failed: " << error << '\n';
-                return 1;
+                return configurationFailure("Configuration setup failed: " + error);
             }
             std::cout << "Default configuration created at " << pathToUtf8(path) << ".\n";
             return 0;
@@ -73,8 +80,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             if (!AppSettingsJson::UpgradeConfiguration(explicitConfigPath,
                     options.action == CommandAction::MigrateConfiguration ? std::optional{options.configRevision}
                         : std::nullopt, result, error)) {
-                std::cerr << "Configuration upgrade error: " << error << '\n';
-                return 1;
+                return configurationFailure("Configuration upgrade error: " + error);
             }
             std::cout << result;
             return 0;
@@ -83,8 +89,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             std::string snapshot;
             std::string error;
             if (!AppSettingsJson::ReadConfigurationSnapshot(explicitConfigPath, snapshot, error)) {
-                std::cerr << "Configuration error: " << error << '\n';
-                return 1;
+                return configurationFailure("Configuration error: " + error);
             }
             std::cout << snapshot;
             return 0;
@@ -96,8 +101,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             if (!AppSettingsJson::ApplyConfigurationPatch(explicitConfigPath, options.configRevision,
                     options.configurationPatch, options.action == CommandAction::SaveConfiguration,
                     snapshot, error)) {
-                std::cerr << "Configuration error: " << error << '\n';
-                return 1;
+                return configurationFailure("Configuration error: " + error);
             }
             std::cout << snapshot;
             return 0;
@@ -105,9 +109,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         std::string configurationError;
         const auto settings = AppSettingsJson::LoadForCommandLine(explicitConfigPath, configurationError);
         if (!settings) {
-            std::cerr << "Configuration error: " << configurationError << '\n';
-            RunLogging::RecordError("Configuration error: " + configurationError);
-            return 1;
+            return configurationFailure("Configuration error: " + configurationError);
         }
         if (options.action == CommandAction::Repair && options.repairDryRun)
             RunLogging::SetConsoleToStderr(!(options.legacyRepairProgress && settings->RepairCategories.Legacy()));
@@ -116,9 +118,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
                 [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
             const std::string error = "Set OutDirectory in the configuration file or pass --output-dir.";
-            std::cerr << "Configuration error: " << error << '\n';
-            RunLogging::RecordError("Configuration error: " + error);
-            return 1;
+            return configurationFailure("Configuration error: " + error);
         }
 
         auto fileLogLevel = static_cast<spdlog::level::level_enum>(settings->LogLevel);
@@ -152,9 +152,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             const auto sidecarFormat = settings->MetadataSidecars.Resolve(
                 conversion.target, options.noMetadataSidecar, sidecarError);
             if (!sidecarFormat) {
-                std::cerr << "Configuration error: " << sidecarError << '\n';
-                RunLogging::RecordError("Configuration error: " + sidecarError);
-                return 1;
+                return configurationFailure("Configuration error: " + sidecarError);
             }
             conversion.sidecarFormat = *sidecarFormat;
             if (options.preview) {
@@ -277,8 +275,9 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 return 1;
             }
             if (!options.duplicateQuarantinePaths.empty() && outputRoot.empty()) {
-                std::cerr << "Configuration error: duplicate quarantine requires an output directory.\n";
-                return 1;
+                return configurationFailure(options.duplicateMoveSources ?
+                    "Configuration error: moving duplicate albums requires an output directory." :
+                    "Configuration error: duplicate quarantine requires an output directory.");
             }
             {
                 std::vector<fs::path> quarantinePaths;
@@ -289,7 +288,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             return ApplicationServiceOperations::FindDuplicates(
                 inputPath, options.openDuplicateFolders,
                 options.reportPath.empty() ? fs::path{} : pathFromUtf8(options.reportPath),
-                quarantinePaths, outputRoot);
+                quarantinePaths, outputRoot, options.duplicateMoveSources);
             }
 
         case CommandAction::DatabaseImport:

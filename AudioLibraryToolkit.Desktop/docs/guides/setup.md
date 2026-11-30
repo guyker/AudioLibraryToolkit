@@ -20,15 +20,17 @@ to the toolkit installation; they are not included in the desktop installer.
 
 Operation forms prefill and send the selected input path, including a configured default. Catalog JSON inputs for
 duplicate detection and database import are separate from audio-library paths. An unchanged output root is omitted
-from ordinary requests; a changed output override is sent, and the separate Quarantine action sends its required root.
+from ordinary requests; a changed output override is sent, and the separate Move action sends its required root.
 Choose an operation and its input directory. Conversion/repair require a preview followed by execution confirmation.
 For MP3 tag issues, choose resolutions or keep the configured backend policy. **Find duplicate albums** only writes a
 report (set an output root or choose a report file, otherwise matches appear only in the logs); it never copies or
 deletes albums. In the report, **Open folder** shows one matching album in the file manager and **Open all folders**
-every album of a group, so you can compare editions and delete the unwanted ones yourself. Alternatively select specific
-albums (at least one per group stays unmarked) and confirm **Quarantine**, which copies and verifies them under
-`<output root>\quarantine`. Originals are unchanged, the app never deletes albums, and the report stays visible with
-copied albums marked. After deleting originals, refresh the catalogs.
+every album of a group, so you can compare editions. To remove unwanted editions, select specific albums (at least one
+per group stays unmarked) and confirm **Move selected**: each album is copied and verified under
+`<output root>\removed-duplicates`, then removed from the source library. This is the only action that changes a
+source library. The report stays visible with moved albums marked; scan the library again to refresh the catalogs.
+Use **Move selected in this group** to process one group without moving or clearing selections in other groups.
+The global move button still processes all checked albums.
 
 The status strip reserves two text rows without resizing: estimated overall progress, measured phase counts and elapsed
 time above current activity/filename. Conversion and repair also show an inline file bar for files displayed for at

@@ -45,8 +45,13 @@ rule-based matches, not probabilities; an exact FLAC MD5 match is based on store
 the files are byte-identical. Higher bitrate or resolution alone does not establish better source quality. Rescan if
 files have changed since the catalog was created.
 
-The toolkit never moves, changes or deletes albums in a source library. In the interactive menu, option 3 can copy a
-selected album folder to `OutDirectory/quarantine` only after a separate `COPY` confirmation; the copy is verified
-byte-for-byte and the original is left unchanged. Delete reviewed originals yourself, then rescan.
+The command line and interactive menu never move, change or delete albums in a source library. In the interactive
+menu, option 3 can copy a selected album folder to `OutDirectory/quarantine` only after a separate `COPY`
+confirmation; the copy is verified byte-for-byte and the original is left unchanged. Delete reviewed originals
+yourself, then rescan.
+
+The Desktop app can instead move albums you select in each duplicate group to `OutDirectory/removed-duplicates`.
+This is the only place the toolkit removes anything from a source library: each album is copied and verified first,
+at least one album must stay in every group, and only the unchanged original files are removed. Scan again afterwards.
 
 See the [duplicate feature reference](../features/F-005-duplicate-albums.md) for matching rules, options and limitations.

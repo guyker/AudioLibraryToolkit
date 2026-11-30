@@ -11,6 +11,7 @@ import type {
 import type { BackendConfigurationSnapshot } from "./bridge";
 import { LogViewer } from "./LogViewer";
 import { RunProgress } from "./RunProgress";
+import { OperationFailure, type OperationFailureDetails } from "./OperationFailure";
 import {
   buildConfigurationPatch,
   checkConfigurationUpgrade,
@@ -26,8 +27,9 @@ import {
 import {
   canSelectAlbum,
   duplicateFindParameters,
-  duplicateQuarantineParameters,
-  quarantineFolder,
+  duplicateMoveParameters,
+  removedDuplicatesFolder,
+  selectedAlbumsInGroup,
   toggleAlbumSelection,
 } from "./duplicateReview.mjs";
 import { subscribeToLogs } from "./logStream.mjs";
@@ -239,8 +241,8 @@ export function App() {
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
   const [duplicateReport, setDuplicateReport] = useState<DuplicateReport | null>(null);
-  const [selectedQuarantinePaths, setSelectedQuarantinePaths] = useState<string[]>([]);
-  const [quarantinedAlbums, setQuarantinedAlbums] = useState<string[]>([]);
+  const [selectedDuplicatePaths, setSelectedDuplicatePaths] = useState<string[]>([]);
+  const [movedAlbums, setMovedAlbums] = useState<string[]>([]);
   const [runState, setRunState] = useState<RunState>("idle");
   const [runMessage, setRunMessage] = useState("Choose an operation to begin.");
   const [runOutput, setRunOutput] = useState("");
@@ -257,9 +259,12 @@ export function App() {
   const activeModeRef = useRef<"preview" | "run">("run");
   const activeOperationRef = useRef<WorkerOperation | "initializeConfig" | null>(null);
   const activeReportPathRef = useRef("");
-  const activeQuarantinePathsRef = useRef<string[]>([]);
+  const activeMovePathsRef = useRef<string[]>([]);
+  const activeFeaturesRef = useRef<string[]>([]);
+  const activeMoveOutputRef = useRef("");
   const [previewReady, setPreviewReady] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [operationFailure, setOperationFailure] = useState<OperationFailureDetails | null>(null);
 
   const selectedOperation = screen === "settings" ? null : screen;
   const usesCatalogInput = selectedOperation === "duplicates" || selectedOperation === "databaseImport";
@@ -315,7 +320,10 @@ export function App() {
   useEffect(() => {
     const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event }) => {
       if (requestId !== activeRequestRef.current) return;
-      if (event.type === "ready") setStructuredAvailable(event.features?.includes("progress.structured.v1") ?? false);
+      if (event.type === "ready") {
+        activeFeaturesRef.current = event.features ?? [];
+        setStructuredAvailable(event.features?.includes("progress.structured.v1") ?? false);
+      }
       if (event.type === "progress" && event.progress) {
         const progress = event.progress;
         setRunProgress((current) => !current || progress.sequence > current.sequence ? progress : current);
@@ -329,21 +337,25 @@ export function App() {
       if (activeModeRef.current === "preview" && result.status === "succeeded") {
         setPreviewReady(true);
       }
-      const quarantined = activeQuarantinePathsRef.current;
+      const moved = activeMovePathsRef.current;
+      // A backend without the move feature ignores the move request and only copies to quarantine.
+      const moveSupported = activeFeaturesRef.current.includes("duplicates.move.v1");
       if (activeOperationRef.current === "duplicates" && result.status === "succeeded") {
-        if (quarantined.length > 0) {
-          // The report stays on screen so the user can still open and manually delete the originals.
-          setQuarantinedAlbums((current) => [
-            ...current,
-            ...quarantined.filter((album) => !current.includes(album)),
-          ]);
-          setSelectedQuarantinePaths([]);
+        if (moved.length > 0) {
+          // The report stays on screen; moved albums stay marked so each group keeps at least one album.
+          if (moveSupported) {
+            setMovedAlbums((current) => [
+              ...current,
+              ...moved.filter((album) => !current.includes(album)),
+            ]);
+          }
+          setSelectedDuplicatePaths((current) => current.filter((album) => !moved.includes(album)));
         } else if (activeReportPathRef.current) {
           void window.audioLibrary.readDuplicateReport(activeReportPathRef.current)
             .then((report) => {
               setDuplicateReport(report);
-              setSelectedQuarantinePaths([]);
-              setQuarantinedAlbums([]);
+              setSelectedDuplicatePaths([]);
+              setMovedAlbums([]);
             })
             .catch((error: unknown) => {
               setErrorMessage(error instanceof Error ? error.message : String(error));
@@ -354,15 +366,30 @@ export function App() {
         setReportRevision((current) => current + 1);
       }
       const duplicateNote = activeOperationRef.current !== "duplicates" ? ""
-        : quarantined.length > 0
-          ? `Copied ${quarantined.length} album(s) to quarantine. Originals are unchanged; ` +
-            "delete the ones you no longer want yourself, then rebuild the catalog."
+        : moved.length > 0 && result.status === "succeeded"
+          ? moveSupported
+            ? `Moved ${moved.length} album(s) to ${removedDuplicatesFolder(activeMoveOutputRef.current)}. ` +
+              "Scan the library again to update the catalog."
+            : "This toolkit version cannot move albums; it only copied them to quarantine. Update the toolkit."
           : activeReportPathRef.current ? ""
             : "Completed. No report path was set, so the matches are only in the logs.";
+      if (result.status === "failed") {
+        setPreviewReady(false);
+        setOperationFailure({
+          message: activeOperationRef.current === "duplicates" && moved.length > 0
+            ? "Moving duplicates stopped. Albums moved before the failure stay in the removed-duplicates folder; " +
+              "the others are unchanged in the library. Scan the library and run Find duplicates again."
+            : `The backend returned exit code ${result.exitCode}. Completed outputs may remain; no rollback is implied.`,
+          diagnostics: result.diagnostics ?? [],
+          rawDiagnostics: result.diagnostics?.length ? "" : [result.stderr, result.stdout].filter(Boolean).join("\n"),
+          canChooseOutput: activeOperationRef.current === "convert" &&
+            (result.diagnostics ?? []).some((diagnostic) => diagnostic.recovery === "chooseOutput"),
+        });
+      }
       setRunState(result.status);
       setRunMessage(result.status === "cancelled"
         ? "Stopped. Completed outputs are retained; inspect the destination for partial work."
-        : result.status === "failed" ? "Operation failed. Open the logs for details."
+        : result.status === "failed" ? result.diagnostics?.[0]?.message || "Operation failed. See the failure details below."
           : activeModeRef.current === "preview"
             ? "Preview complete. Review the planned changes in the logs, then run the operation."
             : duplicateNote || "Operation completed.");
@@ -370,7 +397,7 @@ export function App() {
       activeModeRef.current = "run";
       activeOperationRef.current = null;
       activeReportPathRef.current = "";
-      activeQuarantinePathsRef.current = [];
+      activeMovePathsRef.current = [];
       setActiveRequest("");
     });
     const unsubscribeError = window.audioLibrary.onOperationError((failure) => {
@@ -379,13 +406,16 @@ export function App() {
         setReportRevision((current) => current + 1);
       }
       setRunState("failed");
+      setPreviewReady(false);
       setRunMessage(failure.message);
-      setErrorMessage(failure.message);
+      setOperationFailure({
+        message: failure.message, diagnostics: [], rawDiagnostics: failure.diagnostics, canChooseOutput: false,
+      });
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
       activeReportPathRef.current = "";
-      activeQuarantinePathsRef.current = [];
+      activeMovePathsRef.current = [];
       setActiveRequest("");
     });
     return () => {
@@ -401,8 +431,8 @@ export function App() {
 
   useEffect(() => {
     setDuplicateReport(null);
-    setSelectedQuarantinePaths([]);
-    setQuarantinedAlbums([]);
+    setSelectedDuplicatePaths([]);
+    setMovedAlbums([]);
   }, [inputPath, options.reportPath]);
 
   const isRunning = runState === "running" && activeRequest.length > 0;
@@ -454,6 +484,20 @@ export function App() {
   async function pickDirectory(setValue: (value: string) => void) {
     const value = await window.audioLibrary.pickDirectory();
     if (value) setValue(value);
+  }
+
+  async function chooseRecoveryOutput() {
+    try {
+      const value = await window.audioLibrary.pickDirectory();
+      if (!value) return;
+      setOutputDirectory(value);
+      setScreen("convert");
+      setPreviewReady(false);
+      setOperationFailure(null);
+      setRunMessage("Output folder changed. Run a fresh preview before converting; previous outputs are unchanged.");
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    }
   }
 
   async function pickFile(kind: "backend" | "config", setValue: (value: string) => void) {
@@ -647,6 +691,7 @@ export function App() {
       if (!accepted) return;
     }
     setErrorMessage("");
+    setOperationFailure(null);
     setRunState("running");
     setRunProgress(null);
     setStructuredAvailable(null);
@@ -660,7 +705,7 @@ export function App() {
     activeOperationRef.current = selectedOperation;
     activeReportPathRef.current = selectedOperation === "duplicates" &&
       typeof parameters.reportPath === "string" ? parameters.reportPath : "";
-    activeQuarantinePathsRef.current = [];
+    activeMovePathsRef.current = [];
     setActiveRequest(requestId);
     try {
       await window.audioLibrary.startOperation({
@@ -677,6 +722,8 @@ export function App() {
       setActiveRequest("");
       setRunState("failed");
       setRunMessage(message);
+      setPreviewReady(false);
+      setOperationFailure({ message, diagnostics: [], rawDiagnostics: "", canChooseOutput: false });
     }
   }
 
@@ -690,8 +737,8 @@ export function App() {
   }
 
   function setAlbumSelected(group: DuplicateReport["groups"][number], albumPath: string, checked: boolean) {
-    setSelectedQuarantinePaths((current) =>
-      toggleAlbumSelection(current, group, albumPath, checked, quarantinedAlbums));
+    setSelectedDuplicatePaths((current) =>
+      toggleAlbumSelection(current, group, albumPath, checked, movedAlbums));
   }
 
   async function openAlbumFolders(albums: string[]) {
@@ -706,45 +753,50 @@ export function App() {
     if (failures.length > 0) setErrorMessage(failures.join(" "));
   }
 
-  async function quarantineSelectedAlbums() {
-    if (!selectedQuarantinePaths.length || !inputPath.trim()) {
-      setErrorMessage("Select the albums to quarantine first.");
+  async function moveSelectedAlbums(albumPaths = selectedDuplicatePaths, groupNumber?: number) {
+    if (!albumPaths.length || !inputPath.trim()) {
+      setErrorMessage("Select the duplicate albums to move first.");
       return;
     }
     if (!outputDirectory.trim()) {
-      setErrorMessage("Set the output directory (OutDirectory) in Settings > Library & paths; quarantine copies are stored in its quarantine folder.");
+      setErrorMessage("Set the output directory (OutDirectory) in Settings > Library & paths; moved albums are stored in its removed-duplicates folder.");
       return;
     }
     if (!window.confirm(
-      `Quarantine ${selectedQuarantinePaths.length} selected album folder(s)?\n\n` +
-      `The backend creates and verifies a complete copy in ${quarantineFolder(outputDirectory)}; ` +
-      "originals are never modified or deleted. Catalog JSON and databases are not updated.")) {
+      `Move ${albumPaths.length} selected album folder(s)` +
+      `${groupNumber === undefined ? "" : ` from Group ${groupNumber} only`} out of your library?\n\n` +
+      `Each album is copied to ${removedDuplicatesFolder(outputDirectory)} and the copy is verified ` +
+      "before the original folder is removed from the library. At least one album is always kept in " +
+      "each group. Catalog JSON and databases are not updated; scan again afterwards.")) {
       return;
     }
     setErrorMessage("");
+    setOperationFailure(null);
     setRunState("running");
     setRunMessage("Starting duplicate review…");
     setRunProgress(null);
     setStructuredAvailable(null);
     setElapsedMs(0);
     runStartedAtRef.current = performance.now();
-    setRunOperationLabel("Quarantine");
+    setRunOperationLabel("Move duplicates");
     const requestId = crypto.randomUUID();
     activeRequestRef.current = requestId;
     activeModeRef.current = "run";
     activeOperationRef.current = "duplicates";
     activeReportPathRef.current = "";
-    activeQuarantinePathsRef.current = [...selectedQuarantinePaths];
+    activeMovePathsRef.current = [...albumPaths];
+    activeMoveOutputRef.current = outputDirectory;
+    activeFeaturesRef.current = [];
     setActiveRequest(requestId);
     try {
       await window.audioLibrary.startOperation({
         requestId,
         operation: "duplicates",
-        parameters: duplicateQuarantineParameters({
+        parameters: duplicateMoveParameters({
           catalogDirectory: inputPath.trim(),
           outputDirectory,
           configuredOutputDirectory,
-          albumPaths: selectedQuarantinePaths,
+          albumPaths,
         }),
       });
     } catch (error) {
@@ -753,10 +805,11 @@ export function App() {
       activeModeRef.current = "run";
       activeOperationRef.current = null;
       activeReportPathRef.current = "";
-      activeQuarantinePathsRef.current = [];
+      activeMovePathsRef.current = [];
       setActiveRequest("");
       setRunState("failed");
       setRunMessage(message);
+      setOperationFailure({ message, diagnostics: [], rawDiagnostics: "", canChooseOutput: false });
     }
   }
 
@@ -766,7 +819,11 @@ export function App() {
       return;
     }
     setRunMessage("Stopping the backend worker…");
-    await window.audioLibrary.cancelOperation(activeRequest);
+    try {
+      await window.audioLibrary.cancelOperation(activeRequest);
+    } catch (error) {
+      setErrorMessage(`Could not stop the worker: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   return (
@@ -849,6 +906,10 @@ export function App() {
             <button type="button" onClick={() => setErrorMessage("")} aria-label="Dismiss error">×</button>
           </div>
         )}
+
+        {operationFailure && <OperationFailure failure={operationFailure}
+          onChooseOutput={() => void chooseRecoveryOutput()} onViewLogs={() => setLogsOpen(true)}
+          onDismiss={() => setOperationFailure(null)} />}
 
         {screen === "settings" ? (
           <section className="settings-page" inert={checkingUpgrade}>
@@ -1095,9 +1156,9 @@ export function App() {
                     <h3>Duplicate groups</h3>
                     <p>
                       {duplicateReport.statistics.pairsReported ?? 0} matching pair(s) in {duplicateReport.groups.length} group(s).
-                      Open the folders to compare the editions. This app never deletes albums, so remove the ones you do not
-                      want in your file manager. Quarantine only makes a verified copy of the albums you select; keep at
-                      least one album in each group.
+                      Open the folders to compare the editions, then select the albums to remove. Selected albums are moved
+                      to the removed-duplicates folder in your output directory after a verified copy. At least one album in
+                      each group is always kept.
                     </p>
                   </div>
                   {duplicateReport.groups.length === 0 ? (
@@ -1105,17 +1166,30 @@ export function App() {
                   ) : (
                     <>
                       <div className="duplicate-groups">
-                        {duplicateReport.groups.map((group, groupIndex) => (
+                        {duplicateReport.groups.map((group, groupIndex) => {
+                          const groupSelection = selectedAlbumsInGroup(group, selectedDuplicatePaths, movedAlbums);
+                          return (
                           <article className="duplicate-group" key={groupIndex}>
                             <div className="duplicate-group-head">
                               <h4>Group {groupIndex + 1}</h4>
-                              <button
-                                className="quiet-button compact-button"
-                                onClick={() => void openAlbumFolders(group.albums)}
-                                type="button"
-                              >
-                                Open all folders
-                              </button>
+                              <div className="duplicate-group-actions">
+                                <button
+                                  className="quiet-button compact-button"
+                                  onClick={() => void openAlbumFolders(group.albums)}
+                                  type="button"
+                                >
+                                  Open all folders
+                                </button>
+                                <button
+                                  className="quiet-button compact-button"
+                                  aria-label={`Move ${groupSelection.length} selected from Group ${groupIndex + 1} only`}
+                                  disabled={isRunning || groupSelection.length === 0 || !outputDirectory.trim()}
+                                  onClick={() => void moveSelectedAlbums(groupSelection, groupIndex + 1)}
+                                  type="button"
+                                >
+                                  Move {groupSelection.length} selected in this group
+                                </button>
+                              </div>
                             </div>
                             <div className="duplicate-albums">
                               {group.albums.map((album) => (
@@ -1123,16 +1197,16 @@ export function App() {
                                   <label className="duplicate-album-choice">
                                     <input
                                       type="checkbox"
-                                      checked={selectedQuarantinePaths.includes(album)}
+                                      checked={selectedDuplicatePaths.includes(album)}
                                       disabled={isRunning ||
-                                        !canSelectAlbum(group, album, selectedQuarantinePaths, quarantinedAlbums)}
+                                        !canSelectAlbum(group, album, selectedDuplicatePaths, movedAlbums)}
                                       onChange={(event) => setAlbumSelected(group, album, event.target.checked)}
                                     />
                                     <span>{album}</span>
                                   </label>
                                   <div className="duplicate-album-actions">
-                                    {quarantinedAlbums.includes(album) && (
-                                      <small className="copied-label">Copied to quarantine</small>
+                                    {movedAlbums.includes(album) && (
+                                      <small className="copied-label">Moved out of library</small>
                                     )}
                                     <button
                                       className="quiet-button compact-button"
@@ -1156,21 +1230,22 @@ export function App() {
                               ))}
                             </div>
                           </article>
-                        ))}
+                          );
+                        })}
                       </div>
                       <div className="form-actions">
                         <button
                           className="primary-button"
-                          disabled={isRunning || selectedQuarantinePaths.length === 0 || !outputDirectory.trim()}
-                          onClick={() => void quarantineSelectedAlbums()}
+                          disabled={isRunning || selectedDuplicatePaths.length === 0 || !outputDirectory.trim()}
+                          onClick={() => void moveSelectedAlbums()}
                           type="button"
                         >
-                          Quarantine {selectedQuarantinePaths.length} selected
+                          Move {selectedDuplicatePaths.length} selected
                         </button>
                         <span className="safety-note">
                           {outputDirectory.trim()
-                            ? `Copies the selected albums to ${quarantineFolder(outputDirectory)} and verifies each copy. Originals are not changed.`
-                            : "Set the output directory (OutDirectory) in Settings > Library & paths to store quarantine copies."}
+                            ? `Moves the selected albums from the library to ${removedDuplicatesFolder(outputDirectory)}. Each copy is verified before the original is removed.`
+                            : "Set the output directory (OutDirectory) in Settings > Library & paths to store moved albums."}
                         </span>
                       </div>
                     </>

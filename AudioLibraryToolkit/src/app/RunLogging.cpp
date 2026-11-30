@@ -47,6 +47,16 @@ std::shared_ptr<spdlog::sinks::sink> fileSink;
 std::optional<fs::path> runLogPath;
 fs::path activeMarkerPath;
 std::chrono::steady_clock::time_point runStartedAt;
+std::mutex diagnosticHandlerMutex;
+std::function<void(RunLogging::Diagnostic)> diagnosticHandler;
+thread_local const RunLogging::Diagnostic* currentDiagnostic = nullptr;
+
+void reportLogDiagnostic(const spdlog::details::log_msg& message)
+{
+    if (message.level < spdlog::level::err) return;
+    RunLogging::EmitDiagnostic(currentDiagnostic ? *currentDiagnostic : RunLogging::Diagnostic{
+        "operation-error", std::string(message.payload.data(), message.payload.size()), {}, {}, false });
+}
 
 bool recordFileDiagnostic(spdlog::level::level_enum level, const std::string& message)
 {
@@ -87,6 +97,7 @@ public:
 
     void log(const spdlog::details::log_msg& message) override
     {
+        reportLogDiagnostic(message);
         std::lock_guard lock(_mutex);
         if (_defer && _pending.size() < 64) {
             _pending.emplace_back(message);
@@ -493,6 +504,36 @@ void RunLogging::SetFileLevel(spdlog::level::level_enum level)
 bool RunLogging::RecordError(const std::string& message)
 {
     return recordFileDiagnostic(spdlog::level::err, message);
+}
+
+void RunLogging::SetDiagnosticHandler(std::function<void(Diagnostic)> handler)
+{
+    std::lock_guard lock(diagnosticHandlerMutex);
+    diagnosticHandler = std::move(handler);
+}
+
+void RunLogging::EmitDiagnostic(Diagnostic diagnostic)
+{
+    std::function<void(Diagnostic)> handler;
+    {
+        std::lock_guard lock(diagnosticHandlerMutex);
+        handler = diagnosticHandler;
+    }
+    if (handler) handler(std::move(diagnostic));
+}
+
+void RunLogging::ReportDiagnostic(const Diagnostic& diagnostic)
+{
+    struct RestoreDiagnostic
+    {
+        const Diagnostic* previous;
+        ~RestoreDiagnostic() { currentDiagnostic = previous; }
+    } restore{ currentDiagnostic };
+    currentDiagnostic = &diagnostic;
+    std::string text = diagnostic.message;
+    if (!diagnostic.path.empty()) text += "\nAffected path: " + diagnostic.path;
+    for (const auto& action : diagnostic.actions) text += "\nNext step: " + action;
+    spdlog::error("{}", text);
 }
 
 bool RunLogging::RecordWarning(const std::string& message)

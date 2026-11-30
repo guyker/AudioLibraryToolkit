@@ -64,6 +64,8 @@ export interface WorkerOperationParameters {
   openFolders?: boolean;
   reportPath?: string;
   duplicateQuarantinePaths?: string[];
+  /** "move" removes the selected albums from the source library after a verified copy. */
+  duplicateSelectionAction?: "copy" | "move";
   configRevision?: string;
   configurationPatch?: string;
 }
@@ -125,10 +127,19 @@ export interface WorkerOutputEvent extends WorkerEventBase {
   text: string;
 }
 
+export interface WorkerDiagnostic {
+  code: string;
+  message: string;
+  path?: string;
+  actions: string[];
+  recovery?: "chooseOutput";
+}
+
 export interface WorkerCompletedEvent extends WorkerEventBase {
   type: "completed";
   exitCode: number;
   status: "succeeded" | "failed";
+  diagnostics?: WorkerDiagnostic[];
 }
 
 export interface WorkerErrorEvent extends WorkerEventBase {
@@ -150,6 +161,7 @@ export interface WorkerResult {
   exitCode: number | null;
   stdout: string;
   stderr: string;
+  diagnostics?: WorkerDiagnostic[];
 }
 
 export interface RunOptions {
@@ -244,6 +256,15 @@ export function parseWorkerEvent(line: string): WorkerEvent {
       if (typeof value.exitCode !== "number" ||
           (value.status !== "succeeded" && value.status !== "failed")) {
         throw new WorkerClientError("Invalid completion event.");
+      }
+      if (value.diagnostics !== undefined && (!Array.isArray(value.diagnostics) ||
+          value.diagnostics.length > 34 || !value.diagnostics.every((diagnostic: unknown) =>
+            isObject(diagnostic) && !Array.isArray(diagnostic) &&
+            typeof diagnostic.code === "string" && typeof diagnostic.message === "string" &&
+            (diagnostic.path === undefined || typeof diagnostic.path === "string") &&
+            Array.isArray(diagnostic.actions) && diagnostic.actions.every((action: unknown) => typeof action === "string") &&
+            (diagnostic.recovery === undefined || diagnostic.recovery === "chooseOutput")))) {
+        throw new WorkerClientError("Invalid completion diagnostics.");
       }
       return value as unknown as WorkerCompletedEvent;
     case "error":
@@ -381,6 +402,7 @@ export class WorkerClient {
             exitCode: completed.exitCode,
             stdout,
             stderr,
+            ...(completed.diagnostics === undefined ? {} : { diagnostics: completed.diagnostics }),
           });
           return;
         }

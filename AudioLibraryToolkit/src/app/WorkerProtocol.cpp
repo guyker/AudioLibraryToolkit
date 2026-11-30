@@ -304,6 +304,19 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
                     albumPath.GetString(), albumPath.GetStringLength());
             }
         }
+        if (params.HasMember("duplicateSelectionAction")) {
+            std::string selectionAction;
+            if (!getString(params, "duplicateSelectionAction", selectionAction, true, error)) return false;
+            if (selectionAction != "copy" && selectionAction != "move") {
+                error = "duplicateSelectionAction must be 'copy' or 'move'.";
+                return false;
+            }
+            options.duplicateMoveSources = selectionAction == "move";
+            if (options.duplicateMoveSources && options.duplicateQuarantinePaths.empty()) {
+                error = "duplicateSelectionAction 'move' requires a non-empty duplicateQuarantinePaths array.";
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -339,6 +352,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.StartArray();
         writer.String("repair.categories.v1");
         writer.String("progress.structured.v1");
+        writer.String("duplicates.move.v1");
         writer.EndArray();
     });
 
@@ -426,13 +440,24 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
             });
         });
         std::string text;
+        std::mutex diagnosticMutex;
+        std::vector<RunLogging::Diagnostic> diagnostics;
+        bool diagnosticsOmitted = false;
+        RunLogging::SetDiagnosticHandler([&](RunLogging::Diagnostic diagnostic) {
+            std::lock_guard lock(diagnosticMutex);
+            if (diagnostics.size() < 32) diagnostics.push_back(std::move(diagnostic));
+            else diagnosticsOmitted = true;
+        });
         int exitCode = 1;
         try {
             exitCode = runOperation(options, text);
         }
         catch (const std::exception& exception) {
             text += std::string("Worker command failed: ") + exception.what() + "\n";
+            std::lock_guard lock(diagnosticMutex);
+            diagnostics.push_back({ "worker-exception", exception.what(), {}, {}, false });
         }
+        RunLogging::SetDiagnosticHandler({});
         RunLogging::SetProgressEventHandler({});
         if (!text.empty()) {
             std::lock_guard lock(outputMutex);
@@ -444,11 +469,33 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
             });
         }
         std::lock_guard lock(outputMutex);
-        writeEvent(output, requestId, "completed", [exitCode](JsonWriter& writer) {
+        writeEvent(output, requestId, "completed", [&](JsonWriter& writer) {
             writer.Key("exitCode");
             writer.Int(exitCode);
             writer.Key("status");
             writer.String(exitCode == 0 ? "succeeded" : "failed");
+            if (exitCode != 0) {
+                if (diagnosticsOmitted) diagnostics.push_back({ "additional-errors",
+                    "Additional errors were recorded. Open the session log for the remaining details.", {}, {}, false });
+                writer.Key("diagnostics"); writer.StartArray();
+                for (const auto& diagnostic : diagnostics) {
+                    writer.StartObject();
+                    const auto string = [&](const char* key, const std::string& value) {
+                        writer.Key(key); writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
+                    };
+                    string("code", diagnostic.code);
+                    string("message", diagnostic.message);
+                    if (!diagnostic.path.empty()) string("path", diagnostic.path);
+                    writer.Key("actions"); writer.StartArray();
+                    for (const auto& action : diagnostic.actions) {
+                        writer.String(action.data(), static_cast<rapidjson::SizeType>(action.size()));
+                    }
+                    writer.EndArray();
+                    if (diagnostic.chooseOutput) string("recovery", "chooseOutput");
+                    writer.EndObject();
+                }
+                writer.EndArray();
+            }
         });
     }
     return 0;

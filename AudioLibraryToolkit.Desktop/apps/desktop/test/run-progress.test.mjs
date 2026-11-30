@@ -15,6 +15,26 @@ test("a newly displayed conversion file shows only overall progress with track d
   });
   try {
     const { RunProgress } = await server.ssrLoadModule("/src/RunProgress.tsx");
+    const { OperationFailure } = await server.ssrLoadModule("/src/OperationFailure.tsx");
+    const failure = { message: "Conversion failed.", diagnostics: [{
+      code: "conversion-output-incomplete", message: "Previous output is incomplete.",
+      path: "output\\音\\.conversion-in-progress", actions: ["Wait for any active conversion.", "Preserve partial outputs."],
+      recovery: "chooseOutput",
+    }], rawDiagnostics: "", canChooseOutput: true };
+    const failureHtml = renderToStaticMarkup(React.createElement(OperationFailure, {
+      failure, onChooseOutput() {}, onViewLogs() {}, onDismiss() {},
+    }));
+    assert.match(failureHtml, /Previous output is incomplete/);
+    assert.match(failureHtml, /output\\音\\\.conversion-in-progress/);
+    assert.match(failureHtml, /Wait for any active conversion/);
+    assert.match(failureHtml, /Choose another output folder/);
+    assert.match(failureHtml, /Selecting a folder does not start conversion/);
+    const legacyHtml = renderToStaticMarkup(React.createElement(OperationFailure, {
+      failure: { ...failure, diagnostics: [], rawDiagnostics: "<error>Permission denied", canChooseOutput: false },
+      onChooseOutput() {}, onViewLogs() {}, onDismiss() {},
+    }));
+    assert.match(legacyHtml, /&lt;error&gt;Permission denied/);
+    assert.doesNotMatch(legacyHtml, /Choose another output folder/);
     for (const fraction of [0, 0.5, 1]) {
       const progress = {
         phase: "conversion.execution", label: "Conversion", unit: "files", detail: `Track [===] ${fraction * 100}%`,

@@ -21,11 +21,14 @@ Conversion/repair display previews and require confirmation; MP3 offers per-issu
 Duplicate review is report-first. **Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. The report stays on screen and each matching album has
 **Open folder** (each group **Open all folders**) to compare editions in the file manager; only albums of the current
-report can be opened. The app never deletes albums: the user deletes unwanted editions manually, or selects them
-individually (at least one album per group stays unmarked) and confirms **Quarantine**, a verified copy to
-`<output root>/quarantine`. Copied albums are marked **Copied to quarantine** and the report remains visible.
+report can be opened. To remove unwanted editions the user selects them individually (at least one album per group
+stays unmarked) and confirms **Move selected**: the backend copies and verifies each album to
+`<output root>/removed-duplicates`, then removes the original. This is the only Desktop action that changes a source
+library. Moved albums are marked **Moved out of library** and the report remains visible.
+Each group's **Move selected in this group** button moves only that group's checked albums; selections in other
+groups stay checked. The global **Move selected** button remains available for all groups.
 Without an output root no report path is suggested; choose a report file to review the matches in the app.
-Every operation, preview and quarantine uses the same fixed two-row status strip: estimated overall percentage,
+Every operation, preview and move uses the same fixed two-row status strip: estimated overall percentage,
 measured phase counts/timing, then current activity and an ellipsized filename. The overall bar is the only graphical
 progress indicator except for repair or conversion files that remain displayed for at least five seconds and have a
 fresh measured decode or encoding fraction. These show an inline file bar and percentage. Hover or focus reveals full
@@ -35,6 +38,11 @@ progress rather than guessed percentages. Elapsed time can advance while real wo
 Logs open on demand in a same-window overlay or a separate log window; long lines scroll horizontally at a readable
 monospace size. Both views show the latest 200,000 characters for the current or most recent operation.
 Logs never open automatically; previews and failures point to them from the status message.
+Failures also show a dedicated panel with the backend's actual errors, full affected paths and known resolution steps.
+An interrupted conversion can offer **Choose another output folder**: selection preserves previous output and
+requires a fresh preview before running. Source-state errors instead explain how to inspect the selected source;
+the app never deletes source files or clears conversion markers. Older workers expose retained raw diagnostics
+rather than an invented cause.
 
 ## Entry points
 - `apps/desktop/desktop/main.mjs` launches/manages the Node client.
@@ -48,15 +56,19 @@ Logs never open automatically; previews and failures point to them from the stat
 
 ## Design and knowledge
 - [DESIGN](../../DESIGN.md): interaction contracts and independent delivery.
-- [UI-K-001](../knowledge/UI-K-001-confirm-individual-quarantine-selections.md): explicit selection/confirmation.
-- [UI-K-002](../knowledge/UI-K-002-duplicate-review-reports-first-quarantine-is-a-separate.md): Find only reports;
-  quarantine is a separate confirmed copy.
+- [UI-K-004](../knowledge/UI-K-004-move-confirmed-duplicate-selections-out-of-the-library.md): explicit
+  selection/confirmation; Find only reports; the move is a separate request and the only source-changing action.
 - [UI-K-003](../knowledge/UI-K-003-use-work-driven-estimates-rather-than-simulated-progress.md): overall estimates
   communicate uncertainty rather than simulating progress.
 - [Public worker protocol v1](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/api/worker-protocol-v1.md):
   external capabilities, not private backend code.
 
 ## Acceptance checks
+- [ ] Failed conversion/configuration shows actual backend error details without opening logs. Known interrupted-output
+      failures offer another-output selection; selection itself does not run or modify files and invalidates the preview.
+- [x] Client tests reject malformed recovery/diagnostic fields, preserve diagnostic messages and accept legacy workers.
+- [x] Error-panel rendering retains Unicode paths, displays remediation, escapes raw diagnostics and hides unsupported
+      recovery actions.
 - [x] Checking for a config update never applies it without confirmation. A current file or cancelled
       prompt is left alone; confirming a matching check sends its revision and refreshes the editors.
 - [x] `npm test` and `npm run build` succeed without backend source.
@@ -74,13 +86,13 @@ Logs never open automatically; previews and failures point to them from the stat
       dropdowns, and the Repair tab cannot send `fix` for container or decode.
 - [x] Duplicate/import catalog inputs default to the selected source's scan output; duplicate reports get unique
       output-root filenames without creating files. Refreshing defaults does not replace manually edited paths.
-- [ ] Conversion/repair require preview then execute; quarantine sends only confirmed selected album paths.
+- [ ] Conversion/repair require preview then execute; the move sends only confirmed selected album paths.
 - [x] **Find duplicate albums** sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
-      the report stays visible after a run and after a quarantine.
+      the report stays visible after a run and after a move.
 - [x] **Open folder**/**Open all folders** open only existing directories of albums in the latest validated report;
-      other paths are refused. Nothing in the app deletes an album.
-- [x] Quarantine names `<output root>/quarantine`, needs an output root, keeps one album per group (albums already
-      copied count as marked) and marks copied albums.
+      other paths are refused. Only the confirmed move removes albums from a source library.
+- [x] Move names `<output root>/removed-duplicates`, needs an output root, keeps one album per group (albums already
+      moved count as marked), sends `duplicateSelectionAction: "move"` and marks moved albums.
 - [x] After **Create with backend defaults** every JSON editor shows the file's value; a save sends only changed keys and
       leaves comments, unknown keys and layout unchanged.
 - [ ] Stopping/failed work never displays unverified success or promises rollback.
@@ -96,4 +108,5 @@ Logs never open automatically; previews and failures point to them from the stat
 - Backend/native prerequisites must be installed separately.
 - Electron's bundled Chromium media-codec runtime is separate from the toolkit's FFmpeg SDK/tools.
 - Textual previews are not persisted plan tokens.
-- Quarantine copies only and does not update catalog JSON or databases; rebuild the catalog after deleting originals.
+- Moves do not update catalog JSON or databases; scan the library again afterwards. With a backend lacking
+  `duplicates.move.v1` the request only copies to `quarantine`, and the app reports that.

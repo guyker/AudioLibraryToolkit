@@ -43,7 +43,7 @@ It runs as explicit CLI commands, a versioned headless worker, or, with no argum
 | Album collection | `src/catalog/AlbumCollection.cpp`, `include/catalog/AlbumCollection.h` | Discovery (`AlbumCollection::LoadAlbumsCo`), metadata import/cache reuse, JSON save/load, `AlbumCollection::ExportToDatabase` |
 | Duplicate matching | `src/duplicates/DuplicateMatcher.cpp`, `include/duplicates/DuplicateMatcher.h` | `DuplicateMatcher::FindDuplicates`: aliases, candidate indexes, pair evaluation, confidence and grouping |
 | Duplicate comparison output | `src/duplicates/DuplicateComparison.cpp`, `include/duplicates/DuplicateComparison.h` | Pure descriptions of current album snapshots and scan-time pair evidence; stable group-local album numbers |
-| Duplicate review | `src/duplicates/DuplicateReview.cpp`, `include/duplicates/DuplicateReview.h` | Per-group menu choices and worker-validated explicit album selections; verified whole-folder copies to `OutDirectory/quarantine`; sources are never changed |
+| Duplicate review | `src/duplicates/DuplicateReview.cpp`, `include/duplicates/DuplicateReview.h` | Per-group menu choices and worker-validated explicit album selections; verified whole-folder copies to `OutDirectory/quarantine`; worker-only confirmed moves to `OutDirectory/removed-duplicates` (sole source-removal exception, K-083) |
 | Output layout | `include/common/OutputLayout.h` | Shared operation/library path mapping for menu and CLI output |
 | Platform adapters | `src/platform/PlatformUtils.cpp`, `include/platform/PlatformUtils.h` | Per-user config location, UTF-16/UTF-8, `PlatformUtils::WindowsLongPath`, `PlatformUtils::OpenDirectory` |
 | Utilities | `src/common/CommonUtils.cpp`, `include/common/CommonUtils.h`, `include/common/BoundedTaskRunner.h`, `src/common/JsonUtils.cpp`, `include/common/JsonUtils.h` | UTF-8 path helpers, coroutine `Generator`, bounded task runner, JSON helpers |
@@ -82,9 +82,10 @@ flowchart LR
     SCAN --> MANIFEST[(scan-manifest.json + optional native FLAC metadata archives)]
     JSON --> DUP[ScanFolderProcessJSONAndFindDuplicates]
     DUP --> REP[Console report / open folders]
-    DUP -->|worker report and selected quarantine paths| QR[Recompute groups and validate selection]
+    DUP -->|worker report and selected paths| QR[Recompute groups and validate selection]
     QR --> Q[DuplicateReview::ReviewGroup]
-    Q -->|verified copy; source unchanged| QUAR[(OutDirectory/quarantine)]
+    Q -->|copy: verified copy; source unchanged| QUAR[(OutDirectory/quarantine)]
+    Q -->|worker move: verified copy, then verified source removal| RD[(OutDirectory/removed-duplicates)]
     JSON --> DB[ExportJSONToDB / ImportJsonDirectoryToDatabase]
     DB --> SQL[(OutDirectory/catalog-sqlite/name/catalog-v2.sqlite)]
 ```
@@ -119,9 +120,15 @@ snapshot revision, apply the patch by top-level key (an object value such as
 `MetadataSidecars` is merged member by member; any other value, including a list, replaces the existing value),
 validate through `AppSettingsJson`, preserve JSON comments and unknown keys outside replaced values, create a `.bak`
 recovery copy when replacing an existing file, and atomically replace the file. A stale revision or locked save fails
-without overwriting newer configuration. The worker also accepts explicit duplicate quarantine selections; current matches and copy safety are
-revalidated by the backend. Unspecified MP3 tag choices retain the configured `TagIssueResolution` policy.
-Quarantine requires active source library roots in `MediaDirectoryList` and does not update catalog JSON or databases.
+without overwriting newer configuration. The worker also accepts explicit duplicate selections to copy or, with `duplicateSelectionAction: "move"`, to move
+out of the source library; current matches and copy safety are revalidated by the backend. Unspecified MP3 tag choices retain the configured `TagIssueResolution` policy.
+Copy and move require active source library roots in `MediaDirectoryList` and do not update catalog JSON or databases.
+
+Failed completions include bounded, request-local typed diagnostics captured from ordinary error logging and explicit
+configuration failures (`RunLogging::SetDiagnosticHandler`, `EmitDiagnostic`, `ReportDiagnostic`).
+Expected file-only decode findings remain in the log/report, not in the operation-failure list.
+Known blockers supply an affected path and actionable guidance; generic errors retain their actual message without
+guessing a cause. Optional fields preserve protocol v1 compatibility; their schema is owned by the public protocol.
 
 Workers advertise `progress.structured.v1` and attach typed snapshots to the existing progress event without changing
 v1 or removing informational messages. `RunLogging::ConfigureOperationProgress` resets request-local sequence, stage
@@ -230,6 +237,13 @@ and actionable preservation warnings and errors remain visible.
    verified temporary and the same output installer. Writes `conversion-audit.json`,
    removes the marker. On failure the report is written, an owned folder is renamed with an error prefix, and the
    marker is retained (K-030).
+
+Preparation distinguishes reserved state in the source from an incomplete-output marker, and reports the full
+artifact path. Source-state guidance asks the user to check the selected input and handle artifacts manually;
+it never authorizes source changes. An output marker asks the user to wait for any active conversion, choose another
+output root (CLI `--output-dir`, menu `OutDirectory`), or inspect and manually archive/remove only the affected library
+folder after all conversions stop. Removing just the marker or deleting the whole output root is not recovery.
+Overwrite does not bypass the marker, and preparation never moves or deletes partial output.
 
 Per file, `MediaConversionTask::ConvertFile`:
 
@@ -551,8 +565,8 @@ shows exact paths and requires `COPY`; any other confirmation cancels. Afterward
 quarantined albums marked; later pairs involving a quarantined folder or its descendants are skipped.
 The summary distinguishes user-stopped review and counts completed comparisons, quarantined albums, and skipped pairs.
 
-Source libraries are read-only (K-076), so quarantine is copy-only: the toolkit never modifies, renames or deletes the
-original album; the user deletes reviewed originals. Copies use a unique
+Source libraries are read-only, so menu and CLI quarantine is copy-only: the toolkit never modifies, renames or deletes
+the original album; the user deletes reviewed originals. Copies use a unique
 `OutDirectory/quarantine/album-<time>-<sequence>/<original-folder-name>` destination, with a sibling `move.json`
 receipt (historical name). They copy regular files and directory structure (including artwork and empty/nested
 folders), restore file modification times on the copy, verify the complete inventory and each file byte-for-byte
@@ -561,6 +575,17 @@ Receipts progress through `copying` and `completed`. Interrupted/failed copies a
 than silently retried or erased.
 Library roots/ancestors, albums outside configured active libraries, identical/aliased/nested pair folders, links and
 reparse points inside an album, and output roots overlapping any configured source library are refused.
+
+The single sanctioned source-removal path (K-083) is the worker `duplicates` request with
+`duplicateSelectionAction: "move"` and non-empty `duplicateQuarantinePaths`; the CLI and menu have no move mode.
+`ScanFolderProcessJSONAndFindDuplicates` refuses the whole request before any filesystem action if any group would
+lose every album (`duplicate-selection-invalid`); connectivity is still validated per group, so a later group can be
+refused after earlier groups were moved. `ReviewGroup(..., moveSources=true)` accepts only `MOVE` as confirmation,
+copies and verifies the album exactly as above into `OutDirectory/removed-duplicates/album-<time>-<sequence>/`, records
+`mode: "move"` in `move.json`, sets state `removing-source`, then `removeVerifiedSource` deletes only inventoried files
+whose size and modification time are unchanged and removes directories bottom-up without recursion, so unexpected new
+content stops removal. Success records `moved`; a failure keeps the verified copy and reports
+`duplicate-move-failed` with the partially retained source.
 Configured paths are used for I/O and canonical paths only for safety comparisons; output publication uses a
 `ScopedCurrentDirectory` anchor. Moves are not transactional filesystem snapshots: do not modify either folder
 concurrently. Scan JSON, manifests, archives, and SQLite are not rewritten; run option 2 after review to refresh the
@@ -730,6 +755,7 @@ fail configuration loading.
 | Scan manifest | `OutDirectory/catalog-json/<name>/scan-manifest.json` (schema v1; batch inventory, SHA-256 integrity and archive references) | `writeScanManifest` |
 | FLAC metadata archive | Optional `OutDirectory/catalog-json/<name>/scan_metadata_<source-path-sha256>.flac-metadata` (native metadata blocks only; referenced by manifest) | `FlacMetadata::Save` / `FlacMetadata::Verify` |
 | Quarantined duplicate album | `OutDirectory/quarantine/album-<time>-<sequence>/<original-folder-name>/` plus sibling `move.json` | `DuplicateReview::ReviewGroup` after explicit `COPY` confirmation (source unchanged) |
+| Moved duplicate album | `OutDirectory/removed-duplicates/album-<time>-<sequence>/<original-folder-name>/` plus sibling `move.json` (`mode: "move"`; `copying` -> `removing-source` -> `moved`) | `DuplicateReview::ReviewGroup` for worker `duplicateSelectionAction: "move"` (source album removed after verification) |
 | JSON diagnostic reports | `<album json>_ffmpeg_error.json` when captured (excluded from inputs); legacy `_error.json` reports are also excluded | `AlbumCollection` |
 | SQLite catalog | `OutDirectory/catalog-sqlite/<name>/catalog-v2.sqlite` (`user_version=2`) | `CatalogDatabase::Import` |
 

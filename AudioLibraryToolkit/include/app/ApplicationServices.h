@@ -20,7 +20,7 @@ int Scan(const std::filesystem::path& input, const std::filesystem::path& output
 int FindDuplicates(const std::filesystem::path& jsonDirectory, bool openFolders,
     const std::filesystem::path& reportPath,
     const std::vector<std::filesystem::path>& quarantinePaths,
-    const std::filesystem::path& outputRoot);
+    const std::filesystem::path& outputRoot, bool moveSources = false);
 int ImportDatabase(const std::filesystem::path& jsonDirectory,
     const std::filesystem::path& outputRoot);
 void PrintRepairFindings(const AudioRepair::Plan& plan);

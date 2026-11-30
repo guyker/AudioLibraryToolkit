@@ -284,6 +284,74 @@ void reviewGroup()
         "Direct match relationships were not displayed");
 }
 
+void moveGroup()
+{
+    Fixture fixture;
+    const auto third = fixture.library / "third";
+    write(third / "track.flac", "third");
+    const std::vector<fs::path> albums{ fixture.first, fixture.second, third };
+    const std::vector<std::pair<std::size_t, std::size_t>> directMatches{ { 0, 1 }, { 1, 2 }, { 0, 2 } };
+    const auto run = [&](const std::string& choices) {
+        std::istringstream input(choices);
+        std::ostringstream messages;
+        auto result = DuplicateReview::ReviewGroup(albums, directMatches, { fixture.library },
+            fixture.output, false, input, messages, true);
+        return std::pair{ result, messages.str() };
+    };
+    const auto trackTime = fs::last_write_time(fixture.first / "track.flac");
+    const auto [cancelled, cancelledText] = run("1\nCOPY\n\n");
+    require(cancelled.movedAlbums.empty() && fs::exists(fixture.first / "track.flac"),
+        "Move mode accepted COPY as a move confirmation");
+    require(cancelledText.find("Type MOVE to confirm") != std::string::npos, "Move confirmation not shown");
+
+    const auto keptBefore = snapshot(fixture.second);
+    const auto [moved, movedText] = run("1\nMOVE\n3\nMOVE\n2\n\n");
+    require(moved.action == DuplicateReview::Action::Continue &&
+        moved.movedAlbums == std::vector<std::size_t>{ 0, 2 } && moved.destinations.size() == 2,
+        "Move mode did not move exactly the chosen albums");
+    require(!fs::exists(fixture.first) && !fs::exists(third), "Moved source albums still exist");
+    require(snapshot(fixture.second) == keptBefore, "The remaining album was changed");
+    require(movedText.find("Invalid choice") != std::string::npos,
+        "Selecting the last remaining album was not refused");
+    const auto removedRoot = fs::weakly_canonical(fixture.output / "removed-duplicates");
+    require(DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(moved.destinations[0]), removedRoot),
+        "Moved album is not under the removed-duplicates output folder");
+    require(read(moved.destinations[0] / "track.flac") == std::string(150000, 'x') &&
+        read(moved.destinations[0] / "artwork" / "cover.jpg") == "picture" &&
+        fs::is_directory(moved.destinations[0] / "empty") &&
+        fs::last_write_time(moved.destinations[0] / "track.flac") == trackTime,
+        "Moved album content differs");
+    require(read(moved.destinations[0].parent_path() / "move.json").find("\"state\":\"moved\"") !=
+        std::string::npos, "Move receipt does not record completion");
+    require(!fs::exists(fixture.output / "quarantine"), "Move mode wrote to the quarantine folder");
+}
+
+#ifdef _WIN32
+void failedMoveRemoval()
+{
+    Fixture fixture;
+    const auto locked = fixture.first / "artwork" / "cover.jpg";
+    const auto handle = CreateFileW(locked.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(handle != INVALID_HANDLE_VALUE, "Could not lock source fixture");
+    std::istringstream input("1\nMOVE\n");
+    std::ostringstream messages;
+    const auto result = DuplicateReview::ReviewGroup({ fixture.first, fixture.second }, { { 0, 1 } },
+        { fixture.library }, fixture.output, false, input, messages, true);
+    CloseHandle(handle);
+    require(result.action == DuplicateReview::Action::Error, "Locked source removal unexpectedly succeeded");
+    require(fs::exists(locked) && fs::exists(fixture.first / "track.flac"),
+        "Failed removal deleted source files beyond the failure point");
+    bool receiptFound = false;
+    for (const auto& entry : fs::directory_iterator(fixture.output / "removed-duplicates")) {
+        const auto receipt = read(entry.path() / "move.json");
+        receiptFound = receipt.find("\"state\":\"removing-source\"") != std::string::npos;
+        require(read(entry.path() / fixture.first.filename() / "track.flac") == std::string(150000, 'x'),
+            "Verified copy was not retained after a failed source removal");
+    }
+    require(receiptFound, "Receipt does not show the interrupted source removal");
+}
+#endif
+
 #ifdef _WIN32
 void failedCopy()
 {
@@ -311,8 +379,10 @@ int main()
         relativePaths();
         movedPathContainment();
         reviewGroup();
+        moveGroup();
 #ifdef _WIN32
         failedCopy();
+        failedMoveRemoval();
 #endif
         return 0;
     }

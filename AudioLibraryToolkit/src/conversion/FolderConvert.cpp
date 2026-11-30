@@ -541,11 +541,44 @@ int FolderConvert::PrepareConversion(
     }
     plan.input = inputRoot;
     plan.output = outputRoot;
+    const auto sourceState = [](const fs::path& path) {
+        RunLogging::ReportDiagnostic({ "conversion-source-state",
+            "Conversion state files were found in the source library. This may be an earlier output selected as input.",
+            CommonUtils::path_to_utf8(path),
+            { "Check that the selected input is the original source library, not a partial conversion output.",
+              "If this is the intended source, inspect the state artifact and move it outside the source yourself before retrying. The application will not modify source files." },
+            false });
+    };
     for (const auto* reserved : { auditFilename, markerFilename }) {
-        if (fs::exists(inputRoot / reserved, ec) || ec ||
-            (std::string_view(reserved) == markerFilename && fs::exists(outputRoot / reserved, ec)) || ec) {
-            spdlog::error("Reserved conversion state filename already exists: {}", reserved);
+        const auto sourceArtifact = inputRoot / reserved;
+        const bool sourceExists = fs::exists(sourceArtifact, ec);
+        if (ec) {
+            spdlog::error("Cannot inspect conversion source state '{}': {}",
+                CommonUtils::path_to_utf8(sourceArtifact), ec.message());
             return -1;
+        }
+        if (sourceExists) {
+            sourceState(sourceArtifact);
+            return -1;
+        }
+        if (std::string_view(reserved) == markerFilename) {
+            const auto marker = outputRoot / reserved;
+            const bool markerExists = fs::exists(marker, ec);
+            if (ec) {
+                spdlog::error("Cannot inspect conversion output state '{}': {}",
+                    CommonUtils::path_to_utf8(marker), ec.message());
+                return -1;
+            }
+            if (markerExists) {
+                RunLogging::ReportDiagnostic({ "conversion-output-incomplete",
+                    "The conversion output is marked incomplete. A previous run may have stopped or another conversion may still be using it.",
+                    CommonUtils::path_to_utf8(marker),
+                    { "If another conversion is running, wait for it to finish. Do not remove its marker.",
+                      "Choose a different output root and run a new preview (CLI: --output-dir <new-root>; menu: OutDirectory in the configuration). Existing output will be preserved.",
+                      "To reuse this destination after all conversions have stopped, inspect its partial files and audit. Manually archive the affected library folder outside all source libraries, or delete that folder only if its contents are no longer needed. Do not delete the entire output root or only the marker." },
+                    true });
+                return -1;
+            }
         }
         const auto destination = outputRoot / reserved;
         const auto canonical = fs::weakly_canonical(destination, ec);
@@ -602,7 +635,7 @@ int FolderConvert::PrepareConversion(
                     const auto name = CommonUtils::path_to_utf8(entry.path().filename());
                     if (JsonUtils::caseInsensitiveEquals(name.c_str(), auditFilename) ||
                         JsonUtils::caseInsensitiveEquals(name.c_str(), markerFilename)) {
-                        spdlog::error("Reserved conversion state filename already exists: {}", name);
+                        sourceState(entry.path());
                         return -1;
                     }
                 }

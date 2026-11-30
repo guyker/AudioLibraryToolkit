@@ -11,11 +11,19 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <spdlog/common.h>
 
 namespace RunLogging
 {
+    struct Diagnostic
+    {
+        std::string code, message, path;
+        std::vector<std::string> actions;
+        bool chooseOutput = false;
+    };
+
     struct ProgressItem
     {
         std::string path, stage;
@@ -38,6 +46,9 @@ namespace RunLogging
         const std::optional<std::filesystem::path>& logDirectory = std::nullopt,
         bool deferConsoleUntilConfigured = false);
     void SetConsoleToStderr(bool enabled);
+    void SetDiagnosticHandler(std::function<void(Diagnostic)> handler);
+    void EmitDiagnostic(Diagnostic diagnostic);
+    void ReportDiagnostic(const Diagnostic& diagnostic);
     void SetProgressEventHandler(std::function<void(std::string, ProgressSnapshot)> handler);
     void ConfigureOperationProgress(const std::string& operation, bool preview = false, std::size_t quarantineAlbums = 0);
     void SetFileLevel(spdlog::level::level_enum level);

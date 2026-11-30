@@ -3,8 +3,9 @@ id: K-077
 kind: decision
 title: "Quarantine only explicitly selected albums while keeping survivors connected"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-074]
+superseded_by: K-083
 created: 2026-11-25
 reviewed: 2026-11-26
 cites:

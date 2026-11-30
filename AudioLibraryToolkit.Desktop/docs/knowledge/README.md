@@ -21,6 +21,6 @@ mixed-scope repository K-073 fact with repository-relative citations and lifecyc
 only. Its historical `K-055` relationship refers to the
 [historical toolkit record](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/knowledge/K-055-keep-duplicate-review-groups-directly-connected-when-moving.md),
 not this module's ID namespace. Current backend guarantees belong to
-[toolkit K-077](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/knowledge/K-077-quarantine-only-explicitly-selected-albums-while-keeping.md),
-which supersedes K-074; desktop confirmation belongs to
-[UI-K-001](UI-K-001-confirm-individual-quarantine-selections.md).
+[toolkit K-083](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/knowledge/K-083-source-libraries-are-read-only-except-confirmed-duplicate.md),
+which supersedes K-076 and K-077; desktop selection and confirmation belong to
+[UI-K-004](UI-K-004-move-confirmed-duplicate-selections-out-of-the-library.md).

@@ -3,8 +3,9 @@ id: K-076
 kind: decision
 title: "Treat source libraries as strictly read-only; duplicate quarantine copies only"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-052]
+superseded_by: K-083
 created: 2026-11-25
 reviewed: 2026-11-25
 cites:

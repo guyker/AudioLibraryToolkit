@@ -29,7 +29,8 @@ The check shows whether an update is needed; confirm to migrate or cancel to lea
 setting is listed on a Settings tab; select or point at the "?" beside it for what it does and what changes when you
 edit it. Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
-lets you open each matching album's folder, select albums and confirm a copy-only quarantine. The app never deletes albums.
+lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to
+`<output root>/removed-duplicates` (verified copy first; at least one album per group is always kept).
 
 The UI owns interaction, not media-processing policy. It uses only a compatible installed executable at runtime;
 backend configuration, protocol validation, source protection and verified output installation remain authoritative.

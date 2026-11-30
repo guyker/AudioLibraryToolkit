@@ -59,7 +59,7 @@ does not fall back to old data, and the two locations are never merged. CLI JSON
 Menu option 3 pauses after each group. Press Enter (or type `CONTINUE`) for the next group, or `STOP` to finish;
 EOF also stops safely. Choose an album number (while more than one album remains) to preview copying that entire album
 folder, including artwork, playlists and subfolders, to a unique folder under `OutDirectory/quarantine`. Only typing
-`COPY` at the second confirmation executes the copy. Source libraries are read-only (K-076): the original album is
+`COPY` at the second confirmation executes the copy. Menu quarantine is copy-only (K-083): the original album is
 never modified, renamed or deleted; delete it yourself after review if wanted. The complete copy is verified
 byte-for-byte, including when output is on a different drive. No existing destination is overwritten.
 Each copy has a `move.json` receipt (`copying` or `completed`; the historical file name is kept). The group list is
@@ -72,20 +72,24 @@ reimports current albums but retains database albums absent from the import.
 Worker clients (F-012) can also provide album paths explicitly selected from a duplicate report. The backend
 recomputes current groups, requires each selected album to belong to exactly one current group, rejects nested
 selections, and preserves the one-album-kept and direct-match-connectivity checks before delegating the verified copy
-to `DuplicateReview::ReviewGroup`. Unselected albums are not copied; no source album is changed. This path requires active source library roots
-and an output root; catalog JSON and databases are not rewritten.
+to `DuplicateReview::ReviewGroup`. Unselected albums are not copied. By default the selection is copied and no source
+album is changed. A worker request with `duplicateSelectionAction: "move"` (the Desktop "Move selected" action) is the
+only operation allowed to change a source library (K-083): each selected album is copied to
+`OutDirectory/removed-duplicates`, verified, then its unchanged source entries are removed. Selecting every album of a
+group refuses the whole request before any change. This path requires active source library roots and an output root;
+catalog JSON and databases are not rewritten, so scan again after a move.
 
 ## Entry points
 - `AudioLibraryToolkit duplicates <json dir> [--open] [--report <file>]` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
 - Menu option 3 → `app/AudioLibraryToolkitMain.cpp#ScanFolderProcessJSONAndFindDuplicates`
-- Worker-selected quarantine → `app/WorkerProtocol.cpp#WorkerProtocol::Run` → `app/AudioLibraryToolkitMain.cpp#ScanFolderProcessJSONAndFindDuplicates`
+- Worker-selected quarantine or move → `app/WorkerProtocol.cpp#WorkerProtocol::Run` → `app/AudioLibraryToolkitMain.cpp#ScanFolderProcessJSONAndFindDuplicates`
 - `duplicates/DuplicateMatcher.cpp#DuplicateMatcher::FindDuplicates`
 - `duplicates/DuplicateComparison.cpp#DuplicateComparison::DescribeAlbum`, `duplicates/DuplicateComparison.cpp#DuplicateComparison::DescribePair`
 - `duplicates/DuplicateReview.cpp#DuplicateReview::ReviewGroup`
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Duplicates
-- Knowledge: K-076 (source libraries are read-only; quarantine copies); K-077 (explicit client selections and
+- Knowledge: K-083 (source libraries are read-only except confirmed worker duplicate moves; explicit selections and
   direct-match connectivity); K-065 (operation layout and legacy catalog compatibility)
 - Related config: `MinMatchingTracksForDuplicate`, `SizeMatchPercentageThreshold`, `DuplicateDurationToleranceSeconds`,
   `DuplicateFuzzyNames`, `DuplicateStripEditionText`, `DuplicatePartialMatches`, `DuplicatePartialMinCoverage`; `ExtraAudioQualityMetrics`
@@ -128,10 +132,13 @@ and an output root; catalog JSON and databases are not rewritten.
 - [ ] A `quarantine` output alias into any active library is refused without writing into that library.
 - [x] Worker quarantine copies only explicitly selected album paths, recomputes current groups, verifies the copy,
       preserves direct-match-connectivity checks and leaves the source library unchanged.
+- [x] Worker move removes only the selected albums after a verified copy to `removed-duplicates`, refuses selecting
+      every album of a group without changing anything, and keeps the verified copy when source removal fails.
 
 ## Known limitations
 - Menu results are logged only; CLI and worker clients can write a JSON report.
 - Stored FLAC MD5s are trusted as recorded; they are not re-verified by decoding. No acoustic fingerprinting.
 - Requires the source folders recorded in JSON to still exist.
-- Quarantine requires enough free output space for a complete album copy. Originals are never removed by the toolkit.
+- Quarantine requires enough free output space for a complete album copy. Menu and CLI never remove originals; only a confirmed worker move does. Move connectivity is validated per group, so
+  a later group can be refused after earlier groups were moved.
 - No catalog rewrite is performed; inspect `move.json` after interruption. Do not edit folders during a copy.

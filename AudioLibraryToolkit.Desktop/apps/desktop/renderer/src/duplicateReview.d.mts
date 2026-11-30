@@ -8,20 +8,31 @@ export function duplicateFindParameters(input: {
   openFolders?: unknown;
 }): { jsonDirectory: string; openFolders: boolean; reportPath?: string };
 
-export function duplicateQuarantineParameters(input: {
+export function duplicateMoveParameters(input: {
   catalogDirectory: string;
   outputDirectory: string;
   configuredOutputDirectory: string;
   albumPaths: readonly string[];
-}): { jsonDirectory: string; outputDirectory?: string; duplicateQuarantinePaths: string[] };
+}): {
+  jsonDirectory: string;
+  outputDirectory?: string;
+  duplicateQuarantinePaths: string[];
+  duplicateSelectionAction: "move";
+};
 
-export function quarantineFolder(outputDirectory: string): string;
+export function removedDuplicatesFolder(outputDirectory: string): string;
+
+export function selectedAlbumsInGroup(
+  group: AlbumGroup,
+  selected: readonly string[],
+  moved: readonly string[],
+): string[];
 
 export function canSelectAlbum(
   group: AlbumGroup,
   album: string,
   selected: readonly string[],
-  quarantined: readonly string[],
+  moved: readonly string[],
 ): boolean;
 
 export function toggleAlbumSelection(
@@ -29,5 +40,5 @@ export function toggleAlbumSelection(
   group: AlbumGroup,
   album: string,
   checked: boolean,
-  quarantined: readonly string[],
+  moved: readonly string[],
 ): string[];

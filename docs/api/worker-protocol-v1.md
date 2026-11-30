@@ -18,7 +18,7 @@ checks, collision handling, and output safety rules remain authoritative.
 |---|---|---|
 | `convert` | `inputPath` | `target` (`flac` or `mp3`), `mp3Quality` (0-9), `downmixToStereo`, `overwrite`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
 | `scan` | `inputPath` | `fullRescan`, `tier`, `archiveFlacMetadata`, `outputDirectory`, `configPath` |
-| `duplicates` | `jsonDirectory` | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
+| `duplicates` | `jsonDirectory` | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `duplicateSelectionAction` (`copy` default, or `move`; `move` requires non-empty `duplicateQuarantinePaths` and feature `duplicates.move.v1`), `outputDirectory`, `configPath` |
 | `databaseImport` | `jsonDirectory` | `outputDirectory`, `configPath` |
 | `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
@@ -89,8 +89,13 @@ when the file changes. `Version` is managed by migration; a normal patch may ech
 Duplicate review is a two-request flow: run `duplicates` with a new `reportPath`, inspect the schema-v1 report, then
 send selected album paths in `duplicateQuarantinePaths`. The backend recomputes the groups and validates the choices
 against the current scan. Quarantine requires `outputDirectory` (or configured `OutDirectory`) and at least one active
-source library in `MediaDirectoryList`. Quarantine is copy-only: albums are copied and verified, and source libraries
-are never modified or deleted (`movedAlbum(s)` result names are historical). Catalog JSON and databases are not updated.
+source library in `MediaDirectoryList`. With the default `duplicateSelectionAction: "copy"`, albums are copied to
+`quarantine` and verified, and source libraries are not modified. With `"move"` (advertised as `duplicates.move.v1`),
+each selected album is copied to `removed-duplicates`, verified, and then only its unchanged inventoried source entries
+are removed; this is the only request that changes a source library. Every group must keep at least one album, or the
+whole request fails with `duplicate-selection-invalid` before any change. A removal failure reports
+`duplicate-move-failed` and keeps the verified copy. Older backends ignore the action and only copy. Catalog JSON and
+databases are not updated; scan again after a move.
 The report shape is defined by the [duplicate-report v1 JSON Schema](../schemas/duplicate-report-v1.schema.json).
 
 ## Events
@@ -103,6 +108,15 @@ is advertised before writing its request; a v1 worker may support only a subset.
 it emits `started`, zero or more `progress` and `output` events, then `completed`. Invalid or unsupported requests
 emit `error` with a message and do not start an operation. Every subsequent event carries the request's `requestId`.
 `completed.status` is `succeeded` or `failed`, with the command's `exitCode`.
+Failed completions may additionally carry `diagnostics`, an array of
+`{code, message, path?, actions: string[], recovery?}`. These are request-local backend error details,
+not text parsed from logs. `path` identifies the affected location; it grants no filesystem access.
+`recovery: "chooseOutput"` means a client can ask the user to select another output root and then request a
+fresh preview. It never authorizes deleting, moving or clearing previous outputs or source files.
+Other errors have no recovery field. At most 34 details are returned, including any overflow/exception notice;
+the complete session log remains authoritative for additional diagnostics. Older workers may omit the array
+or return no detailed error; clients must retain their stderr and show an explicit fallback rather than inventing a cause.
+Clients must validate these optional fields and ignore unknown additive completion fields.
 
 Progress messages are informational text; clients must not parse them as stable fields. Output text is captured
 stdout from the existing CLI operation. Error and warning diagnostics are emitted on stderr and also recorded in the

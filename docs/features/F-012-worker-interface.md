@@ -16,7 +16,8 @@ Worker requests and CLI commands share typed application-service dispatch. Conve
 previews; execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature
 and supply per-request categories; older requests work unchanged. With `integrity: "fix"`, the existing repair
 category selection enables proof-gated MP3 edge-junk removal without adding a wire field or changing protocol v1.
-Clients supply explicit MP3 tag choices and album paths for quarantine.
+Clients supply explicit MP3 tag choices and album paths for quarantine, or for a confirmed duplicate move
+(`duplicateSelectionAction: "move"`, feature `duplicates.move.v1`), the only request that changes a source library.
 Configuration initialization uses supplied paths or creates an editable blank config from its shipped template and
 refuses to overwrite an existing config. Configuration snapshots and validation do not create missing files. Saving
 edits from a missing snapshot creates a file from built-in defaults without a backup; explicit default initialization
@@ -28,6 +29,10 @@ values, reject stale revisions, and atomically replace the file. Replacing an ex
 weighted-stage overall estimate to progress events, retaining `message` and protocol v1. Estimates advance from work,
 not a timer, and reserve 100% for successful request completion. The public protocol owns the schema and budgets.
 Long stages emit heartbeats; a finished stage, encoded track or staged database record is not installed-operation success.
+Failed completions include optional typed diagnostics with the actual error, affected path and known remediation.
+Configuration errors retain their ordinary CLI stderr text and also become worker diagnostics. The public protocol
+owns the additive schema; clients need not parse log wording. Recovery hints authorize only selecting a different
+output root followed by a fresh preview, never deleting or moving source/output content.
 
 ## Entry points
 - `AudioLibraryToolkit --worker` → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RunWithArguments`
@@ -52,7 +57,10 @@ Long stages emit heartbeats; a finished stage, encoded track or staged database 
       existing file, and stale-revision refusal.
 - [x] Default configuration initialization preserves the shipped comments, leaves paths unset, and refuses overwrite.
 - [x] Conversion and repair expose non-mutating previews; execution rebuilds its plan before writing.
-- [x] Only explicitly selected album folders are quarantined through worker requests.
+- [x] Failure diagnostics distinguish source-state and incomplete-output conversion blockers, survive configuration
+      failures, and do not leak into the next request. Source/previous-output contents remain unchanged.
+- [x] Only explicitly selected album folders are quarantined or, with `duplicateSelectionAction: "move"`, moved
+      through worker requests; a move selecting every album of a group is refused before any change.
 - [x] Windows conversion integration verifies tag resolution, preview non-mutation, and selected duplicate quarantine.
 - [x] Windows configure/build/test/install work with client source absent.
 - [x] Generated-fixture worker integration consumes events while stdin remains open for conversion/repair previews
@@ -62,8 +70,8 @@ Long stages emit heartbeats; a finished stage, encoded track or staged database 
 ## Known limitations
 - Conversion and repair previews are textual summaries, not persisted plan tokens; execution re-runs preflight before
   writing. Duplicate quarantine recomputes the groups and verifies selections against current results.
-- Duplicate quarantine requires source-library roots in `MediaDirectoryList`; catalog-only configurations without
-  active library roots can still detect and report duplicates, but cannot quarantine albums.
+- Duplicate quarantine and move require source-library roots in `MediaDirectoryList`; catalog-only configurations
+  without active library roots can still detect and report duplicates, but cannot quarantine or move albums.
 - Unspecified MP3 tag choices still obey `TagIssueResolution` (`"ask"` stops before writing; `"auto"` applies
   recommendations).
 - The process protocol is not a C++ ABI. The internal static target is not an installed public SDK.

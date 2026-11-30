@@ -3,15 +3,31 @@ import { test } from "node:test";
 import {
   canSelectAlbum,
   duplicateFindParameters,
-  duplicateQuarantineParameters,
-  quarantineFolder,
+  duplicateMoveParameters,
+  removedDuplicatesFolder,
+  selectedAlbumsInGroup,
   toggleAlbumSelection,
 } from "../renderer/src/duplicateReview.mjs";
 
 const group = { albums: ["D:\\Music\\A", "D:\\Music\\B", "D:\\Music\\C"] };
 const [albumA, albumB, albumC] = group.albums;
 
-test("Find is report-only and never carries a quarantine selection", () => {
+test("a group move sends only that group's selection, excluding already moved albums", () => {
+  const otherAlbum = "D:\\Music\\Other";
+  const selected = [albumA, otherAlbum, albumB];
+  const albumPaths = selectedAlbumsInGroup(group, selected, [albumB]);
+  const request = duplicateMoveParameters({
+    catalogDirectory: "C:\\catalog",
+    outputDirectory: "C:\\out",
+    configuredOutputDirectory: "C:\\out",
+    albumPaths,
+  });
+  assert.deepEqual(request.duplicateQuarantinePaths, [albumA]);
+  assert.deepEqual(selected, [albumA, otherAlbum, albumB]);
+  assert.deepEqual(selectedAlbumsInGroup(group, [otherAlbum], []), []);
+});
+
+test("Find is report-only and never carries an album selection", () => {
   const request = duplicateFindParameters({
     catalogDirectory: "C:\\catalog",
     reportPath: "  C:\\out\\duplicates.json  ",
@@ -23,6 +39,7 @@ test("Find is report-only and never carries a quarantine selection", () => {
     reportPath: "C:\\out\\duplicates.json",
   });
   assert.equal("duplicateQuarantinePaths" in request, false);
+  assert.equal("duplicateSelectionAction" in request, false);
 });
 
 test("Find omits a blank report path and only treats true as open-folders", () => {
@@ -34,20 +51,24 @@ test("Find omits a blank report path and only treats true as open-folders", () =
     { jsonDirectory: "C:\\catalog", openFolders: false });
 });
 
-test("Quarantine sends only the selected albums, without report or open-folders options", () => {
+test("Move sends only the selected albums with an explicit move action", () => {
   const selected = [albumA];
-  const request = duplicateQuarantineParameters({
+  const request = duplicateMoveParameters({
     catalogDirectory: "C:\\catalog",
     outputDirectory: "  C:\\out ",
     configuredOutputDirectory: "C:\\out",
     albumPaths: selected,
   });
-  assert.deepEqual(request, { jsonDirectory: "C:\\catalog", duplicateQuarantinePaths: [albumA] });
+  assert.deepEqual(request, {
+    jsonDirectory: "C:\\catalog",
+    duplicateQuarantinePaths: [albumA],
+    duplicateSelectionAction: "move",
+  });
   assert.notEqual(request.duplicateQuarantinePaths, selected);
 });
 
-test("Quarantine overrides the output root only when it differs from the configured one", () => {
-  const request = duplicateQuarantineParameters({
+test("Move overrides the output root only when it differs from the configured one", () => {
+  const request = duplicateMoveParameters({
     catalogDirectory: "C:\\catalog",
     outputDirectory: "E:\\other",
     configuredOutputDirectory: "C:\\out",
@@ -56,11 +77,11 @@ test("Quarantine overrides the output root only when it differs from the configu
   assert.equal(request.outputDirectory, "E:\\other");
 });
 
-test("the quarantine folder is shown inside the output root using its own separator", () => {
-  assert.equal(quarantineFolder("C:\\out"), "C:\\out\\quarantine");
-  assert.equal(quarantineFolder("C:\\out\\"), "C:\\out\\quarantine");
-  assert.equal(quarantineFolder("/music/out/"), "/music/out/quarantine");
-  assert.equal(quarantineFolder("   "), "");
+test("the removed-duplicates folder is shown inside the output root using its own separator", () => {
+  assert.equal(removedDuplicatesFolder("C:\\out"), "C:\\out\\removed-duplicates");
+  assert.equal(removedDuplicatesFolder("C:\\out\\"), "C:\\out\\removed-duplicates");
+  assert.equal(removedDuplicatesFolder("/music/out/"), "/music/out/removed-duplicates");
+  assert.equal(removedDuplicatesFolder("   "), "");
 });
 
 test("at least one album in a group stays unmarked", () => {
@@ -70,7 +91,7 @@ test("at least one album in a group stays unmarked", () => {
   assert.equal(canSelectAlbum(group, albumA, [albumA, albumB], []), true, "a selected album can be unchecked");
 });
 
-test("albums already copied to quarantine count as marked and cannot be selected again", () => {
+test("albums already moved out of the library count as marked and cannot be selected again", () => {
   assert.equal(canSelectAlbum(group, albumA, [], [albumA]), false);
   assert.equal(canSelectAlbum(group, albumB, [], [albumA]), true);
   assert.equal(canSelectAlbum(group, albumC, [albumB], [albumA]), false);

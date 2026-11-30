@@ -132,6 +132,30 @@ void checkMetadataBatchProgress()
         "Metadata completion was missing or logged more than once.");
 }
 
+void checkFailureDiagnostics()
+{
+    std::vector<RunLogging::Diagnostic> captured;
+    RunLogging::SetDiagnosticHandler([&](RunLogging::Diagnostic diagnostic) {
+        captured.push_back(std::move(diagnostic));
+    });
+    struct ResetHandler
+    {
+        ~ResetHandler() { RunLogging::SetDiagnosticHandler({}); }
+    } reset;
+    spdlog::error("Cannot open the requested output.");
+    RunLogging::ReportDiagnostic({ "conversion-output-incomplete", "Previous output is incomplete.",
+        CommonUtils::path_to_utf8(fs::path(u8"output-\u97f3")),
+        { "Choose another output root." }, true });
+    RunLogging::RecordError("Expected decode diagnostic remains file-only.");
+    spdlog::error("Later unrelated failure.");
+    require(captured.size() == 3 && captured[0].code == "operation-error" &&
+        captured[0].message == "Cannot open the requested output." &&
+        captured[1].code == "conversion-output-incomplete" && captured[1].chooseOutput &&
+        captured[1].actions.size() == 1 && captured[1].path == CommonUtils::path_to_utf8(fs::path(u8"output-\u97f3")) &&
+        captured[2].code == "operation-error" && !captured[2].chooseOutput,
+        "Failure diagnostics lost guidance, leaked expected decode logs, or contaminated a later error.");
+}
+
 void checkPhaseDetail()
 {
     RunLogging::PhaseProgress progress("Conversion overall test", 2);
@@ -361,6 +385,7 @@ int main(int argc, char** argv)
         checkPhaseDetail();
         checkStructuredProgress();
         checkSharedItemProgress();
+        checkFailureDiagnostics();
         RunLogging::ShowProgress("transient progress 1/100");
         RunLogging::ShowProgress("transient progress 100/100");
         spdlog::warn("session warning retained");
