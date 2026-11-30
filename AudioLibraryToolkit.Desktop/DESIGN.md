@@ -85,6 +85,8 @@ No log panel is docked in the workspace. `RunProgress` and `progressPresentation
 two reserved 20px text rows for all five operations, conversion/repair previews and separate quarantine requests.
 Row one shows the operation, **Estimated** overall percentage, measured phase counts and elapsed/optional phase ETA.
 Row two shows stage/track context and an ellipsized filename, without a separate per-file bar or percentage.
+Exception: during repair phases or conversion execution, a file displayed for at least 5 s with a fresh measured
+fraction (strict-decode bytes or encoding time) gets a small inline bar and percentage on row two.
 Full detail/path is available on hover, through keyboard-focusable accessible text and in logs. Narrow layouts hide
 secondary timing/operation text; stage and filename can ellipsize without wrapping or changing the strip height.
 The overall bar's outer width is fixed by the strip, not its percentage.

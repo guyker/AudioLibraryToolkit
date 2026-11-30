@@ -66,6 +66,9 @@ namespace RunLogging
         void AdvanceSecondary(std::size_t count = 1) { _secondary.fetch_add(count, std::memory_order_relaxed); }
         void SetDetail(std::string detail);
         void SetItem(ProgressItem item);
+        // For parallel workers: an item reporting a fraction stays displayed while its updates
+        // remain fresh; other shared items replace it only after it goes quiet.
+        void SetSharedItem(ProgressItem item);
         void Finish(bool success = true);
 
     private:
@@ -89,6 +92,7 @@ namespace RunLogging
         mutable std::mutex _detailMutex;
         std::string _detail;
         std::optional<ProgressItem> _item;
+        std::chrono::steady_clock::time_point _measuredAt{};
         std::jthread _worker;
     };
 }

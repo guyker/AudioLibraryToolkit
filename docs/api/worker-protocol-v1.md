@@ -123,12 +123,14 @@ do not extract counts or percentages from `message`. Configuration requests need
 | `elapsedMs`, `phaseElapsedMs` | Request and stage elapsed milliseconds; elapsed time does not advance counters |
 | `etaMs` | Current-stage count-based estimate, or `null`; available after five seconds with nonzero completed work and known remaining work |
 | `overallFraction` | Monotonic weighted-stage **estimate** in `[0, 0.99]`, not a measured time/completion percentage |
-| `item` | Optional `{path, stage, index?, total?, fraction?}`; the fraction is measured encoding work in `[0,1]`, not installation |
+| `item` | Optional `{path, stage, index?, total?, fraction?}`; the fraction is measured encoding work, or repair strict-decode input bytes, in `[0,1]`, not installation |
 
 Counts/times/IDs are nonnegative integers (IDs are positive). Item paths are display context, not authority to open or
 modify a file. Audio operations use library-relative paths; catalog loading/comparison may identify album paths.
 Parallel scan/repair item details identify a representative latest active file, not a sequential track or an exact
-active-worker count. Reused scan records and unchanged database records still count as processed work.
+active-worker count. A recently measured repair file remains the item while it keeps reporting. A fraction is omitted
+if its measurement becomes stale.
+Reused scan records and unchanged database records still count as processed work.
 
 Active stages emit roughly one-second heartbeats even while counts pause during a long file, decode, database
 checkpoint or verification. Unknown totals have no invented denominator; finishing such a weighted stage consumes its

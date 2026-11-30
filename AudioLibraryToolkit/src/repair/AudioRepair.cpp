@@ -2,6 +2,7 @@
 
 #include "BoundedTaskRunner.h"
 #include "CommonUtils.h"
+#include "DecodeAnalyzer.h"
 #include "MediaConversionTask.h"
 #include "PlatformUtils.h"
 #include "PreservationAudit.h"
@@ -1713,8 +1714,12 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
         BoundedTaskRunner::ForEach(candidates.size(), workers, [&](std::size_t index) {
             const auto& path = candidates[index];
             inspectionProgress.SetDetail("Inspecting files with up to " + std::to_string(workers) + " workers");
-            inspectionProgress.SetItem({ utf8(path.lexically_relative(plan.input)), "Inspecting (latest active file)",
+            const auto itemPath = utf8(path.lexically_relative(plan.input));
+            inspectionProgress.SetSharedItem({ itemPath, "Inspecting (latest active file)",
                 std::nullopt, std::nullopt, std::nullopt });
+            DecodeAnalyzer::ScopedProgress decodeProgress([&](double fraction) {
+                inspectionProgress.SetSharedItem({ itemPath, "Strict decode", std::nullopt, std::nullopt, fraction });
+            });
             auto& inspection = inspections[index];
             try {
                 std::error_code statError;
@@ -2093,8 +2098,13 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
             BoundedTaskRunner::ForEach(count, plan.workers, [&](std::size_t index) {
                 auto& file = plan.files[first + index];
                 execution.SetDetail("Staging with up to " + std::to_string(plan.workers) + " workers");
-                execution.SetItem({ utf8(file.source.lexically_relative(plan.input)), "Staging (latest active file)",
+                const auto itemPath = utf8(file.source.lexically_relative(plan.input));
+                std::string decodeStage = "Strict source decode";
+                execution.SetSharedItem({ itemPath, "Staging (latest active file)",
                     std::nullopt, std::nullopt, std::nullopt });
+                DecodeAnalyzer::ScopedProgress decodeProgress([&](double fraction) {
+                    execution.SetSharedItem({ itemPath, decodeStage, std::nullopt, std::nullopt, fraction });
+                });
                 auto& result = staged[index];
                 file.status = "processing";
                 const auto relative = file.target.lexically_relative(plan.output);
@@ -2156,7 +2166,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
                             }
                             else {
                                 spdlog::info("Repair proof: strict source decode for '{}'.", utf8(file.source));
-                                execution.SetDetail("Strict source decode: " + utf8(relative));
+                                execution.SetSharedItem({ itemPath, decodeStage, std::nullopt, std::nullopt, std::nullopt });
                             }
                             if (!RepairRules::PrepareProof(file.source, *result.edit->stream, file.proof,
                                     reuseDecode ? knownDecode : nullptr)) {
@@ -2179,7 +2189,8 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
                             }
                         } else if (result.edit->stream) {
                             spdlog::info("Repair proof: strict staged decode for '{}'.", utf8(file.source));
-                            execution.SetDetail("Strict staged decode: " + utf8(relative));
+                            decodeStage = "Strict staged decode";
+                            execution.SetSharedItem({ itemPath, decodeStage, std::nullopt, std::nullopt, std::nullopt });
                             if (!RepairRules::VerifyProof(result.output->VerificationPath(), *result.edit->stream, file.proof))
                                 result.error = file.proof.error;
                         }

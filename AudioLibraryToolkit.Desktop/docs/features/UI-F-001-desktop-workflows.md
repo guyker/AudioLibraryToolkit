@@ -27,8 +27,9 @@ individually (at least one album per group stays unmarked) and confirms **Quaran
 Without an output root no report path is suggested; choose a report file to review the matches in the app.
 Every operation, preview and quarantine uses the same fixed two-row status strip: estimated overall percentage,
 measured phase counts/timing, then current activity and an ellipsized filename. The overall bar is the only graphical
-progress indicator; per-file percentages are not displayed. Hover or focus reveals full detail/path; long names never
-grow the strip.
+progress indicator except for repair or conversion files that remain displayed for at least five seconds and have a
+fresh measured decode or encoding fraction. These show an inline file bar and percentage. Hover or focus reveals full
+detail/path; long names never grow the strip.
 **View logs** and the stop action (while running) stay beside it. Older backends show explicit unavailable/indeterminate
 progress rather than guessed percentages. Elapsed time can advance while real work counts pause; 100% requires success.
 Logs open on demand in a same-window overlay or a separate log window; long lines scroll horizontally at a readable
@@ -85,7 +86,8 @@ Logs never open automatically; previews and failures point to them from the stat
 - [ ] Stopping/failed work never displays unverified success or promises rollback.
 - [x] No docked console; the fixed two-row status strip shows structured progress, **View logs** and **Stop worker**.
 - [x] Presentation/protocol tests cover measured counts, unknown totals, legacy fallback, filename/full path,
-      phase ETA and failure/cancellation without simulated progress; per-file fractions never produce a second bar.
+      phase ETA and failure/cancellation without simulated progress; conversion fractions never produce a second bar,
+      while long repair items display a measured fraction.
 - [x] **View logs** opens an overlay (Escape/backdrop close, copy, follow latest); **Open in new window** shows the same
       operation log in a single auxiliary window that closes with the main window. Logs never open automatically.
 

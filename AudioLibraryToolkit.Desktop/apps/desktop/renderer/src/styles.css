@@ -176,11 +176,15 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .run-progress-detail:focus-visible { outline: 2px solid var(--brass); outline-offset: -2px; }
 .progress-timing { color: var(--muted); margin-left: auto; font-size: 11px; }
 .progress-item-stage { flex: 0 1 auto; max-width: 36%; overflow: hidden; text-overflow: ellipsis; }
+.progress-item { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; color: var(--mist); }
+.progress-item-track { width: 64px; height: 4px; border-radius: 2px; background: #314449; overflow: hidden; }
+.progress-item-track span { display: block; height: 100%; background: var(--mist); transform-origin: left center; transition: transform .2s ease-out; }
+.progress-item-percent { width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 .progress-activity { flex: 0 0 6px; height: 6px; border-radius: 50%; background: var(--brass); animation: activity 1.5s ease-in-out infinite alternate; }
 @keyframes activity { to { opacity: .35; } }
 @media (max-width: 1200px) { .phase-eta { display: none; } .progress-operation { display: none; } }
 @media (max-width: 960px) { .progress-timing { display: none; } .run-status { gap: 8px; } .run-progress-row { gap: 6px; } }
-@media (prefers-reduced-motion: reduce) { .progress-activity, .progress-track.indeterminate span { animation: none; } .progress-track span { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .progress-activity, .progress-track.indeterminate span { animation: none; } .progress-track span, .progress-item-track span { transition: none; } }
 .run-status h2 { margin: 0 0 4px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .run-status p { margin: 0; color: var(--mist); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .status-mark { display: grid; place-items: center; width: 29px; height: 29px; flex: 0 0 29px; border: 1px solid var(--line); border-radius: 50%; color: #879790; font-size: 17px; }

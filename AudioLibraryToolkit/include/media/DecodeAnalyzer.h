@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -27,4 +28,17 @@ public:
     static RepairPcmProof Prove(const std::filesystem::path& path, bool flac,
         std::optional<std::uint64_t> frameOffset = {}, bool retainPartialPcm = false);
     static std::optional<std::string> FileSha256(const std::filesystem::path& path);
+
+    // While alive, Prove on this thread reports its input byte fraction (0..1), throttled.
+    class ScopedProgress
+    {
+    public:
+        explicit ScopedProgress(std::function<void(double)> callback);
+        ~ScopedProgress();
+        ScopedProgress(const ScopedProgress&) = delete;
+        ScopedProgress& operator=(const ScopedProgress&) = delete;
+
+    private:
+        std::function<void(double)> _previous;
+    };
 };

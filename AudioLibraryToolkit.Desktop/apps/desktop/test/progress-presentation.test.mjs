@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { progressPresentation } from "../renderer/src/progressPresentation.mjs";
+import { progressPresentation, trackProgressItem } from "../renderer/src/progressPresentation.mjs";
 
 const progress = {
   phase: "conversion.execution", label: "Converting", unit: "files installed", detail: "",
@@ -17,7 +17,7 @@ test("shows overall progress and track context without exposing the per-file per
   assert.equal(display.filename, "06__Langsam-Ruhevoll_音.flac");
   assert.ok(display.fullDetail.includes(progress.item.path));
   assert.equal(display.detail, "Encoding | Track 44/150");
-  assert.equal("itemPercent" in display, false);
+  assert.equal(display.itemPercent, null);
   assert.equal(display.elapsed, "34s");
   assert.equal(display.eta, "1m 57s");
 });
@@ -71,4 +71,45 @@ test("conversion keeps companion-copy context without an encoding percentage", (
   assert.equal(companion.detail, "Copying companion");
   assert.equal(companion.filename, "cover.jpg");
   assert.equal(companion.fullDetail, "Copying companion | album\\cover.jpg");
+});
+
+test("repair shows a file sub-bar only after the same measured file stays active for five seconds", () => {
+  const snapshot = (phaseElapsedMs, item, phase = "repair.inspection") => ({
+    phase, label: "Repair inspection", unit: "files", detail: "Inspecting files with up to 4 workers",
+    state: "running", phaseId: 7, sequence: 1, elapsedMs: phaseElapsedMs, phaseElapsedMs,
+    completed: 3, total: 10, etaMs: null, overallFraction: 0.3, item,
+  });
+  const decoding = { path: "Album\\long.flac", stage: "Strict decode", fraction: 0.374 };
+  const present = (progress, clock) => progressPresentation(progress, "running", "", "Repair", 0, true, clock);
+
+  let clock = trackProgressItem(null, snapshot(1000, { path: decoding.path, stage: "Inspecting (latest active file)" }));
+  clock = trackProgressItem(clock, snapshot(4000, decoding));
+  assert.equal(present(snapshot(4000, decoding), clock).itemPercent, null);
+  clock = trackProgressItem(clock, snapshot(6000, decoding));
+  const long = present(snapshot(6000, decoding), clock);
+  assert.equal(long.itemPercent, 37);
+  assert.match(long.fullDetail, /37% of file/);
+
+  const other = { ...decoding, path: "Album\\other.flac" };
+  clock = trackProgressItem(clock, snapshot(7000, other));
+  assert.equal(present(snapshot(7000, other), clock).itemPercent, null);
+  assert.equal(present(snapshot(7000, { path: other.path, stage: "Staging" }), { key: clock.key, since: 0 }).itemPercent, null);
+  const scan = snapshot(9000, other, "scan.analysis");
+  assert.equal(present(scan, { key: `${scan.phaseId}\u0000${other.path}`, since: 0 }).itemPercent, null);
+});
+
+test("conversion shows an encoding sub-bar only for a long measured file", () => {
+  const at = (phaseElapsedMs, item) => ({ ...progress, phaseElapsedMs, item });
+  const encoding = { ...progress.item, fraction: 0.42 };
+  let clock = trackProgressItem(null, at(1000, encoding));
+  assert.equal(progressPresentation(at(5999, encoding), "running", "", "Conversion", 0, true, clock).itemPercent, null);
+  const long = progressPresentation(at(6000, encoding), "running", "", "Conversion", 0, true, clock);
+  assert.equal(long.itemPercent, 42);
+  assert.equal(long.detail, "Encoding | Track 44/150");
+  const verifying = { path: encoding.path, stage: "Verifying audio", index: 44, total: 150 };
+  clock = trackProgressItem(clock, at(7000, verifying));
+  assert.equal(progressPresentation(at(7000, verifying), "running", "", "Conversion", 0, true, clock).itemPercent, null);
+  const next = { ...encoding, path: "flac\\Mahler\\07.flac", index: 45 };
+  clock = trackProgressItem(clock, at(8000, next));
+  assert.equal(progressPresentation(at(8000, next), "running", "", "Conversion", 0, true, clock).itemPercent, null);
 });

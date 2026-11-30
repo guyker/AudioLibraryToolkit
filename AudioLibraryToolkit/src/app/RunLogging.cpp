@@ -512,6 +512,8 @@ void RunLogging::ClearProgress()
 
 namespace
 {
+constexpr auto sharedItemFreshness = std::chrono::milliseconds(1500);
+
 std::string formatElapsed(long long seconds)
 {
     if (seconds < 60) return std::to_string(seconds) + "s";
@@ -563,6 +565,7 @@ void RunLogging::PhaseProgress::SetDetail(std::string detail)
         if (_detail == detail) return;
         _detail = std::move(detail);
         _item.reset();
+        _measuredAt = {};
     }
 
     {
@@ -575,6 +578,18 @@ void RunLogging::PhaseProgress::SetDetail(std::string detail)
 void RunLogging::PhaseProgress::SetItem(ProgressItem item)
 {
     std::lock_guard lock(_detailMutex);
+    _item = std::move(item);
+    _measuredAt = {};
+}
+
+void RunLogging::PhaseProgress::SetSharedItem(ProgressItem item)
+{
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(_detailMutex);
+    const bool held = _item && _item->path != item.path && _item->fraction &&
+        now - _measuredAt < sharedItemFreshness;
+    if (held) return;
+    _measuredAt = item.fraction ? now : std::chrono::steady_clock::time_point{};
     _item = std::move(item);
 }
 
@@ -598,6 +613,11 @@ void RunLogging::PhaseProgress::Emit(std::string state) const
         std::lock_guard lock(_detailMutex);
         snapshot.detail = _detail;
         snapshot.item = _item;
+        if (snapshot.item && snapshot.item->fraction &&
+            _measuredAt != std::chrono::steady_clock::time_point{} &&
+            std::chrono::steady_clock::now() - _measuredAt >= sharedItemFreshness) {
+            snapshot.item->fraction.reset();
+        }
     }
     emitProgressEvent(Message(), std::move(snapshot));
 }

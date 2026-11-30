@@ -1,5 +1,6 @@
+import { useRef } from "react";
 import type { WorkerProgressSnapshot } from "@audio-library/worker-client";
-import { progressPresentation } from "./progressPresentation.mjs";
+import { progressPresentation, trackProgressItem, type ProgressItemClock } from "./progressPresentation.mjs";
 
 interface RunProgressProps {
   progress: WorkerProgressSnapshot | null;
@@ -11,8 +12,11 @@ interface RunProgressProps {
 }
 
 export function RunProgress(props: RunProgressProps) {
+  const itemClock = useRef<ProgressItemClock | null>(null);
+  itemClock.current = trackProgressItem(itemClock.current, props.progress);
   const display = progressPresentation(
     props.progress, props.state, props.message, props.operation, props.elapsedMs, props.structuredAvailable,
+    itemClock.current,
   );
   const running = props.state === "running";
   return (
@@ -33,6 +37,11 @@ export function RunProgress(props: RunProgressProps) {
           tabIndex={0} aria-label={display.fullDetail}>
           {running && <span className="progress-activity" aria-label="Worker running" />}
           <span className={display.filename ? "progress-item-stage" : "progress-summary"}>{display.detail}</span>
+          {display.itemPercent !== null && <span className="progress-item" role="progressbar"
+            aria-label="Current file progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={display.itemPercent}>
+            <span className="progress-item-track"><span style={{ transform: `scaleX(${display.itemPercent / 100})` }} /></span>
+            <span className="progress-item-percent">{display.itemPercent}%</span>
+          </span>}
           {display.filename && <span className="progress-filename">{display.filename}</span>}
         </div>
       </div>

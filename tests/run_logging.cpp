@@ -228,6 +228,41 @@ void checkStructuredProgress()
     require(events.size() == count, "Progress outlived the request callback.");
 }
 
+void checkSharedItemProgress()
+{
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::vector<RunLogging::ProgressSnapshot> events;
+    RunLogging::ConfigureOperationProgress("repair");
+    RunLogging::SetProgressEventHandler([&](std::string, RunLogging::ProgressSnapshot snapshot) {
+        std::lock_guard lock(mutex);
+        events.push_back(std::move(snapshot));
+        wake.notify_all();
+    });
+    {
+        RunLogging::PhaseProgress progress("Repair inspection", 2, "files", "", "repair.inspection");
+        progress.SetSharedItem({ "long.flac", "Strict decode", {}, {}, .4 });
+        progress.SetSharedItem({ "other.flac", "Inspecting", {}, {}, {} });
+        {
+            std::unique_lock lock(mutex);
+            require(wake.wait_for(lock, std::chrono::seconds(3), [&] {
+                return !events.empty() && events.back().item &&
+                    events.back().item->path == "long.flac" && events.back().item->fraction == .4;
+            }), "A competing file displaced a fresh measured item.");
+            require(wake.wait_for(lock, std::chrono::seconds(4), [&] {
+                return events.back().item && events.back().item->path == "long.flac" &&
+                    !events.back().item->fraction;
+            }), "A stale measured fraction remained visible on heartbeats.");
+        }
+        progress.SetSharedItem({ "other.flac", "Inspecting", {}, {}, {} });
+        progress.Finish();
+        std::lock_guard lock(mutex);
+        require(events.back().item && events.back().item->path == "other.flac",
+            "A stale measured item prevented another file from being displayed.");
+    }
+    RunLogging::SetProgressEventHandler({});
+}
+
 #ifdef _WIN32
 void checkInteractiveProgress()
 {
@@ -325,6 +360,7 @@ int main(int argc, char** argv)
         checkMetadataBatchProgress();
         checkPhaseDetail();
         checkStructuredProgress();
+        checkSharedItemProgress();
         RunLogging::ShowProgress("transient progress 1/100");
         RunLogging::ShowProgress("transient progress 100/100");
         spdlog::warn("session warning retained");

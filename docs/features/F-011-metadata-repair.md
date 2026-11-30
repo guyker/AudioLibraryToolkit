@@ -44,7 +44,9 @@ unchanged when these conflicts block repair.
 `--dry-run` prints the full JSON findings and planned actions without writing repair output; normal session logging
 still applies. Inspection and staging use four workers by default; CLI `--jobs <1-16>` changes the limit.
 Live progress identifies discovery, inspection, planning, verified installations and final report/publication phases.
-Parallel details identify a representative latest active file rather than a sequential track. Encoding or inspection
+Parallel details identify a representative latest active file rather than a sequential track. A strict source,
+staged or inspection decode reports the fraction of input bytes read, and a recently measured file remains displayed.
+Other work, including metadata-only edits, may have no measured file fraction. Encoding or inspection
 completion never substitutes for successful installation; preview/run estimates follow F-012.
 Before the preview, progress identifies the source folder and the discovery, inspection and planning phases.
 Inspection shows completed/total files and a percentage; discovery/planning show counts without an invented total.

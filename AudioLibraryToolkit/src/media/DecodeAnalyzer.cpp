@@ -4,12 +4,15 @@
 #include <array>
 #include <bit>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <spdlog/spdlog.h>
@@ -25,6 +28,8 @@ extern "C" {
 #include "FFmpeg.h"
 
 namespace {
+
+thread_local std::function<void(double)> proveProgress;
 
 struct FormatCloser
 {
@@ -626,6 +631,16 @@ bool matchesSourcePacket(AVIOContext* input, const AVPacket& packet, std::int64_
 
 }
 
+DecodeAnalyzer::ScopedProgress::ScopedProgress(std::function<void(double)> callback)
+    : _previous(std::exchange(proveProgress, std::move(callback)))
+{
+}
+
+DecodeAnalyzer::ScopedProgress::~ScopedProgress()
+{
+    proveProgress = std::move(_previous);
+}
+
 std::optional<std::string> DecodeAnalyzer::FileSha256(const std::filesystem::path& path)
 {
 #ifdef _WIN32
@@ -745,7 +760,16 @@ RepairPcmProof DecodeAnalyzer::Prove(const std::filesystem::path& path, bool fla
         flac ? nullptr : av_parser_init(AV_CODEC_ID_MP3), &av_parser_close);
     CodecPtr parserCodec(flac ? nullptr : avcodec_alloc_context3(decoder));
     if (!flac && (!parser || !parserCodec)) return failure("Cannot allocate the Layer III packet parser.");
+    const std::int64_t inputSize = proveProgress && format->pb ? avio_size(format->pb) : -1;
+    auto reportedAt = std::chrono::steady_clock::now();
     auto validate = [&](const AVPacket& input) {
+        if (inputSize > 0 && input.pos >= 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - reportedAt >= std::chrono::milliseconds(250)) {
+                reportedAt = now;
+                proveProgress((std::min)(1.0, static_cast<double>(input.pos) / static_cast<double>(inputSize)));
+            }
+        }
         if (flac) return true;
         if (input.size < 4 || (input.data[1] & 6) != 2) return false;
         std::uint8_t* parsed = nullptr;

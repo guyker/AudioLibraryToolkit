@@ -5,7 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
-test("conversion shows only overall progress while retaining track details", async () => {
+test("a newly displayed conversion file shows only overall progress with track details", async () => {
   const server = await createServer({
     configFile: false,
     root: fileURLToPath(new URL("../renderer", import.meta.url)),

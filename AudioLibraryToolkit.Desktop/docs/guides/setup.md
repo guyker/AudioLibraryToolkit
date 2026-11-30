@@ -31,8 +31,9 @@ albums (at least one per group stays unmarked) and confirm **Quarantine**, which
 copied albums marked. After deleting originals, refresh the catalogs.
 
 The status strip reserves two text rows without resizing: estimated overall progress, measured phase counts and elapsed
-time above current activity/filename. A single overall bar avoids rapidly resetting per-file indicators; hover or
-keyboard-focus the details for the full path. **Estimated** is a stage-weighted approximation, not a measure of
+time above current activity/filename. Conversion and repair also show an inline file bar for files displayed for at
+least five seconds when measured encoding or decode progress is available. Hover or keyboard-focus the
+details for the full path. **Estimated** is a stage-weighted approximation, not a measure of
 remaining time. **Phase ETA** applies only to the current stage. A long decode/copy/verification can keep counts steady while elapsed time changes;
 progress is not artificially advanced. Older backends explicitly show unavailable structured progress. Select **View logs**
 to open the full operation log over the window (press Escape to close), copy it, or jump to the latest line. Select

@@ -5,7 +5,18 @@ export function formatProgressTime(milliseconds) {
   return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
 }
 
-export function progressPresentation(progress, state, message, operation, elapsedMs, structuredAvailable) {
+export const LONG_ITEM_MS = 5000;
+
+// Remembers when the displayed item first appeared, in worker phase time, so a sub-bar is shown only for
+// repair or conversion files that stay active long enough to be worth tracking.
+export function trackProgressItem(previous, progress) {
+  const item = progress?.item;
+  if (!item) return null;
+  const key = `${progress.phaseId}\u0000${item.path}`;
+  return previous?.key === key ? previous : { key, since: progress.phaseElapsedMs };
+}
+
+export function progressPresentation(progress, state, message, operation, elapsedMs, structuredAvailable, itemClock = null) {
   const running = state === "running";
   const percent = state === "succeeded" ? 100
     : progress ? Math.floor(progress.overallFraction * 100 + Number.EPSILON * 100) : structuredAvailable ? 0 : null;
@@ -15,6 +26,11 @@ export function progressPresentation(progress, state, message, operation, elapse
   const item = running ? progress?.item : undefined;
   const conversionExecution = progress?.phase === "conversion.execution";
   const filename = item?.path.split(/[\\/]/).at(-1) || "";
+  const longItem = Boolean(item && (progress.phase.startsWith("repair.") || conversionExecution) &&
+    Number.isFinite(item.fraction) &&
+    itemClock?.key === `${progress.phaseId}\u0000${item.path}` &&
+    progress.phaseElapsedMs - itemClock.since >= LONG_ITEM_MS);
+  const itemPercent = longItem ? Math.min(100, Math.max(0, Math.floor(item.fraction * 100))) : null;
   const detail = item
     ? `${item.stage}${item.index === undefined ? "" : ` | Track ${item.index}${item.total === undefined ? "" : `/${item.total}`}`}`
     : running && progress ? (!conversionExecution && progress.detail) || (progress.state === "finished" ? "Finishing stage" : "Working")
@@ -26,7 +42,9 @@ export function progressPresentation(progress, state, message, operation, elapse
     summary,
     detail,
     filename,
-    fullDetail: item ? [detail, item.path, !conversionExecution && progress.detail].filter(Boolean).join(" | ") : detail,
+    itemPercent,
+    fullDetail: item ? [detail, itemPercent === null ? "" : `${itemPercent}% of file`, item.path,
+      !conversionExecution && progress.detail].filter(Boolean).join(" | ") : detail,
     elapsed: formatProgressTime(elapsedMs),
     eta: running && progress?.etaMs !== null && progress?.etaMs !== undefined
       ? formatProgressTime(progress.etaMs) : null,

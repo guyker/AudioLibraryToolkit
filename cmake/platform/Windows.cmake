@@ -1,5 +1,8 @@
 if(NOT MSVC)
-    message(FATAL_ERROR "Windows builds currently require the MSVC C++ toolchain.")
+    message(FATAL_ERROR
+        "Windows builds currently require the MSVC C++ toolchain, but CMake selected '${CMAKE_CXX_COMPILER}'. "
+        "Configure from a Developer PowerShell/Command Prompt for VS (x64), or Visual Studio Open Folder, "
+        "and reconfigure with --fresh.")
 endif()
 
 foreach(_required_path IN ITEMS "${_ffmpeg_include_dir}/libavformat/avformat.h" "${_ffmpeg_library_dir}")
