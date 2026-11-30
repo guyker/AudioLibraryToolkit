@@ -9,6 +9,8 @@
 #include <fstream>
 #include <iomanip>
 #include <memory>
+#include <map>
+#include <set>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -160,7 +162,13 @@ private:
 std::shared_ptr<ProgressConsoleSink> consoleSink;
 bool consoleToStderr{ false };
 std::mutex progressHandlerMutex;
-std::function<void(std::string)> progressEventHandler;
+std::function<void(std::string, RunLogging::ProgressSnapshot)> progressEventHandler;
+std::map<std::string, double> progressWeights, progressFractions;
+std::chrono::steady_clock::time_point operationProgressStarted;
+std::uint64_t phaseSequence{}, eventSequence{};
+double overallProgress{};
+std::set<std::uint64_t> activePhases;
+std::size_t expectedQuarantineAlbums{}, finishedQuarantineAlbums{};
 
 unsigned long currentProcessId()
 {
@@ -327,14 +335,40 @@ void pruneLogs(const fs::path& directory, const fs::path& currentLog)
 }
 }
 
-void emitProgressEvent(std::string message)
+void emitProgressEvent(std::string message, RunLogging::ProgressSnapshot snapshot)
 {
-    std::function<void(std::string)> handler;
+    std::function<void(std::string, RunLogging::ProgressSnapshot)> handler;
     {
         std::lock_guard lock(progressHandlerMutex);
         handler = progressEventHandler;
+        if (!handler) return;
+        snapshot.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - operationProgressStarted).count();
+        double fraction = snapshot.total && *snapshot.total > 0
+            ? static_cast<double>(snapshot.completed) / *snapshot.total : 0;
+        if (snapshot.phase == "conversion.execution" && snapshot.total && *snapshot.total > 0 &&
+            snapshot.item && snapshot.item->fraction) {
+            fraction = (snapshot.completed + .8 * *snapshot.item->fraction) / *snapshot.total;
+        }
+        if (snapshot.state == "finished") fraction = 1;
+        if (snapshot.phase == "quarantine.copy" && expectedQuarantineAlbums) {
+            fraction = (finishedQuarantineAlbums + fraction) / expectedQuarantineAlbums;
+            if (snapshot.state == "finished") ++finishedQuarantineAlbums;
+        }
+        // Repeated batch phases contribute their cumulative counters, never a new budget.
+        auto& reached = progressFractions[snapshot.phase];
+        reached = (std::max)(reached, std::clamp(fraction, 0.0, 1.0));
+        double weighted = 0;
+        for (const auto& [phase, weight] : progressWeights) weighted += weight * progressFractions[phase];
+        overallProgress = (std::max)(overallProgress, (std::min)(weighted, 0.99));
+        snapshot.overallFraction = overallProgress;
+        if (snapshot.state == "running") activePhases.insert(snapshot.phaseId);
+        const bool visible = activePhases.empty() || snapshot.phaseId == *activePhases.rbegin();
+        if (snapshot.state != "running") activePhases.erase(snapshot.phaseId);
+        if (!visible) return;
+        snapshot.sequence = ++eventSequence;
+        handler(std::move(message), std::move(snapshot));
     }
-    if (handler) handler(std::move(message));
 }
 
 void RunLogging::SetConsoleToStderr(bool enabled)
@@ -343,10 +377,48 @@ void RunLogging::SetConsoleToStderr(bool enabled)
     if (consoleSink) consoleSink->SetOutput(enabled);
 }
 
-void RunLogging::SetProgressEventHandler(std::function<void(std::string)> handler)
+void RunLogging::SetProgressEventHandler(std::function<void(std::string, ProgressSnapshot)> handler)
 {
     std::lock_guard lock(progressHandlerMutex);
     progressEventHandler = std::move(handler);
+}
+
+void RunLogging::ConfigureOperationProgress(const std::string& operation, bool preview, std::size_t quarantineAlbums)
+{
+    std::lock_guard lock(progressHandlerMutex);
+    progressWeights.clear();
+    progressFractions.clear();
+    activePhases.clear();
+    expectedQuarantineAlbums = quarantineAlbums;
+    finishedQuarantineAlbums = 0;
+    overallProgress = 0;
+    phaseSequence = eventSequence = 0;
+    operationProgressStarted = std::chrono::steady_clock::now();
+    if (operation == "convert") {
+        progressWeights = preview
+            ? std::map<std::string, double>{{"conversion.discovery", .2}, {"conversion.planning", .79}}
+            : std::map<std::string, double>{{"conversion.discovery", .05}, {"conversion.planning", .05},
+                {"conversion.execution", .85}, {"conversion.finalization", .04}};
+    } else if (operation == "scan") {
+        progressWeights = {{"scan.discovery", .05}, {"scan.collection", .05},
+            {"scan.metadata", .7}, {"scan.publication", .19}};
+    } else if (operation == "duplicates") {
+        const double scale = quarantineAlbums ? .4 : 1;
+        progressWeights = {{"catalog.loading", .1 * scale}, {"catalog.validation", .1 * scale},
+            {"duplicates.indexing", .1 * scale}, {"duplicates.candidates", .1 * scale},
+            {"duplicates.matching", .25 * scale}, {"duplicates.comparison", .25 * scale},
+            {"duplicates.report", .09 * scale}};
+        if (quarantineAlbums) progressWeights["quarantine.copy"] = .594;
+    } else if (operation == "databaseImport") {
+        progressWeights = {{"catalog.loading", .15}, {"catalog.validation", .1},
+            {"database.records", .6}, {"database.publication", .14}};
+    } else if (operation == "repair") {
+        progressWeights = preview
+            ? std::map<std::string, double>{{"repair.discovery", .1}, {"repair.inspection", .7},
+                {"repair.planning", .19}}
+            : std::map<std::string, double>{{"repair.discovery", .05}, {"repair.inspection", .35},
+                {"repair.planning", .1}, {"repair.installation", .45}, {"repair.finalization", .04}};
+    }
 }
 
 bool RunLogging::Start(const std::string& operation,
@@ -449,11 +521,16 @@ std::string formatElapsed(long long seconds)
 }
 
 RunLogging::PhaseProgress::PhaseProgress(std::string label, std::optional<std::size_t> total,
-    std::string unit, std::string secondaryUnit)
-    : _label(std::move(label)), _total(total), _unit(std::move(unit)), _secondaryUnit(std::move(secondaryUnit))
+    std::string unit, std::string secondaryUnit, std::string phase)
+    : _label(std::move(label)), _phase(phase.empty() ? _label : std::move(phase)),
+      _total(total), _unit(std::move(unit)), _secondaryUnit(std::move(secondaryUnit))
 {
+    {
+        std::lock_guard lock(progressHandlerMutex);
+        _phaseId = ++phaseSequence;
+    }
     spdlog::info("{}", Message());
-    emitProgressEvent(Message());
+    Emit();
     const bool interactive = PlatformUtils::IsStdoutInteractive();
     _worker = std::jthread([this, interactive](std::stop_token stop) {
         std::unique_lock lock(_mutex);
@@ -463,7 +540,7 @@ RunLogging::PhaseProgress::PhaseProgress(std::string label, std::optional<std::s
                 [this, interactive] { return interactive && _detailChanged; });
             if (stop.stop_requested()) break;
             _detailChanged = false;
-            emitProgressEvent(Message());
+            Emit();
             if (interactive) {
                 ShowProgress(Message());
             }
@@ -476,7 +553,7 @@ RunLogging::PhaseProgress::PhaseProgress(std::string label, std::optional<std::s
 
 RunLogging::PhaseProgress::~PhaseProgress()
 {
-    Stop();
+    Finish(false);
 }
 
 void RunLogging::PhaseProgress::SetDetail(std::string detail)
@@ -485,7 +562,9 @@ void RunLogging::PhaseProgress::SetDetail(std::string detail)
         std::lock_guard lock(_detailMutex);
         if (_detail == detail) return;
         _detail = std::move(detail);
+        _item.reset();
     }
+
     {
         std::lock_guard lock(_mutex);
         _detailChanged = true;
@@ -493,11 +572,42 @@ void RunLogging::PhaseProgress::SetDetail(std::string detail)
     _wake.notify_all();
 }
 
+void RunLogging::PhaseProgress::SetItem(ProgressItem item)
+{
+    std::lock_guard lock(_detailMutex);
+    _item = std::move(item);
+}
+
+void RunLogging::PhaseProgress::Emit(std::string state) const
+{
+    ProgressSnapshot snapshot;
+    snapshot.phase = _phase;
+    snapshot.label = _label;
+    snapshot.phaseId = _phaseId;
+    snapshot.unit = _unit;
+    snapshot.total = _total;
+    snapshot.completed = _completed.load(std::memory_order_relaxed);
+    snapshot.state = std::move(state);
+    snapshot.phaseElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - _started).count();
+    if (_total && snapshot.completed > 0 && snapshot.completed < *_total && snapshot.phaseElapsedMs >= 5000) {
+        snapshot.etaMs = static_cast<std::uint64_t>(
+            static_cast<long double>(snapshot.phaseElapsedMs) * (*_total - snapshot.completed) / snapshot.completed);
+    }
+    {
+        std::lock_guard lock(_detailMutex);
+        snapshot.detail = _detail;
+        snapshot.item = _item;
+    }
+    emitProgressEvent(Message(), std::move(snapshot));
+}
+
 void RunLogging::PhaseProgress::Finish(bool success)
 {
     Stop();
     if (_finished) return;
     _finished = true;
+    Emit(success ? "finished" : "stopped");
     spdlog::info("{} [{}].", Message(), success ? "done" : "stopped");
 }
 
@@ -528,6 +638,9 @@ std::string RunLogging::PhaseProgress::Message() const
     {
         std::lock_guard lock(_detailMutex);
         if (!_detail.empty()) message += " | " + _detail;
+        if (_item && (_detail.empty() || _detail.find(_item->path) == std::string::npos)) {
+            message += " | " + _item->stage + " - " + _item->path;
+        }
     }
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - _started).count();

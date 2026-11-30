@@ -57,7 +57,10 @@ class RepairProgress : public RunLogging::PhaseProgress
 public:
     RepairProgress(std::string phase, std::optional<std::size_t> total = std::nullopt,
         std::string unit = "files")
-        : PhaseProgress("Repair " + std::move(phase), total, std::move(unit))
+        : PhaseProgress("Repair " + phase, total, std::move(unit), "",
+            phase == "discovery" ? "repair.discovery" : phase == "planning" ? "repair.planning" :
+            phase == "installation" ? "repair.installation" : phase == "finalization" ? "repair.finalization" :
+            "repair.inspection")
     {
     }
 };
@@ -1709,6 +1712,9 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     try {
         BoundedTaskRunner::ForEach(candidates.size(), workers, [&](std::size_t index) {
             const auto& path = candidates[index];
+            inspectionProgress.SetDetail("Inspecting files with up to " + std::to_string(workers) + " workers");
+            inspectionProgress.SetItem({ utf8(path.lexically_relative(plan.input)), "Inspecting (latest active file)",
+                std::nullopt, std::nullopt, std::nullopt });
             auto& inspection = inspections[index];
             try {
                 std::error_code statError;
@@ -2086,6 +2092,9 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
         try {
             BoundedTaskRunner::ForEach(count, plan.workers, [&](std::size_t index) {
                 auto& file = plan.files[first + index];
+                execution.SetDetail("Staging with up to " + std::to_string(plan.workers) + " workers");
+                execution.SetItem({ utf8(file.source.lexically_relative(plan.input)), "Staging (latest active file)",
+                    std::nullopt, std::nullopt, std::nullopt });
                 auto& result = staged[index];
                 file.status = "processing";
                 const auto relative = file.target.lexically_relative(plan.output);
@@ -2291,6 +2300,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
         }
     }
     execution.Finish(error.empty());
+    RepairProgress finalization("finalization");
 
     const bool attention = std::any_of(plan.findings.begin(), plan.findings.end(),
         [](const Finding& finding) { return finding.status == "manual-review" || finding.status == "unreadable"; });
@@ -2342,6 +2352,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
         }
         spdlog::info("Repair completed: {} repaired, {} copied; report '{}'.",
             repaired ? *repaired : 0, copied ? *copied : 0, utf8(plan.output / reportName));
+        finalization.Finish();
         return 0;
     }
     if (error.empty()) {

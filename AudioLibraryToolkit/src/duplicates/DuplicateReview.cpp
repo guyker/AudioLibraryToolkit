@@ -4,6 +4,7 @@
 #include "CommonUtils.h"
 #include "PlatformUtils.h"
 #include "PreservationAudit.h"
+#include "RunLogging.h"
 
 #include <algorithm>
 #include <atomic>
@@ -161,9 +162,16 @@ void validateMove(const fs::path& source, const fs::path& keep,
 void copyAlbumToQuarantine(const fs::path& source, const fs::path& keep,
     const std::vector<fs::path>& roots, const fs::path& outputRoot, const fs::path& destination)
 {
+    RunLogging::PhaseProgress inventoryProgress("Quarantine inventory", std::nullopt,
+        "entries", CommonUtils::path_to_utf8(source), "quarantine.inventory");
     validateMove(source, keep, roots, outputRoot);
     const auto originalKey = fs::canonical(source);
     const auto before = inventory(source);
+    const auto fileCount = static_cast<std::size_t>(std::ranges::count_if(before,
+        [](const auto& entry) { return !entry.second.directory; }));
+    inventoryProgress.Finish();
+    RunLogging::PhaseProgress copying("Quarantine copying and verification", fileCount * 2,
+        "file steps processed", "", "quarantine.copy");
     PlatformUtils::ScopedCurrentDirectory anchor;
     if (!anchor.EnterValidatedDirectory(OutputLayout::Quarantine(outputRoot), source, true)) {
         throw std::runtime_error("Cannot anchor quarantine output safely.");
@@ -185,10 +193,13 @@ void copyAlbumToQuarantine(const fs::path& source, const fs::path& keep,
             }
         }
         else {
+            copying.SetItem({ CommonUtils::path_to_utf8(relative), "Copying album file",
+                std::nullopt, std::nullopt, std::nullopt });
             if (!fs::copy_file(source / relative, destination / relative, fs::copy_options::none)) {
                 throw std::runtime_error("Duplicate move file collision.");
             }
             fs::last_write_time(destination / relative, entry.modified);
+            copying.Advance();
         }
     }
     const auto copied = inventory(destination);
@@ -203,7 +214,12 @@ void copyAlbumToQuarantine(const fs::path& source, const fs::path& keep,
         }
         validateEntryPath(source, relative);
         validateEntryPath(destination, relative);
-        if (!entry.directory) verifyFile(source / relative, destination / relative);
+        if (!entry.directory) {
+            copying.SetItem({ CommonUtils::path_to_utf8(relative), "Verifying copied file",
+                std::nullopt, std::nullopt, std::nullopt });
+            verifyFile(source / relative, destination / relative);
+            copying.Advance();
+        }
     }
     validateMove(source, keep, roots, outputRoot);
     if (fs::canonical(source) != originalKey)
@@ -213,6 +229,7 @@ void copyAlbumToQuarantine(const fs::path& source, const fs::path& keep,
     if (!anchor.IsAnchored(OutputLayout::Quarantine(outputRoot)))
         throw std::runtime_error("Quarantine output anchor changed while copying.");
     writeReceipt(receiptDirectory, source, destination, "completed");
+    copying.Finish();
     spdlog::info("Verified complete album copy at '{}'; the source album '{}' was not changed.",
         CommonUtils::path_to_utf8(destination), CommonUtils::path_to_utf8(source));
 }

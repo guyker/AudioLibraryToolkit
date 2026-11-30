@@ -24,6 +24,11 @@ instead uses the shipped commented template when valid and refuses to overwrite.
 merge object settings member by member (lists are replaced whole), preserve comments and unknown keys outside replaced
 values, reject stale revisions, and atomically replace the file. Replacing an existing file retains a recovery backup.
 
+`progress.structured.v1` adds optional typed phase counts, timing, representative item context and a labeled
+weighted-stage overall estimate to progress events, retaining `message` and protocol v1. Estimates advance from work,
+not a timer, and reserve 100% for successful request completion. The public protocol owns the schema and budgets.
+Long stages emit heartbeats; a finished stage, encoded track or staged database record is not installed-operation success.
+
 ## Entry points
 - `AudioLibraryToolkit --worker` → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RunWithArguments`
 - Request validation and events → `AudioLibraryToolkit/src/app/WorkerProtocol.cpp#WorkerProtocol::Run`
@@ -50,6 +55,9 @@ values, reject stale revisions, and atomically replace the file. Replacing an ex
 - [x] Only explicitly selected album folders are quarantined through worker requests.
 - [x] Windows conversion integration verifies tag resolution, preview non-mutation, and selected duplicate quarantine.
 - [x] Windows configure/build/test/install work with client source absent.
+- [x] Generated-fixture worker integration consumes events while stdin remains open for conversion/repair previews
+      and runs, serial/parallel/cached multi-batch scans, duplicate matching/reporting, repeated import and selected
+      multi-album quarantine. It checks ordered request-local estimates/counts and unchanged source bytes/timestamps.
 
 ## Known limitations
 - Conversion and repair previews are textual summaries, not persisted plan tokens; execution re-runs preflight before

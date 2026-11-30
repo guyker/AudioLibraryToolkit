@@ -338,6 +338,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.Key("features");
         writer.StartArray();
         writer.String("repair.categories.v1");
+        writer.String("progress.structured.v1");
         writer.EndArray();
     });
 
@@ -382,11 +383,46 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         }
 
         writeEvent(output, requestId, "started");
-        RunLogging::SetProgressEventHandler([&output, &outputMutex, requestId](std::string message) {
+        std::string operation;
+        getString(request, "operation", operation, true, error);
+        RunLogging::ConfigureOperationProgress(operation, options.preview,
+            options.duplicateQuarantinePaths.size());
+        RunLogging::SetProgressEventHandler([&output, &outputMutex, requestId](
+            std::string message, RunLogging::ProgressSnapshot progress) {
             std::lock_guard lock(outputMutex);
-            writeEvent(output, requestId, "progress", [&message](JsonWriter& writer) {
+            writeEvent(output, requestId, "progress", [&](JsonWriter& writer) {
                 writer.Key("message");
                 writer.String(message.c_str(), static_cast<rapidjson::SizeType>(message.size()));
+                writer.Key("progress"); writer.StartObject();
+                const auto string = [&](const char* key, const std::string& value) {
+                    writer.Key(key); writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
+                };
+                string("phase", progress.phase);
+                string("label", progress.label);
+                string("unit", progress.unit);
+                string("detail", progress.detail);
+                string("state", progress.state);
+                writer.Key("phaseId"); writer.Uint64(progress.phaseId);
+                writer.Key("sequence"); writer.Uint64(progress.sequence);
+                writer.Key("elapsedMs"); writer.Uint64(progress.elapsedMs);
+                writer.Key("phaseElapsedMs"); writer.Uint64(progress.phaseElapsedMs);
+                writer.Key("completed"); writer.Uint64(progress.completed);
+                writer.Key("total");
+                if (progress.total) writer.Uint64(*progress.total); else writer.Null();
+                writer.Key("etaMs");
+                if (progress.etaMs) writer.Uint64(*progress.etaMs); else writer.Null();
+                writer.Key("overallFraction"); writer.Double(progress.overallFraction);
+                if (progress.item) {
+                    const auto& item = *progress.item;
+                    writer.Key("item"); writer.StartObject();
+                    string("path", item.path);
+                    string("stage", item.stage);
+                    if (item.index) { writer.Key("index"); writer.Uint64(*item.index); }
+                    if (item.total) { writer.Key("total"); writer.Uint64(*item.total); }
+                    if (item.fraction) { writer.Key("fraction"); writer.Double(*item.fraction); }
+                    writer.EndObject();
+                }
+                writer.EndObject();
             });
         });
         std::string text;

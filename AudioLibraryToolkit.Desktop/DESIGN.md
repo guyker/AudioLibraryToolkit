@@ -81,8 +81,21 @@ Worker startup/version/parse failures and termination without completion must no
 terminates the worker; already installed outputs may remain. Do not imply transactional rollback.
 
 Run status, progress and the stop action live in a compact status strip independent of raw worker output.
-No log panel is docked in the workspace. A sticky status strip shows the run message, progress, the latest output
-line and **View logs**, plus **Stop worker** while an operation runs. **View logs** opens a same-window overlay (Escape or the backdrop closes it)
+No log panel is docked in the workspace. `RunProgress` and `progressPresentation` provide the same fixed 76px strip and
+two reserved 20px text rows for all five operations, conversion/repair previews and separate quarantine requests.
+Row one shows the operation, **Estimated** overall percentage, measured phase counts and elapsed/optional phase ETA.
+Row two shows stage/track context and an ellipsized filename, without a separate per-file bar or percentage.
+Full detail/path is available on hover, through keyboard-focusable accessible text and in logs. Narrow layouts hide
+secondary timing/operation text; stage and filename can ellipsize without wrapping or changing the strip height.
+The overall bar's outer width is fixed by the strip, not its percentage.
+
+The Node client validates optional structured snapshots negotiated through `progress.structured.v1`; the renderer
+never parses informational messages for counts/percentages. It rejects stale request events and older sequences,
+resets all progress at request start and updates local elapsed time without simulating work. Legacy backends show
+an indeterminate bar and an explicit structured-progress-unavailable label. Only authoritative successful completion
+shows 100%; failures/cancellation retain partial estimates and hide stale item details. Worker phase ETA is explicitly
+current-stage, not whole-run. Parallel items are representative activity, not an exact active-worker count.
+**View logs** and **Stop worker** remain beside the strip. **View logs** opens a same-window overlay (Escape or the backdrop closes it)
 with copy, follow-latest and **Open in new window**. The main process keeps a bounded log buffer for the current
 operation (the latest 200,000 characters) and streams it to both views. The single auxiliary window closes with the
 main window. Logs never open automatically; previews and failures direct users to them through the status message.

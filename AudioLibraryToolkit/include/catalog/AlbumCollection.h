@@ -46,6 +46,7 @@
 #include "CommonUtils.h"
 
 enum class SortBy { AlbumName, Artist, AlbumArtist, Year, TrackCount };
+namespace RunLogging { class PhaseProgress; }
 
 struct ScanDiscoveryCounts
 {
@@ -73,7 +74,9 @@ public:
 	//Normally this function should be called after LoadAlbums
 	size_t ImportMetadata(std::shared_ptr<DirectoryContentEntryList> albumListPtr,
 		size_t currentCount = 0, size_t totalCount = 0, bool bAsync = true,
-		const std::map<std::string, MediaRecord>* cachedRecords = nullptr);
+		const std::map<std::string, MediaRecord>* cachedRecords = nullptr,
+		RunLogging::PhaseProgress* progress = nullptr,
+		const std::filesystem::path& progressRoot = {});
 
 
 	//Export albums tracks information to a Database

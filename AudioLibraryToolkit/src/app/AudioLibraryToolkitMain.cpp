@@ -1658,7 +1658,8 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
     summary.Start();
     std::size_t totalFiles = 0;
     for (const auto& plan : plans) totalFiles += plan.audio.size() + plan.companions.size();
-    RunLogging::PhaseProgress overallProgress("Conversion overall", totalFiles);
+    RunLogging::PhaseProgress overallProgress("Conversion overall", totalFiles,
+        "files", "", "conversion.execution");
     for (std::size_t index = 0; index < plans.size(); ++index) {
         spdlog::info("Conversion source folder: '{}'.", pathToUtf8(plans[index].input));
         const int result = FolderConvert::ExecuteConversion(plans[index], &summary.conversion, &overallProgress);
@@ -2119,9 +2120,12 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         };
         const auto settings = AppSettingsJson::AppSetting();
         const bool useIncrementalCache = settings->Incremental && !fullRescan;
+        RunLogging::PhaseProgress cacheProgress("Scan cache preparation", std::nullopt,
+            "records", "Reading previous catalog", "scan.preparation");
         const auto cachedRecords = useIncrementalCache
             ? loadCatalogCache(targetDirectory, libraryIoPath)
             : std::map<std::string, MediaRecord>{};
+        cacheProgress.Finish();
         if (useIncrementalCache) {
             spdlog::info("Incremental scan cache contains {} catalog record(s).",
                 cachedRecords.size());
@@ -2180,17 +2184,24 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         scanManifest.id = scanReport.runId;
         int count = 0;
         std::size_t processedAlbums = 0;
+        std::unique_ptr<RunLogging::PhaseProgress> metadataProgress;
         try {
             const auto writeBatch = [&](const MediaAlbumListPtr& albumListPtr) {
                 spdlog::debug("Received batch with {} albums", albumListPtr->size());
                 if (bIncludeMetadata) {
+                    if (!metadataProgress) {
+                        metadataProgress = std::make_unique<RunLogging::PhaseProgress>(
+                            "Scan metadata and decode", scanReport.discovery.tracks,
+                            "tracks processed", "", "scan.metadata");
+                    }
+                    metadataProgress->SetDetail("Reading metadata and requested scan tier");
                     spdlog::debug("Reading metadata for {} album(s).", albumListPtr->size());
                     // Discovery has counted every album before the first batch, so progress spans all batches.
                     const auto totalAlbums = (std::max)(static_cast<std::size_t>(scanReport.discovery.albums),
                         processedAlbums + albumListPtr->size());
                     ac.ImportMetadata(albumListPtr, processedAlbums, totalAlbums,
                         settings->UseAsyncMetadataReads,
-                        useIncrementalCache ? &cachedRecords : nullptr);
+                        useIncrementalCache ? &cachedRecords : nullptr, metadataProgress.get(), libraryIoPath);
                 }
                 processedAlbums += albumListPtr->size();
                 for (auto& album : *albumListPtr) {
@@ -2303,6 +2314,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     &scanReport.diagnostics, writeAlbumStream) || !finishOutput()) {
                     throw std::runtime_error("Failed to write an album JSON file.");
                 }
+                if (metadataProgress) metadataProgress->SetDetail("Serializing catalog and archiving metadata");
                 if (archiveFlacMetadata && !archiveBatchMetadata(
                         albumListPtr, libraryIoPath, stagedDirectory,
                         scanManifest, scanReport.diagnostics)) {
@@ -2329,6 +2341,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     writeBatch(albums);
                 }
             }
+            if (metadataProgress) metadataProgress->Finish();
         }
         catch (const std::filesystem::filesystem_error& e) {
             spdlog::error("Filesystem error: {}", e.what());
@@ -2392,6 +2405,8 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                         "' were not archived." }
             });
         }
+        RunLogging::PhaseProgress publication("Scan manifest and publication", std::nullopt,
+            "outputs", "", "scan.publication");
         if (!writeScanManifest(stagedDirectory, scanManifest, archiveFlacMetadata)) {
             scanReport.diagnostics.push_back({
                 std::nullopt, std::nullopt,
@@ -2460,6 +2475,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             spdlog::error("Cannot restore the working directory after scan installation.");
         }
         cleanupStaging();
+        publication.Finish();
         spdlog::info("Wrote {} JSON part(s) to '{}'; scan took {} ms.",
             count,
             pathToUtf8(targetDirectory),
@@ -2638,7 +2654,11 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
         DirectoryContentEntryList albums;
     };
     std::map<fs::path, LibraryInput> libraries;
+    RunLogging::PhaseProgress loading("Loading catalog JSON", jsonFiles.size(),
+        "JSON files loaded", "", "catalog.loading");
     for (const auto& jsonFile : jsonFiles) {
+        loading.SetItem({ pathToUtf8(jsonFile.filename()), "Loading JSON",
+            std::nullopt, std::nullopt, std::nullopt });
         spdlog::info("Processing: {}", pathToUtf8(jsonFile));
         auto albumListChunk = albumCollection.LoadAlbumsFromJSON(jsonFile);
         if (!albumListChunk) {
@@ -2658,16 +2678,22 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
         auto& library = libraries[jsonFile.parent_path()];
         library.files.push_back(jsonFile);
         library.albums.insert(library.albums.end(), albumListChunk->begin(), albumListChunk->end());
+        loading.Advance();
     }
+    loading.Finish();
+    RunLogging::PhaseProgress validation("Validating catalog manifests", libraries.size(),
+        "libraries validated", "", "catalog.validation");
     for (const auto& [directory, library] : libraries) {
         if (!validateScanManifest(directory, library.files, &library.albums)) {
             return 1;
         }
         albumListPtr->insert(albumListPtr->end(), library.albums.begin(), library.albums.end());
+        validation.Advance();
     }
     if (!albumCollection.ReassembleAlbums(albumListPtr)) {
         return 1;
     }
+    validation.Finish();
     const auto& albums = *albumListPtr;
 
     // Physical folder identity: the same folder loaded through overlapping libraries or repeated JSON
@@ -2752,7 +2778,26 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
     matchOptions.partialMinCoverage = settings->DuplicatePartialMinCoverage;
 
     spdlog::info("Finding duplicated albums...");
-    const auto matches = DuplicateMatcher::FindDuplicates(albums, identityKeys, matchOptions);
+    std::unique_ptr<RunLogging::PhaseProgress> matchingProgress;
+    auto currentMatchingPhase = DuplicateMatcher::ProgressPhase::Indexing;
+    std::size_t lastMatchingCount = 0;
+    const auto matches = DuplicateMatcher::FindDuplicates(albums, identityKeys, matchOptions,
+        [&](DuplicateMatcher::ProgressPhase phase, std::size_t completed, std::optional<std::size_t> total) {
+            if (!matchingProgress || phase != currentMatchingPhase) {
+                if (matchingProgress) matchingProgress->Finish();
+                currentMatchingPhase = phase;
+                lastMatchingCount = 0;
+                const auto key = phase == DuplicateMatcher::ProgressPhase::Indexing ? "duplicates.indexing" :
+                    phase == DuplicateMatcher::ProgressPhase::Candidates ? "duplicates.candidates" : "duplicates.matching";
+                const auto label = phase == DuplicateMatcher::ProgressPhase::Indexing ? "Indexing albums" :
+                    phase == DuplicateMatcher::ProgressPhase::Candidates ? "Building candidate pairs" : "Comparing candidates";
+                matchingProgress = std::make_unique<RunLogging::PhaseProgress>(label, total,
+                    phase == DuplicateMatcher::ProgressPhase::Indexing ? "albums" : "pairs", "", key);
+            }
+            matchingProgress->Advance(completed - lastMatchingCount);
+            lastMatchingCount = completed;
+        });
+    if (matchingProgress) matchingProgress->Finish();
     std::vector<std::vector<std::size_t>> selectedAlbumsByGroup(matches.groups.size());
     if (quarantinePaths) {
         if (!review) {
@@ -2914,6 +2959,8 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
     };
 
     const auto processGroups = [&]() -> int {
+        RunLogging::PhaseProgress comparison("Checking current duplicate tracks", matches.pairs.size(),
+            "pairs processed", "", "duplicates.comparison");
         std::vector<bool> movedAlbums(albums.size(), false);
         std::size_t pairNumber = 0;
         const bool useColor = PlatformUtils::EnableConsoleColors();
@@ -2930,6 +2977,8 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                 }
                 std::map<std::size_t, ProbedAlbum> probes;
                 const auto probe = [&](std::size_t index) -> const ProbedAlbum& {
+                    comparison.SetItem({ pathToUtf8(albums[index].path.path()), "Re-probing album tracks",
+                        std::nullopt, std::nullopt, std::nullopt });
                     auto found = probes.find(index);
                     if (found == probes.end()) found = probes.emplace(index, reProbe(albums[index])).first;
                     return found->second;
@@ -2942,6 +2991,7 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                         spdlog::info("Skipping duplicate pair {}/{} because an album was copied to quarantine.",
                             pairNumber, matches.pairs.size());
                         if (summary) ++summary->skippedDuplicatePairs;
+                        comparison.Advance();
                         continue;
                     }
                     const auto& album1 = albums[pair.first];
@@ -2975,6 +3025,7 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                         pairNumber, matches.pairs.size(), positionByAlbum.at(pair.first) + 1, pathToUtf8(dir1),
                         positionByAlbum.at(pair.second) + 1, pathToUtf8(dir2));
                     if (summary) ++summary->completed;
+                    comparison.Advance();
                 }
 
                 if (remaining.size() > 1) {
@@ -3121,14 +3172,18 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                 return 1;
             }
         }
+        comparison.Finish();
         return 0;
     };
 
     const auto outcome = processGroups();
+    RunLogging::PhaseProgress reportProgress("Publishing duplicate report", std::nullopt,
+        "report", "", "duplicates.report");
     if (!reportPath.empty()) {
         const char* status = outcome == 0 ? "completed" : outcome == 2 ? "stopped" : "failed";
         if (!writeDuplicateReport(reportPath, status, albums, matches)) return 1;
     }
+    reportProgress.Finish(outcome == 0);
     return outcome == 1 ? 1 : 0;
 }
 
@@ -3246,20 +3301,29 @@ int ImportJsonDirectoryToDatabase(const fs::path& jsonDirectory, const fs::path&
 
     auto albums = std::make_shared<DirectoryContentEntryList>();
     AlbumCollection albumCollection;
+    RunLogging::PhaseProgress loading("Loading catalog JSON", jsonFiles.size(),
+        "JSON files loaded", "", "catalog.loading");
     for (const auto& jsonFile : jsonFiles) {
+        loading.SetItem({ pathToUtf8(jsonFile.filename()), "Loading JSON",
+            std::nullopt, std::nullopt, std::nullopt });
         auto part = albumCollection.LoadAlbumsFromJSON(jsonFile);
         if (!part) {
             spdlog::error("Failed to load album JSON: {}", pathToUtf8(jsonFile));
             return 1;
         }
         albums->insert(albums->end(), part->begin(), part->end());
+        loading.Advance();
     }
+    loading.Finish();
+    RunLogging::PhaseProgress validation("Validating catalog manifests", std::nullopt,
+        "libraries", "", "catalog.validation");
     if (!validateScanManifest(inputDirectory, jsonFiles, albums.get())) {
         return 1;
     }
     if (!albumCollection.ReassembleAlbums(albums)) {
         return 1;
     }
+    validation.Finish();
     MediaDirectoryElement library{};
     fs::path nameDirectory = inputDirectory.lexically_normal();
     if (nameDirectory.filename().empty() && nameDirectory.has_relative_path()) {

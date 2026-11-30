@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,6 +13,8 @@
 // access, no settings lookup and no logging, so callers and tests control every input.
 namespace DuplicateMatcher
 {
+    enum class ProgressPhase { Indexing, Candidates, Matching };
+    using ProgressCallback = std::function<void(ProgressPhase, std::size_t, std::optional<std::size_t>)>;
     struct Options
     {
         double durationTolerancePercent{ 1.0 };
@@ -124,5 +127,6 @@ namespace DuplicateMatcher
     // identityKeys: one entry per album identifying the physical folder (for example a canonical path);
     // albums sharing a key are aliases and only the first is compared. Empty disables alias handling.
     Result FindDuplicates(const std::vector<MediaAlbum>& albums,
-        const std::vector<std::string>& identityKeys, const Options& options);
+        const std::vector<std::string>& identityKeys, const Options& options,
+        const ProgressCallback& progress = {});
 }

@@ -3,16 +3,19 @@
 #include "FFmpeg.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/ostream_sink.h>
@@ -138,6 +141,93 @@ void checkPhaseDetail()
     progress.Finish();
 }
 
+void checkStructuredProgress()
+{
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::vector<RunLogging::ProgressSnapshot> events;
+    RunLogging::ConfigureOperationProgress("convert");
+    RunLogging::SetProgressEventHandler([&](std::string, RunLogging::ProgressSnapshot snapshot) {
+        std::lock_guard lock(mutex);
+        events.push_back(std::move(snapshot));
+        wake.notify_all();
+    });
+    {
+        RunLogging::PhaseProgress progress("Encoding test", 2, "files installed", "", "conversion.execution");
+        progress.SetItem({ "long path/track.flac", "Encoding", 1, 2, .5 });
+        {
+            std::unique_lock lock(mutex);
+            require(wake.wait_for(lock, std::chrono::seconds(5), [&] {
+                return events.size() >= 3;
+            }), "A long file did not emit live heartbeat snapshots.");
+            require(events[1].completed == 0 && events[2].completed == 0 &&
+                events[1].overallFraction == events[2].overallFraction &&
+                events[2].elapsedMs > events[1].elapsedMs && events[2].item &&
+                events[2].item->fraction == .5,
+                "Heartbeat fabricated completion or lost measured item progress.");
+        }
+        progress.Advance();
+        progress.SetItem({ "track.flac", "Verifying audio", 2, 2, std::nullopt });
+        progress.Finish(false);
+    }
+    require(events.back().state == "stopped" && events.back().completed == 1 &&
+        events.back().total == 2 && events.back().overallFraction < 1,
+        "The final progress event lost counters or claimed success.");
+    for (std::size_t index = 1; index < events.size(); ++index) {
+        require(events[index].sequence > events[index - 1].sequence &&
+            events[index].overallFraction >= events[index - 1].overallFraction,
+            "Structured progress regressed or events were reordered.");
+    }
+    RunLogging::ConfigureOperationProgress("duplicates", false, 2);
+    {
+        RunLogging::PhaseProgress first("First copy", 2, "file steps", "", "quarantine.copy");
+        first.Advance(2);
+        first.Finish();
+    }
+    require(events.back().overallFraction > .29 && events.back().overallFraction < .3,
+        "The first album consumed the budget for all quarantine selections.");
+    {
+        RunLogging::PhaseProgress second("Second copy", 2, "file steps", "", "quarantine.copy");
+        second.Advance(2);
+        second.Finish();
+    }
+    require(events.back().overallFraction > .59 && events.back().overallFraction < .6,
+        "Quarantine progress did not accumulate across albums.");
+    RunLogging::ConfigureOperationProgress("scan");
+    {
+        RunLogging::PhaseProgress discovery("Discovery", std::nullopt, "entries", "", "scan.discovery");
+        require(events.back().overallFraction == 0 && !events.back().total && events.back().sequence == 1,
+            "A new request retained old progress or invented a discovery denominator.");
+        discovery.Finish();
+    }
+    {
+        RunLogging::PhaseProgress parent("Metadata", 2, "tracks", "", "scan.metadata");
+        RunLogging::PhaseProgress child("Publication", std::nullopt, "manifest", "", "scan.publication");
+        {
+            std::unique_lock lock(mutex);
+            const auto start = events.size() - 1;
+            require(wake.wait_for(lock, std::chrono::seconds(5), [&] {
+                return events.size() >= start + 2;
+            }), "Nested progress did not emit a heartbeat.");
+            for (auto index = start; index < events.size(); ++index)
+                require(events[index].phase == "scan.publication",
+                    "An older parent heartbeat replaced the current nested stage.");
+        }
+        child.Finish();
+        parent.Finish(false);
+        require(events.back().phase == "scan.metadata" && events.back().state == "stopped" &&
+            events.back().completed == 0 && events.back().overallFraction < 1,
+            "Finishing nested work completed its unfinished parent.");
+    }
+    RunLogging::SetProgressEventHandler({});
+    const auto count = events.size();
+    {
+        RunLogging::PhaseProgress detached("Detached", 0);
+        detached.Finish();
+    }
+    require(events.size() == count, "Progress outlived the request callback.");
+}
+
 #ifdef _WIN32
 void checkInteractiveProgress()
 {
@@ -234,6 +324,7 @@ int main(int argc, char** argv)
         checkFfmpegDiagnosticRouting();
         checkMetadataBatchProgress();
         checkPhaseDetail();
+        checkStructuredProgress();
         RunLogging::ShowProgress("transient progress 1/100");
         RunLogging::ShowProgress("transient progress 100/100");
         spdlog::warn("session warning retained");

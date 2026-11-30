@@ -25,7 +25,12 @@ report can be opened. The app never deletes albums: the user deletes unwanted ed
 individually (at least one album per group stays unmarked) and confirms **Quarantine**, a verified copy to
 `<output root>/quarantine`. Copied albums are marked **Copied to quarantine** and the report remains visible.
 Without an output root no report path is suggested; choose a report file to review the matches in the app.
-Progress, the latest output line, **View logs** and the stop action (while running) stay in a compact status strip.
+Every operation, preview and quarantine uses the same fixed two-row status strip: estimated overall percentage,
+measured phase counts/timing, then current activity and an ellipsized filename. The overall bar is the only graphical
+progress indicator; per-file percentages are not displayed. Hover or focus reveals full detail/path; long names never
+grow the strip.
+**View logs** and the stop action (while running) stay beside it. Older backends show explicit unavailable/indeterminate
+progress rather than guessed percentages. Elapsed time can advance while real work counts pause; 100% requires success.
 Logs open on demand in a same-window overlay or a separate log window; long lines scroll horizontally at a readable
 monospace size. Both views show the latest 200,000 characters for the current or most recent operation.
 Logs never open automatically; previews and failures point to them from the status message.
@@ -45,6 +50,8 @@ Logs never open automatically; previews and failures point to them from the stat
 - [UI-K-001](../knowledge/UI-K-001-confirm-individual-quarantine-selections.md): explicit selection/confirmation.
 - [UI-K-002](../knowledge/UI-K-002-duplicate-review-reports-first-quarantine-is-a-separate.md): Find only reports;
   quarantine is a separate confirmed copy.
+- [UI-K-003](../knowledge/UI-K-003-use-work-driven-estimates-rather-than-simulated-progress.md): overall estimates
+  communicate uncertainty rather than simulating progress.
 - [Public worker protocol v1](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/api/worker-protocol-v1.md):
   external capabilities, not private backend code.
 
@@ -76,7 +83,9 @@ Logs never open automatically; previews and failures point to them from the stat
 - [x] After **Create with backend defaults** every JSON editor shows the file's value; a save sends only changed keys and
       leaves comments, unknown keys and layout unchanged.
 - [ ] Stopping/failed work never displays unverified success or promises rollback.
-- [x] No docked console; the status strip shows progress, the latest output line, **View logs** and **Stop worker**.
+- [x] No docked console; the fixed two-row status strip shows structured progress, **View logs** and **Stop worker**.
+- [x] Presentation/protocol tests cover measured counts, unknown totals, legacy fallback, filename/full path,
+      phase ETA and failure/cancellation without simulated progress; per-file fractions never produce a second bar.
 - [x] **View logs** opens an overlay (Escape/backdrop close, copy, follow latest); **Open in new window** shows the same
       operation log in a single auxiliary window that closes with the main window. Logs never open automatically.
 

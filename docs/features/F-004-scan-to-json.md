@@ -29,6 +29,9 @@ console; errors remain visible. The warnings retain their source/stage and sever
 including for parallel reads. Progress and scan completion remain visible.
 Redirected scan output contains no animated terminal sequences, and `scan-report.json` remains the structured
 diagnostic record (F-010).
+Live phase progress includes cache preparation, discovery, collection, library-wide metadata/requested decode and
+publication. Metadata totals do not restart at batch boundaries; reused records count as processed. Parallel activity
+identifies a representative latest file, not a sequential current track (F-010/F-012).
 FFmpeg format and stream tags are included with separate source scopes; older incremental records are reread to
 populate this inventory. Each successful scan also writes `scan-manifest.json`, which inventories every batch by
 filename, size, and SHA-256. Separate byte-exact native FLAC metadata archives are optional and default to off via

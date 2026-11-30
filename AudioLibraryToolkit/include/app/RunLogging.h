@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -15,11 +16,30 @@
 
 namespace RunLogging
 {
+    struct ProgressItem
+    {
+        std::string path, stage;
+        std::optional<std::size_t> index, total;
+        std::optional<double> fraction;
+    };
+
+    struct ProgressSnapshot
+    {
+        std::string phase, label, unit, detail, state = "running";
+        std::uint64_t phaseId{}, sequence{}, elapsedMs{}, phaseElapsedMs{};
+        std::size_t completed{};
+        std::optional<std::size_t> total;
+        std::optional<std::uint64_t> etaMs;
+        double overallFraction{};
+        std::optional<ProgressItem> item;
+    };
+
     bool Start(const std::string& operation,
         const std::optional<std::filesystem::path>& logDirectory = std::nullopt,
         bool deferConsoleUntilConfigured = false);
     void SetConsoleToStderr(bool enabled);
-    void SetProgressEventHandler(std::function<void(std::string)> handler);
+    void SetProgressEventHandler(std::function<void(std::string, ProgressSnapshot)> handler);
+    void ConfigureOperationProgress(const std::string& operation, bool preview = false, std::size_t quarantineAlbums = 0);
     void SetFileLevel(spdlog::level::level_enum level);
     // File-only diagnostics; returns false when logging at the requested level is unavailable or disabled.
     bool RecordError(const std::string& message);
@@ -37,7 +57,7 @@ namespace RunLogging
     {
     public:
         PhaseProgress(std::string label, std::optional<std::size_t> total = std::nullopt,
-            std::string unit = "files", std::string secondaryUnit = {});
+            std::string unit = "files", std::string secondaryUnit = {}, std::string phase = {});
         ~PhaseProgress();
         PhaseProgress(const PhaseProgress&) = delete;
         PhaseProgress& operator=(const PhaseProgress&) = delete;
@@ -45,13 +65,17 @@ namespace RunLogging
         void Advance(std::size_t count = 1) { _completed.fetch_add(count, std::memory_order_relaxed); }
         void AdvanceSecondary(std::size_t count = 1) { _secondary.fetch_add(count, std::memory_order_relaxed); }
         void SetDetail(std::string detail);
+        void SetItem(ProgressItem item);
         void Finish(bool success = true);
 
     private:
         std::string Message() const;
+        void Emit(std::string state = "running") const;
         void Stop();
 
         std::string _label;
+        std::string _phase;
+        std::uint64_t _phaseId{};
         std::optional<std::size_t> _total;
         std::string _unit;
         std::string _secondaryUnit;
@@ -64,6 +88,7 @@ namespace RunLogging
         std::condition_variable_any _wake;
         mutable std::mutex _detailMutex;
         std::string _detail;
+        std::optional<ProgressItem> _item;
         std::jthread _worker;
     };
 }

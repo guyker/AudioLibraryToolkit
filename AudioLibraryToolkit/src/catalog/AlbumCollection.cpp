@@ -348,7 +348,7 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(std::fil
 
     {
         // First pass: discover folders (the count of entries is unknown until the walk completes)
-        RunLogging::PhaseProgress discovery("Scan discovery", std::nullopt, "entries", "folders");
+        RunLogging::PhaseProgress discovery("Scan discovery", std::nullopt, "entries", "folders", "scan.discovery");
         const int maxDepth = AppSettingsJson::AppSetting()->RecursionDirectorySearchDepth;
         for (auto it = fs::recursive_directory_iterator(albumCollectionDirPath);
             it != fs::recursive_directory_iterator(); ++it) {
@@ -382,7 +382,7 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(std::fil
     spdlog::info("Second pass: Collect tracks one level deep...");
     {
         // Second pass: collect audio files one level deep in each discovered folder
-        RunLogging::PhaseProgress collection("Scan track collection", albumMap.size(), "folders", "albums");
+        RunLogging::PhaseProgress collection("Scan track collection", albumMap.size(), "folders", "albums", "scan.collection");
         for (auto& [folderPath, trackList] : albumMap) {
             for (const auto& entry : fs::directory_iterator(folderPath)) {
                 if (entry.is_regular_file() && MediaTrack::IsFileAcceptedAudioFile(entry)) {
@@ -628,12 +628,16 @@ std::pair<long long, long long> AlbumCollection::GetNumberOfItemsInFolder(std::f
 //Load all media media information from the preloaded album list (albumList)
 size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList> albumListPtr,
     size_t currentCount, size_t totalCount, bool bAsync,
-    const std::map<std::string, MediaRecord>* cachedRecords)
+    const std::map<std::string, MediaRecord>* cachedRecords, RunLogging::PhaseProgress* progress,
+    const std::filesystem::path& progressRoot)
 {
 	if (albumListPtr == nullptr || albumListPtr->empty())
 	{
 		return 0;
 	}
+    const auto progressPath = [&](const std::filesystem::path& path) {
+        return CommonUtils::path_to_utf8(progressRoot.empty() ? path : path.lexically_relative(progressRoot));
+    };
     size_t albumCount = 0;
        
     for (auto& album : *albumListPtr)
@@ -686,6 +690,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     track.LastErroString.reset();
                     track.formatInfo = makeLegacyProjection(cached->second);
                     ++reusedRecords;
+                    if (progress) progress->Advance();
                     continue;
                 }
                 metadataTargets.push_back({
@@ -693,6 +698,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     &track
                 });
             }
+            else if (progress) progress->Advance();
         }
 
         if (reusedRecords > 0) {
@@ -709,6 +715,8 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     : automaticLimit;
                 BoundedTaskRunner::ForEach(metadataTargets.size(), threadLimit, [&](size_t targetIndex) {
                     auto& target = metadataTargets[targetIndex];
+                    if (progress) progress->SetItem({ progressPath(target.path),
+                        "Reading metadata (latest active file)", std::nullopt, std::nullopt, std::nullopt });
                     auto result = TagLibReader::Read(target.path,
                         CommonUtils::path_to_utf8(target.track->trackPath));
                     target.track->catalogRecord = std::move(result.record);
@@ -728,10 +736,14 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                             *target.track->LastErroString
                         });
                     }
+                    if (progress && (scanTierRank(settings->ScanTier) == 0 || !target.track->catalogRecord))
+                        progress->Advance();
                 });
             }
             else {
                 for (auto& target : metadataTargets) {
+                    if (progress) progress->SetItem({ progressPath(target.path),
+                        "Reading metadata", std::nullopt, std::nullopt, std::nullopt });
                     auto result = TagLibReader::Read(target.path,
                         CommonUtils::path_to_utf8(target.track->trackPath));
                     target.track->catalogRecord = std::move(result.record);
@@ -752,6 +764,8 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                         });
                     }
                     CommonUtils::show_progress_bar(progressInfoPtr, CommonUtils::ProgressBarType::SubProgress);
+                    if (progress && (scanTierRank(settings->ScanTier) == 0 || !target.track->catalogRecord))
+                        progress->Advance();
                 }
             }
         }
@@ -781,9 +795,12 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                 BoundedTaskRunner::ForEach(decodeTargets.size(), decodeLimit,
                     [&](size_t targetIndex) {
                         auto& target = decodeTargets[targetIndex];
+                        if (progress) progress->SetItem({ progressPath(target.path),
+                            "Decoding (latest active file)", std::nullopt, std::nullopt, std::nullopt });
                         applyScanTier(target.path, *target.track->catalogRecord);
                         target.track->formatInfo =
                             makeLegacyProjection(*target.track->catalogRecord);
+                        if (progress) progress->Advance();
                     });
             }
         }

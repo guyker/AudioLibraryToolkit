@@ -43,6 +43,9 @@ directory conflict paths are reserved for error-level session logging (F-010); s
 unchanged when these conflicts block repair.
 `--dry-run` prints the full JSON findings and planned actions without writing repair output; normal session logging
 still applies. Inspection and staging use four workers by default; CLI `--jobs <1-16>` changes the limit.
+Live progress identifies discovery, inspection, planning, verified installations and final report/publication phases.
+Parallel details identify a representative latest active file rather than a sequential track. Encoding or inspection
+completion never substitutes for successful installation; preview/run estimates follow F-012.
 Before the preview, progress identifies the source folder and the discovery, inspection and planning phases.
 Inspection shows completed/total files and a percentage; discovery/planning show counts without an invented total.
 During execution, progress shows verified files installed out of all planned repairs and unchanged copies.

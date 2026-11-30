@@ -17,6 +17,9 @@ coverage) are opt-in. Matched tracks are then re-probed, with concurrent reads b
 missing tracks are reported, not substituted into the comparison. For v2 records, changes in size or available
 modification time are flagged, but do not prove file identity; legacy records do not have this check. Candidate
 selection reflects the scan, not subsequent changes. The CLI remains read-only.
+Live progress separates catalog loading/validation, indexing, candidate generation, matching, re-probed comparison
+and report generation. Selected quarantine adds inventory and copy/verification stages accumulated across selected
+albums; progress never changes matching policy or authorizes an unselected copy (F-010/F-012).
 
 The decision-focused console output includes a group recap immediately before the menu choice, with album numbers
 matching the quarantine menu. It shows current album/release/artist/date/edition/label/catalog/MusicBrainz tags (including

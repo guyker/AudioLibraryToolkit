@@ -108,6 +108,56 @@ Progress messages are informational text; clients must not parse them as stable 
 stdout from the existing CLI operation. Error and warning diagnostics are emitted on stderr and also recorded in the
 session log.
 
+### Structured progress
+
+Workers advertising `progress.structured.v1` in `ready.features` add an optional `progress` object to existing
+`progress` events. Protocol version remains 1 and `message` is retained for older clients. Negotiate the feature;
+do not extract counts or percentages from `message`. Configuration requests need not emit progress.
+
+| Field | Meaning |
+|---|---|
+| `phase`, `label`, `unit`, `detail` | Stable stage key; readable label, counter unit and optional activity text |
+| `phaseId`, `sequence` | Positive integers identifying a stage instance and increasing event order within one request; reset for the next request |
+| `state` | `running`, `finished` or `stopped`; finishing a stage is not whole-operation success |
+| `completed`, `total` | Nonnegative processed-work count and known total, or `null` when unknown |
+| `elapsedMs`, `phaseElapsedMs` | Request and stage elapsed milliseconds; elapsed time does not advance counters |
+| `etaMs` | Current-stage count-based estimate, or `null`; available after five seconds with nonzero completed work and known remaining work |
+| `overallFraction` | Monotonic weighted-stage **estimate** in `[0, 0.99]`, not a measured time/completion percentage |
+| `item` | Optional `{path, stage, index?, total?, fraction?}`; the fraction is measured encoding work in `[0,1]`, not installation |
+
+Counts/times/IDs are nonnegative integers (IDs are positive). Item paths are display context, not authority to open or
+modify a file. Audio operations use library-relative paths; catalog loading/comparison may identify album paths.
+Parallel scan/repair item details identify a representative latest active file, not a sequential track or an exact
+active-worker count. Reused scan records and unchanged database records still count as processed work.
+
+Active stages emit roughly one-second heartbeats even while counts pause during a long file, decode, database
+checkpoint or verification. Unknown totals have no invented denominator; finishing such a weighted stage consumes its
+stage budget. Nested work takes display precedence over older parent heartbeats. Successful/failed stage exits emit
+`finished`/`stopped` snapshots; process termination need not emit a final snapshot.
+
+The fixed budgets below are heuristic shares, not runtime predictions. Values are fractions of the whole operation;
+budgets total `0.99`, reserving success for `completed.status`. Skipped stages do not receive fabricated item counts;
+unused budget can make the final successful completion jump. A client displays 100% only after authoritative success
+(including a successful preview), never because a track encoded or a stage finished.
+
+| Operation | Stage budgets |
+|---|---|
+| Convert | `conversion.discovery` .05, `conversion.planning` .05, `conversion.execution` .85, `conversion.finalization` .04 |
+| Convert preview | discovery .20, planning .79 |
+| Scan | `scan.discovery` .05, `scan.collection` .05, `scan.metadata` .70, `scan.publication` .19 |
+| Duplicates | `catalog.loading` .10, `catalog.validation` .10, `duplicates.indexing` .10, `duplicates.candidates` .10, `duplicates.matching` .25, `duplicates.comparison` .25, `duplicates.report` .09 |
+| Selected quarantine | Duplicate budgets multiplied by .40, plus `quarantine.copy` .594, accumulated across selected albums |
+| Database import | `catalog.loading` .15, `catalog.validation` .10, `database.records` .60, `database.publication` .14 |
+| Repair | `repair.discovery` .05, `repair.inspection` .35, `repair.planning` .10, `repair.installation` .45, `repair.finalization` .04 |
+| Repair preview | discovery .10, inspection .70, planning .19 |
+
+`scan.preparation` (cache loading) and `quarantine.inventory` provide heartbeat/activity context without an additional
+budget. Conversion execution combines installed-file counts with up to 80% of the current file's measured encoder
+fraction; verification/installation remain separate and counters advance only after installation. Scan metadata/decode
+counts span all batches of one library. Database record counts describe staged transaction processing, not committed or
+published rows. Quarantine counts copy and verification file steps; successful receipts and source revalidation remain
+required before stage completion. These events do not replace audit/scan/repair reports or change filesystem policy.
+
 ## Cancellation and safety
 
 On POSIX, the worker creates a process group containing its FFmpeg child; clients must signal the process group

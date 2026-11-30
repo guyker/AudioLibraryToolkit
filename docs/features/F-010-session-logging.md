@@ -19,6 +19,10 @@ display immediately instead of waiting for its one-second timer; redirected snap
 cadence. Long names are clipped safely to the terminal
 width instead of wrapping, and errors clear the transient line before printing. Redirected conversion output uses
 five-second snapshots and a final `[done]`/`[stopped]` record, not a line for every track or percentage change.
+The same phase mechanism now covers scan metadata/decode, duplicate indexing/candidate matching/comparison,
+quarantine inventory/copy verification and SQLite staged records/checkpoint/publication. Worker mode receives live
+typed snapshots and terminal stage states (F-012), even when buffered CLI output is unavailable until completion.
+Processed-track/record counts are distinct from installed outputs and authoritative operation success.
 Before any menu action prepares work, it logs all active source library paths. CLI commands log the input folder,
 explicitly labeled as catalog JSON for duplicates/database import. Conversion and scan library transitions and
 repair preparation identify the current source folder, including before long preprocessing begins. Every invocation
@@ -81,6 +85,8 @@ and reports the failure.
 - [ ] Multi-batch metadata scans update one shared line, without per-batch completion lines or cursor-up sequences;
       errors remain readable and only the final metadata batch reports metadata completion.
 - [ ] Log-file creation failure is explicit and does not prevent the requested operation.
+- [x] `run-logging` verifies unchanged-count heartbeats, final stopped counters, monotonic sequences/estimates and
+      request reset; generated worker integration covers every operation, previews and multiple quarantine selections.
 - [ ] Retention preserves active logs and prunes expired or oldest inactive logs within the configured bounds.
 
 ## Known limitations

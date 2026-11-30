@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
+import queue
 from pathlib import Path
 import struct
 import shutil
@@ -13,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -275,6 +277,140 @@ class ConversionTests(unittest.TestCase):
         else:
             env["XDG_CONFIG_HOME"] = str(config_root / "xdg-config")
         return env
+
+    def test_worker_structured_progress_for_all_operations(self):
+        source = self.work / "progress-library"
+        source.mkdir()
+        for index in range(3):
+            album = source / f"album-{index}"
+            album.mkdir()
+            (album / "track 音.flac").write_bytes(self.plain)
+        repair_source = self.work / "repair-library"
+        repair_source.mkdir()
+        repair_data = add_vorbis_comments(self.repair_fixture.read_bytes(),
+                                         ["CDTOC=A+96+1234", "CDTOC=A+96+1234"])
+        for index in range(3):
+            (repair_source / f"repair-{index}.flac").write_bytes(repair_data)
+        def snapshot(root):
+            return {p.relative_to(root): (p.is_dir(), p.stat().st_mtime_ns,
+                                         None if p.is_dir() else p.read_bytes())
+                    for p in root.rglob("*")}
+        before, repair_before = snapshot(source), snapshot(repair_source)
+        output = self.work / "progress-output"
+        config = self.work / "progress-config.json"
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), AlbumsSplitThreshold=1, Incremental=True,
+                        MetadataScanMaxThreads=2, DecodeWorkers=2,
+                        MediaDirectoryList=[{"isActive": True, "mediaPath": str(source)}])
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        events = queue.Queue()
+        with (self.work / "worker-progress.stderr").open("w+", encoding="utf-8") as errors:
+            process = subprocess.Popen([str(ARGS.converter), "--worker"], stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8",
+                                       env=self.config_environment())
+            def read_events():
+                for line in process.stdout:
+                    events.put(json.loads(line))
+                events.put(None)
+            reader = threading.Thread(target=read_events, daemon=True)
+            reader.start()
+            try:
+                ready = events.get(timeout=30)
+                self.assertIn("progress.structured.v1", ready["features"])
+                request_number = 0
+                def request(operation, parameters, mode="run", success=True):
+                    nonlocal request_number
+                    request_number += 1
+                    request_id = f"progress-{request_number}"
+                    process.stdin.write(json.dumps({
+                        "protocolVersion": 1, "requestId": request_id, "type": mode,
+                        "operation": operation, "parameters": {"configPath": str(config), **parameters},
+                    }, ensure_ascii=False) + "\n")
+                    process.stdin.flush()
+                    snapshots = []
+                    while True:
+                        event = events.get(timeout=30)
+                        self.assertIsNotNone(event, "Worker ended before completing its request")
+                        self.assertEqual(event["requestId"], request_id)
+                        if event["type"] == "progress":
+                            data = event["progress"]
+                            self.assertGreater(data["sequence"], snapshots[-1]["sequence"] if snapshots else 0)
+                            self.assertGreaterEqual(data["overallFraction"],
+                                                    snapshots[-1]["overallFraction"] if snapshots else 0)
+                            self.assertGreaterEqual(data["overallFraction"], 0)
+                            self.assertLess(data["overallFraction"], 1)
+                            self.assertGreaterEqual(data["completed"], 0)
+                            if data["total"] is not None:
+                                self.assertLessEqual(data["completed"], data["total"])
+                            snapshots.append(data)
+                        if event["type"] == "completed":
+                            if event["status"] != ("succeeded" if success else "failed"):
+                                errors.flush()
+                                errors.seek(0)
+                                self.fail(f"{operation}: {event}\n{errors.read()}")
+                            break
+                    self.assertTrue(snapshots, operation)
+                    self.assertEqual(snapshots[0]["sequence"], 1, "New request retained old progress")
+                    return snapshots
+
+                for target in ("flac", "mp3"):
+                    parameters = {"inputPath": str(source), "target": target}
+                    preview = request("convert", parameters, "preview")
+                    self.assertFalse((output / ("normalized-flac" if target == "flac" else "converted-mp3")).exists())
+                    self.assertTrue(any(p["phase"] == "conversion.planning" for p in preview))
+                    converted = request("convert", parameters)
+                    installed = [p for p in converted if p["phase"] == "conversion.execution"]
+                    self.assertEqual(installed[-1]["completed"], 3)
+                    self.assertTrue(any(p["phase"] == "conversion.finalization" for p in converted))
+                for asynchronous, tier in ((False, "catalog"), (True, "catalog"), (True, "analysis")):
+                    settings["UseAsyncMetadataReads"] = asynchronous
+                    config.write_text(json.dumps(settings), encoding="utf-8")
+                    scanned = request("scan", {"inputPath": str(source), "tier": tier, "fullRescan": True,
+                                               "archiveFlacMetadata": True})
+                    metadata = [p for p in scanned if p["phase"] == "scan.metadata"]
+                    self.assertEqual(metadata[-1]["completed"], 3)
+                    self.assertEqual(metadata[-1]["total"], 3)
+                    self.assertEqual(metadata[-1]["state"], "finished")
+                    self.assertTrue(all(not Path(p["item"]["path"]).is_absolute()
+                                        for p in metadata if "item" in p))
+                    self.assertTrue(any(p["phase"] == "scan.publication" for p in scanned))
+                cached = request("scan", {"inputPath": str(source), "tier": "analysis"})
+                self.assertEqual([p for p in cached if p["phase"] == "scan.metadata"][-1]["completed"], 3)
+                catalog = output / "catalog-json" / source.name
+                imported = request("databaseImport", {"jsonDirectory": str(catalog)})
+                self.assertEqual([p for p in imported if p["phase"] == "database.records"][-1]["completed"], 3)
+                self.assertTrue((output / "catalog-sqlite" / source.name / "catalog-v2.sqlite").is_file())
+                imported_again = request("databaseImport", {"jsonDirectory": str(catalog)})
+                self.assertEqual([p for p in imported_again if p["phase"] == "database.records"][-1]["completed"], 3)
+                report = self.work / "progress-duplicates.json"
+                duplicated = request("duplicates", {"jsonDirectory": str(catalog), "reportPath": str(report)})
+                phases = {p["phase"] for p in duplicated}
+                self.assertTrue({"duplicates.indexing", "duplicates.candidates", "duplicates.matching",
+                                 "duplicates.comparison", "duplicates.report"} <= phases)
+                albums = json.loads(report.read_text(encoding="utf-8"))["groups"][0]["albums"]
+                copied = request("duplicates", {"jsonDirectory": str(catalog),
+                                               "duplicateQuarantinePaths": albums[:2]})
+                self.assertEqual(len([p for p in copied if p["phase"] == "quarantine.copy"
+                                      and p["state"] == "finished"]), 2)
+                self.assertEqual(len(list((output / "quarantine").rglob("move.json"))), 2)
+                repaired_parameters = {"inputPath": str(repair_source), "rules": ["flac.duplicate-comments"],
+                                       "jobs": 2}
+                request("repair", repaired_parameters, "preview")
+                self.assertFalse((output / "repaired-metadata").exists())
+                repaired = request("repair", repaired_parameters)
+                self.assertEqual([p for p in repaired if p["phase"] == "repair.installation"][-1]["completed"], 3)
+                request("convert", {"inputPath": str(source), "target": "flac"}, success=False)
+                self.assertEqual(snapshot(source), before)
+                self.assertEqual(snapshot(repair_source), repair_before)
+            finally:
+                process.stdin.close()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+                reader.join(timeout=5)
+                process.stdout.close()
 
     def write_menu_config(self, settings, environment=None):
         env = self.config_environment(environment)

@@ -5,6 +5,7 @@
 #include "MediaRecordJson.h"
 #include "MediaTrack.h"
 #include "PlatformUtils.h"
+#include "RunLogging.h"
 
 #include <algorithm>
 #include <array>
@@ -1021,6 +1022,8 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
         return false;
     }
     try {
+        RunLogging::PhaseProgress validation("Database input validation", albums.size(),
+            "albums validated", "", "catalog.validation");
         std::optional<std::filesystem::path> recordLibraryRoot;
         for (const auto& album : albums) {
             if (album.fragmentIndex || album.fragmentCount || album.fragmentSet) {
@@ -1039,11 +1042,13 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
                     throw std::runtime_error("JSON batches contain more than one source library root.");
                 }
             }
+            validation.Advance();
         }
         if (!recordLibraryRoot) {
             throw std::runtime_error("Could not determine catalog library root from JSON.");
         }
         const auto libraryRoot = *recordLibraryRoot;
+        validation.Finish();
         if (requestedLibraryRoot &&
             std::filesystem::absolute(*requestedLibraryRoot).lexically_normal() != libraryRoot) {
             throw std::runtime_error("Configured library root does not match the root recorded in JSON.");
@@ -1069,6 +1074,11 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
         }
         auto staging = makeStagingDirectory(libraryRoot);
         const auto outputDatabasePath = outputDirectory.ResolvePath(databaseName);
+        std::size_t totalTracks = 0;
+        for (const auto& album : albums) totalTracks += album.trackList.size();
+        RunLogging::PhaseProgress records("Database staging", totalTracks,
+            "records processed", "", "database.records");
+        std::optional<RunLogging::PhaseProgress> publication;
         const auto stagedDatabase = copyExistingDatabaseState(
             outputDatabasePath, databaseName, staging.path);
         const std::string libraryRootUtf8 = pathUtf8(libraryRoot);
@@ -1114,6 +1124,8 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
                         throw std::runtime_error("A catalog file path is not a safe library-relative path.");
                     }
                     const auto fileRelativeUtf8 = pathString(fileRelative);
+                    records.SetItem({ fileRelativeUtf8, "Writing staged records",
+                        std::nullopt, std::nullopt, std::nullopt });
                     const auto recordJson = SerializeMediaRecord(record);
                     if (existingRecordJson(database.handle, libraryId, fileRelativeUtf8) == recordJson) {
                         auto markSeen = prepare(database.handle,
@@ -1126,10 +1138,12 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
                             database.handle, "Binding library id");
                         bindText(database.handle, markSeen.handle, 4, fileRelativeUtf8);
                         stepDone(database.handle, markSeen.handle, "Marking unchanged catalog file");
+                        records.Advance();
                         continue;
                     }
                     insertRecord(database.handle, libraryId, albumId, fileRelativeUtf8,
                         record, recordJson, scanId, scannedUtc);
+                    records.Advance();
                 }
 
                 auto removeMissing = prepare(database.handle,
@@ -1140,6 +1154,9 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
                 stepDone(database.handle, removeMissing.handle, "Removing missing album files");
             }
             execute(database.handle, "COMMIT;");
+            records.Finish();
+            publication.emplace("Database checkpoint and publication", std::nullopt,
+                "database", "", "database.publication");
             spdlog::info("Catalog database updated: {} album(s), schema v2.",
                 seenAlbums.size());
         }
@@ -1193,6 +1210,7 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
             }
         }
         spdlog::info("Catalog database atomically installed at '{}'.", pathUtf8(databasePath));
+        publication->Finish();
         return true;
     }
     catch (const std::exception& error) {

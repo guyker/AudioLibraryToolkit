@@ -590,7 +590,7 @@ int FolderConvert::PrepareConversion(
             }
         };
         try {
-            ScopedPhaseProgress discovery("Conversion discovery", std::nullopt, "entries", "audio files");
+            ScopedPhaseProgress discovery("Conversion discovery", std::nullopt, "entries", "audio files", "conversion.discovery");
             for (const auto& entry : fs::recursive_directory_iterator(inputRoot)) {
                 discovery.Advance();
                 if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
@@ -749,7 +749,7 @@ int FolderConvert::PrepareConversion(
     };
 
     ScopedPhaseProgress planning("Conversion planning",
-        plan.directories.size() + audio.size() + companions.size(), "destinations");
+        plan.directories.size() + audio.size() + companions.size(), "destinations", "", "conversion.planning");
     for (const auto& directory : plan.directories) {
         planning.Advance();
         const auto canonical = fs::weakly_canonical(directory, ec);
@@ -895,7 +895,8 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         plan.audio.size(), plan.companions.size(), plan.skippedDirectories.size());
     std::unique_ptr<ScopedPhaseProgress> localProgress;
     if (!overallProgress) {
-        localProgress = std::make_unique<ScopedPhaseProgress>("Conversion overall", totalFiles);
+        localProgress = std::make_unique<ScopedPhaseProgress>("Conversion overall", totalFiles,
+            "files", "", "conversion.execution");
         overallProgress = localProgress.get();
     }
     const auto outputPath = [&](const fs::path& path) {
@@ -1050,12 +1051,14 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             }
             else detail += stage;
             overallProgress->SetDetail(detail + " - " + trackName);
+            overallProgress->SetItem({ trackName, std::string(stage), current, plan.audio.size(), fraction });
         });
         const int run = task->Run();
         record.resources = task->GetPreservationAudit();
         if (run != 0) return finish(task->GetFailureType());
         record.status = "audited";
         overallProgress->SetDetail(trackLabel + "Installing - " + trackName);
+        overallProgress->SetItem({ trackName, "Installing", current, plan.audio.size(), std::nullopt });
         if (task->PostRun() != 0) {
             record.status = "failed";
             return finish(task->GetFailureType());
@@ -1074,8 +1077,9 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         spdlog::info("Audio conversion finished; copying {} unchanged files.", plan.companions.size());
     }
     for (const auto& copy : plan.companions) {
-        overallProgress->SetDetail("Copying companions - " +
-            CommonUtils::path_to_utf8(copy.source.lexically_relative(plan.input)));
+        const auto companionName = CommonUtils::path_to_utf8(copy.source.lexically_relative(plan.input));
+        overallProgress->SetDetail("Copying companions - " + companionName);
+        overallProgress->SetItem({ companionName, "Copying companion", std::nullopt, std::nullopt, std::nullopt });
         auto& record = files[current++];
         record.status = "failed";
         const auto relativeTarget = copy.target.lexically_relative(plan.output);
@@ -1143,7 +1147,10 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         spdlog::error("Conversion interrupted: {}", error.what());
         return finish("INCOMPLETE");
     }
-    overallProgress->SetDetail("Verifying installed outputs");
+    overallProgress->SetDetail(localProgress ? "" : "Verifying installed outputs");
+    if (localProgress) localProgress->Finish();
+    ScopedPhaseProgress finalization("Conversion final verification", files.size(),
+        "outputs verified", "", "conversion.finalization");
     for (auto& record : files) {
         const auto relativeTarget = record.file->target.lexically_relative(plan.output);
         if (record.status != "installed" ||
@@ -1163,6 +1170,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 return finish("PRESERVATION");
             }
         }
+        finalization.Advance();
     }
     for (const auto& directory : plan.directories) {
         const fs::path relativeDirectory = directory == plan.output
@@ -1172,7 +1180,9 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             return finish("INCOMPLETE");
         }
     }
-    return finish({});
+    const auto result = finish({});
+    finalization.Finish(result == 0);
+    return result;
 }
 
 

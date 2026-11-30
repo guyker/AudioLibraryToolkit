@@ -666,7 +666,7 @@ DuplicateMatcher::PairEvaluation DuplicateMatcher::EvaluatePair(
 }
 
 DuplicateMatcher::Result DuplicateMatcher::FindDuplicates(const std::vector<MediaAlbum>& albums,
-    const std::vector<std::string>& identityKeys, const Options& options)
+    const std::vector<std::string>& identityKeys, const Options& options, const ProgressCallback& progress)
 {
     if (!identityKeys.empty() && identityKeys.size() != albums.size()) {
         throw std::invalid_argument("Duplicate identity keys must match the album list.");
@@ -674,6 +674,7 @@ DuplicateMatcher::Result DuplicateMatcher::FindDuplicates(const std::vector<Medi
     Result result;
     auto& stats = result.statistics;
     stats.loaded = albums.size();
+    if (progress) progress(ProgressPhase::Indexing, 0, albums.size());
 
     std::vector<bool> active(albums.size(), true);
     std::unordered_map<std::string, std::size_t> firstByKey;
@@ -717,8 +718,11 @@ DuplicateMatcher::Result DuplicateMatcher::FindDuplicates(const std::vector<Medi
             }
             for (const auto& key : artistKeys) byArtist[key].push_back(index);
         }
+        if (progress) progress(ProgressPhase::Indexing, index + 1, albums.size());
     }
 
+    if (progress) progress(ProgressPhase::Indexing, albums.size(), albums.size());
+    if (progress) progress(ProgressPhase::Candidates, 0, std::nullopt);
     std::set<std::pair<std::size_t, std::size_t>> candidates;
     const auto addBucket = [&](const std::vector<std::size_t>& bucket) {
         for (std::size_t i = 0; i < bucket.size(); ++i) {
@@ -740,9 +744,12 @@ DuplicateMatcher::Result DuplicateMatcher::FindDuplicates(const std::vector<Medi
         for (const auto& [key, bucket] : *index) addBucket(bucket);
     }
     stats.candidatePairs = candidates.size();
+    if (progress) progress(ProgressPhase::Matching, 0, candidates.size());
 
+    std::size_t evaluated = 0;
     for (const auto& [first, second] : candidates) {
         auto evaluation = EvaluatePair(profiles[first], profiles[second], options);
+        if (progress) progress(ProgressPhase::Matching, ++evaluated, candidates.size());
         if (!evaluation.duplicate) continue;
         switch (evaluation.confidence) {
         case Confidence::Exact: ++stats.exact; break;

@@ -83,6 +83,7 @@ interface WorkerEventBase {
 export interface WorkerReadyEvent extends WorkerEventBase {
   type: "ready";
   capabilities: string[];
+  features?: string[];
 }
 
 export interface WorkerStartedEvent extends WorkerEventBase {
@@ -92,6 +93,30 @@ export interface WorkerStartedEvent extends WorkerEventBase {
 export interface WorkerProgressEvent extends WorkerEventBase {
   type: "progress";
   message: string;
+  progress?: WorkerProgressSnapshot;
+}
+
+export interface WorkerProgressSnapshot {
+  phase: string;
+  label: string;
+  unit: string;
+  detail: string;
+  state: "running" | "finished" | "stopped";
+  phaseId: number;
+  sequence: number;
+  elapsedMs: number;
+  phaseElapsedMs: number;
+  completed: number;
+  total: number | null;
+  etaMs: number | null;
+  overallFraction: number;
+  item?: {
+    path: string;
+    stage: string;
+    index?: number;
+    total?: number;
+    fraction?: number;
+  };
 }
 
 export interface WorkerOutputEvent extends WorkerEventBase {
@@ -145,6 +170,38 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isFraction(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isProgress(value: unknown): value is WorkerProgressSnapshot {
+  if (!isObject(value) || Array.isArray(value) ||
+      !["phase", "label", "unit", "detail"].every((key) => typeof value[key] === "string") ||
+      !value.phase || !value.label ||
+      (value.state !== "running" && value.state !== "finished" && value.state !== "stopped") ||
+      !["phaseId", "sequence", "elapsedMs", "phaseElapsedMs", "completed"].every((key) => isCount(value[key])) ||
+      value.phaseId === 0 || value.sequence === 0 ||
+      !isFraction(value.overallFraction) ||
+      (value.total !== null && !isCount(value.total)) ||
+      (value.etaMs !== null && !isCount(value.etaMs))) return false;
+  if (typeof value.total === "number" && typeof value.completed === "number" &&
+      value.completed > value.total) return false;
+  if (value.item !== undefined) {
+    const item = value.item;
+    if (!isObject(item) || Array.isArray(item) || typeof item.path !== "string" ||
+        typeof item.stage !== "string" ||
+        (item.index !== undefined && (!isCount(item.index) || item.index === 0)) ||
+        (item.total !== undefined && !isCount(item.total)) ||
+        (item.fraction !== undefined && !isFraction(item.fraction)) ||
+        (typeof item.index === "number" && typeof item.total === "number" && item.index > item.total)) return false;
+  }
+  return true;
+}
+
 export function parseWorkerEvent(line: string): WorkerEvent {
   let value: unknown;
   try {
@@ -164,12 +221,20 @@ export function parseWorkerEvent(line: string): WorkerEvent {
           value.capabilities.some((item) => typeof item !== "string")) {
         throw new WorkerClientError("Backend ready event has invalid capabilities.");
       }
+      if (value.features !== undefined && (!Array.isArray(value.features) ||
+          value.features.some((item) => typeof item !== "string"))) {
+        throw new WorkerClientError("Backend ready event has invalid features.");
+      }
       return value as unknown as WorkerReadyEvent;
     case "started":
       return value as unknown as WorkerStartedEvent;
     case "progress":
       if (typeof value.message !== "string") throw new WorkerClientError("Invalid progress event.");
-      return value as unknown as WorkerProgressEvent;
+      if (value.progress !== undefined && !isProgress(value.progress)) {
+        throw new WorkerClientError("Invalid structured progress event.");
+      }
+      return { protocolVersion: WORKER_PROTOCOL_VERSION, requestId: value.requestId, type: "progress",
+        message: value.message, ...(value.progress === undefined ? {} : { progress: value.progress }) };
     case "output":
       if (value.stream !== "stdout" || typeof value.text !== "string") {
         throw new WorkerClientError("Invalid output event.");

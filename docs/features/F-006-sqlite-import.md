@@ -14,6 +14,8 @@ are rejected without modification. The destination must be outside the recorded 
 Manifest-marked scans validate the complete batch set, batch hashes, and referenced metadata archives before import.
 Split albums are validated and reassembled before import; incomplete or inconsistent fragments fail before database writes.
 Legacy batches without a manifest ID remain readable.
+Live progress separates loading/validation, staged record processing and checkpoint/publication. Record counts include
+unchanged rows and are not committed/published counts; the final successful result remains authoritative (F-010/F-012).
 
 Menu option 4 reads option 2's `catalog-json/<mediaName>` directory. It can read the previous `<root>/<mediaName>`
 scan directory with a warning only when the current library catalog directory is absent. Empty or corrupt current

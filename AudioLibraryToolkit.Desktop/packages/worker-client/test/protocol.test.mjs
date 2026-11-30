@@ -52,6 +52,28 @@ test("validates progress and completion payloads", () => {
   })), /Invalid completion event/);
 });
 
+test("validates structured progress without interpreting informational text", () => {
+  const progress = {
+    phase: "scan.metadata", label: "Reading tracks", unit: "tracks processed", detail: "",
+    state: "running", phaseId: 1, sequence: 2, elapsedMs: 5000, phaseElapsedMs: 4000,
+    completed: 2, total: 10, etaMs: null, overallFraction: .24,
+    item: { path: "album/track.flac", stage: "Reading metadata", fraction: 0 },
+  };
+  const parse = (value) => parseWorkerEvent(JSON.stringify({
+    protocolVersion: 1, requestId: "x", type: "progress",
+    message: "Unrelated message (99%)", progress: value,
+  }));
+  assert.deepEqual(parse(progress).progress, progress);
+  assert.equal(parse({ ...progress, total: null }).progress.total, null);
+  for (const invalid of [
+    null, [], { ...progress, completed: -1 }, { ...progress, completed: 11 },
+    { ...progress, overallFraction: 1.1 }, { ...progress, overallFraction: null },
+    { ...progress, sequence: 0 }, { ...progress, elapsedMs: 1.5 },
+    { ...progress, total: "10" }, { ...progress, etaMs: -1 },
+    { ...progress, state: "succeeded" }, { ...progress, item: { fraction: 2 } },
+    { ...progress, item: { path: "a", stage: "encoding", index: 2, total: 1 } },
+  ]) assert.throws(() => parse(invalid), /Invalid structured progress/);
+});
 test("does not send an operation absent from the worker capability list", async () => {
   let requestText = "";
   const spawnWorker = () => {

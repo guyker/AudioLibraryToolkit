@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type {
   TagIssueAction,
   TagIssueKind,
@@ -6,9 +6,11 @@ import type {
   WorkerEvent,
   WorkerOperation,
   WorkerOperationParameters,
+  WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
 import type { BackendConfigurationSnapshot } from "./bridge";
-import { LogViewer, latestLogLine } from "./LogViewer";
+import { LogViewer } from "./LogViewer";
+import { RunProgress } from "./RunProgress";
 import {
   buildConfigurationPatch,
   checkConfigurationUpgrade,
@@ -242,6 +244,11 @@ export function App() {
   const [runState, setRunState] = useState<RunState>("idle");
   const [runMessage, setRunMessage] = useState("Choose an operation to begin.");
   const [runOutput, setRunOutput] = useState("");
+  const [runProgress, setRunProgress] = useState<WorkerProgressSnapshot | null>(null);
+  const [structuredAvailable, setStructuredAvailable] = useState<boolean | null>(null);
+  const [runOperationLabel, setRunOperationLabel] = useState("Run status");
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const runStartedAtRef = useRef(0);
   const [logsOpen, setLogsOpen] = useState(false);
   const logSheetRef = useRef<HTMLElement>(null);
   const viewLogsButtonRef = useRef<HTMLButtonElement>(null);
@@ -308,6 +315,11 @@ export function App() {
   useEffect(() => {
     const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event }) => {
       if (requestId !== activeRequestRef.current) return;
+      if (event.type === "ready") setStructuredAvailable(event.features?.includes("progress.structured.v1") ?? false);
+      if (event.type === "progress" && event.progress) {
+        const progress = event.progress;
+        setRunProgress((current) => !current || progress.sequence > current.sequence ? progress : current);
+      }
       if (event.type !== "output" && event.type !== "ready") {
         setRunMessage(eventText(event));
       }
@@ -394,11 +406,11 @@ export function App() {
   }, [inputPath, options.reportPath]);
 
   const isRunning = runState === "running" && activeRequest.length > 0;
-  const progressPercent = useMemo(() => {
-    const match = runMessage.match(/\((\d{1,3})%\)/);
-    return match ? Math.min(Number(match[1]), 100) : null;
-  }, [runMessage]);
-  const latestOutput = useMemo(() => latestLogLine(runOutput), [runOutput]);
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = window.setInterval(() => setElapsedMs(performance.now() - runStartedAtRef.current), 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunning]);
 
   useEffect(() => {
     if (!logsOpen) return;
@@ -636,6 +648,11 @@ export function App() {
     }
     setErrorMessage("");
     setRunState("running");
+    setRunProgress(null);
+    setStructuredAvailable(null);
+    setElapsedMs(0);
+    runStartedAtRef.current = performance.now();
+    setRunOperationLabel(mode === "preview" ? "Preview" : operationInfo[selectedOperation].title);
     setRunMessage(mode === "preview" ? "Preparing a backend preview…" : "Starting the backend worker…");
     const requestId = crypto.randomUUID();
     activeRequestRef.current = requestId;
@@ -707,6 +724,11 @@ export function App() {
     setErrorMessage("");
     setRunState("running");
     setRunMessage("Starting duplicate review…");
+    setRunProgress(null);
+    setStructuredAvailable(null);
+    setElapsedMs(0);
+    runStartedAtRef.current = performance.now();
+    setRunOperationLabel("Quarantine");
     const requestId = crypto.randomUUID();
     activeRequestRef.current = requestId;
     activeModeRef.current = "run";
@@ -790,13 +812,8 @@ export function App() {
           <span className={`status-mark mark-${runState}`} aria-hidden="true">
             {runState === "succeeded" ? "✓" : runState === "failed" ? "!" : runState === "cancelled" ? "–" : runState === "running" ? "…" : "·"}
           </span>
-          <div className="run-status-copy" role="status">
-            <h2>Run status</h2>
-            <p>{runMessage}</p>
-            {latestOutput && (
-              <p className="run-status-detail" title={latestOutput}>{latestOutput}</p>
-            )}
-          </div>
+          <RunProgress progress={runProgress} state={runState} message={runMessage}
+            operation={runOperationLabel} elapsedMs={elapsedMs} structuredAvailable={structuredAvailable} />
           {isRunning && (
             <button className="quiet-button danger-text" onClick={() => void cancelOperation()} type="button">
               Stop worker
@@ -811,11 +828,6 @@ export function App() {
           >
             View logs
           </button>
-          {isRunning && (
-            <div className={`progress-track ${progressPercent === null ? "indeterminate" : ""}`}>
-              <span style={progressPercent === null ? undefined : { transform: `scaleX(${progressPercent / 100})` }} />
-            </div>
-          )}
         </section>
         <header className="page-head">
           <div>

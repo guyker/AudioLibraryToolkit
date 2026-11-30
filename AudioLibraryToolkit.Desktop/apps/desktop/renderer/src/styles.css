@@ -165,8 +165,22 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .safety-note { color: #80918a; font-size: 11px; }
 .danger-text { color: #e39686; border-color: rgba(203, 107, 88, .42); }
 
-.run-status { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 14px; min-height: 72px; padding: 14px 0; margin-bottom: 25px; border-bottom: 1px solid var(--line); background: var(--pine); }
-.run-status-copy { flex: 1; min-width: 0; }
+.run-status { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 14px; height: 76px; flex-shrink: 0; padding: 14px 0; margin-bottom: 25px; border-bottom: 1px solid var(--line); background: var(--pine); }
+.run-status-copy { flex: 1; min-width: 0; display: grid; grid-template-rows: repeat(2, 20px); gap: 4px; font-size: 12px; }
+.run-progress-row { display: flex; align-items: center; gap: 10px; min-width: 0; height: 20px; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+.progress-operation { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.progress-estimate, .progress-timing { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.progress-estimate { color: var(--brass); }
+.progress-summary, .progress-filename { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.run-progress-detail { color: var(--muted); }
+.run-progress-detail:focus-visible { outline: 2px solid var(--brass); outline-offset: -2px; }
+.progress-timing { color: var(--muted); margin-left: auto; font-size: 11px; }
+.progress-item-stage { flex: 0 1 auto; max-width: 36%; overflow: hidden; text-overflow: ellipsis; }
+.progress-activity { flex: 0 0 6px; height: 6px; border-radius: 50%; background: var(--brass); animation: activity 1.5s ease-in-out infinite alternate; }
+@keyframes activity { to { opacity: .35; } }
+@media (max-width: 1200px) { .phase-eta { display: none; } .progress-operation { display: none; } }
+@media (max-width: 960px) { .progress-timing { display: none; } .run-status { gap: 8px; } .run-progress-row { gap: 6px; } }
+@media (prefers-reduced-motion: reduce) { .progress-activity, .progress-track.indeterminate span { animation: none; } .progress-track span { transition: none; } }
 .run-status h2 { margin: 0 0 4px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .run-status p { margin: 0; color: var(--mist); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .status-mark { display: grid; place-items: center; width: 29px; height: 29px; flex: 0 0 29px; border: 1px solid var(--line); border-radius: 50%; color: #879790; font-size: 17px; }

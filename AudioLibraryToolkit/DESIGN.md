@@ -123,6 +123,14 @@ without overwriting newer configuration. The worker also accepts explicit duplic
 revalidated by the backend. Unspecified MP3 tag choices retain the configured `TagIssueResolution` policy.
 Quarantine requires active source library roots in `MediaDirectoryList` and does not update catalog JSON or databases.
 
+Workers advertise `progress.structured.v1` and attach typed snapshots to the existing progress event without changing
+v1 or removing informational messages. `RunLogging::ConfigureOperationProgress` resets request-local sequence, stage
+instances and weighted estimation; `PhaseProgress` supplies measured counters, phase timing, optional item detail and
+final stage states. The public protocol owns fields and fixed stage budgets. Estimates are monotonic and capped below
+100% until authoritative request success; elapsed time alone never advances them. Unknown work stays unknown, and
+nested-stage heartbeats cannot overwrite a newer active stage. These are client-neutral observations, not new safety,
+transaction, audio or matching policies.
+
 All worker operations are application capabilities independent of any client implementation. The native build,
 tests and installation require no client source, graphical environment or JavaScript runtime. The toolkit does not
 discover or load frontend modules. `AudioLibraryToolkitCore` is an internal static build target, not an installed
@@ -159,8 +167,9 @@ Menu actions log every active source library before preparation, and CLI command
 the current source library. Startup logs the absolute configuration path and notes that the file can be edited, including for
 help/version requests. `RunLogging` serializes transient progress with console log messages so warnings/errors
 end the progress line cleanly; transient redraws are not written to session logs or redirected output.
-Long phases use `RunLogging::PhaseProgress` (repair phases, conversion discovery/planning/execution, scan discovery and scan
-track collection): it logs the
+Long phases use `RunLogging::PhaseProgress` (conversion/repair preparation, execution and final verification;
+scan discovery, collection, library-wide metadata/decode and publication; duplicate loading, matching, comparison,
+reporting and quarantine; database staging, checkpoint and publication): it logs the
 phase start, redraws one line every second and whenever track detail changes when interactive, logs a snapshot every
 five seconds when redirected, and
 logs a final `[done]`/`[stopped]` line with counts, elapsed time and, when the total is known, an ETA. Scan metadata
