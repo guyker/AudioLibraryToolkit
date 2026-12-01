@@ -97,6 +97,19 @@ whole request fails with `duplicate-selection-invalid` before any change. A remo
 `duplicate-move-failed` and keeps the verified copy. Older backends ignore the action and only copy. Catalog JSON and
 databases are not updated; scan again after a move.
 The report shape is defined by the [duplicate-report v1 JSON Schema](../schemas/duplicate-report-v1.schema.json).
+Its optional group `albumDetails` field contains probe-time folder entries and track metadata; consumers must allow
+older reports without it, and partial details in stopped/failed reports. Each track's `current` is null when missing,
+otherwise it contains file bytes/duration/container, human-readable `audio` values (`unknown` is not known-equal),
+the audio stream count and scoped current tags. Its nullable `scan` uses the
+[catalog v2 record](../schemas/media-catalog-v2.schema.json#/$defs/mediaRecord): artwork descriptors, raw tag
+frames/encodings, integrity/findings and hashes there are explicitly scan-time evidence. No artwork image bytes or
+fresh audio/hash verification is included in `scan`. With optional `recursive: true`, `entries` covers every nested
+folder using album-relative paths, without following links; non-audio regular files include current `sha256` for
+content comparison. Inspection/hash failures fail the operation, not a success-shaped partial inventory.
+Optional `nestedTracks` contains current metadata for nested CD/bonus audio (`scan: null`), separate from the
+matcher tracks and never additional confidence or selection evidence. These tracks may be displayed by relative
+path with an explicit non-matcher label. Matcher-track alignment must use the direct pair's `trackPairs`, not
+filenames or transitive group membership. Older reports without `recursive: true` cover immediate entries only.
 
 ## Events
 

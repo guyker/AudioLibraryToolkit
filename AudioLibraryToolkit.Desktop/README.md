@@ -31,6 +31,15 @@ edit it. Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
 lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to
 `<output root>/removed-duplicates` (verified copy first; at least one album per group is always kept).
+After loading the report, Desktop can pre-check candidates using a configurable profile; each suggestion explains its
+evidence, and you can change selections before separately confirming a move. Weak matches, edition differences,
+incomplete evidence and unique companion files stay for review. The toolkit CLI/menu do not perform this automatic
+selection.
+The group list and individual groups collapse. **Match evidence & differences** separates matcher signals from
+report-snapshot tag/audio differences, unpaired tracks, and differing or album-only companion files. Expand a group's
+comparison to inspect aligned files, full tag differences, audio properties and scan-time artwork/integrity details
+side by side before selecting an edition.
+Recursive reports include nested CD/bonus tracks and SHA-256 differences for external artwork and companions.
 
 The UI owns interaction, not media-processing policy. It uses only a compatible installed executable at runtime;
 backend configuration, protocol validation, source protection and verified output installation remain authoritative.

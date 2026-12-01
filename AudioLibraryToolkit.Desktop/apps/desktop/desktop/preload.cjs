@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("audioLibrary", {
   getSettings: () => ipcRenderer.invoke("settings:get"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
+  getDuplicateSelectionProfiles: () => ipcRenderer.invoke("duplicates:selection-profiles:get"),
+  saveDuplicateSelectionProfiles: (profiles) =>
+    ipcRenderer.invoke("duplicates:selection-profiles:save", profiles),
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),

@@ -8,7 +8,7 @@ import type {
   WorkerOperationParameters,
   WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
-import type { BackendConfigurationSnapshot } from "./bridge";
+import type { BackendConfigurationSnapshot, DuplicateSelectionProfiles } from "./bridge";
 import { LogViewer } from "./LogViewer";
 import { RunProgress } from "./RunProgress";
 import { OperationFailure, type OperationFailureDetails } from "./OperationFailure";
@@ -25,13 +25,14 @@ import {
   type ConfigurationOption,
 } from "./configurationFields.mjs";
 import {
-  canSelectAlbum,
   duplicateFindParameters,
   duplicateMoveParameters,
   removedDuplicatesFolder,
-  selectedAlbumsInGroup,
   toggleAlbumSelection,
 } from "./duplicateReview.mjs";
+import { autoSelectDuplicateAlbums, type DuplicateSelectionProfile } from "./duplicateAutoSelect.mjs";
+import DuplicateGroups from "./DuplicateGroups";
+import { HelpTip } from "./HelpTip";
 import { subscribeToLogs } from "./logStream.mjs";
 
 type Screen = WorkerOperation | "settings";
@@ -243,6 +244,16 @@ export function App() {
   const [duplicateReport, setDuplicateReport] = useState<DuplicateReport | null>(null);
   const [selectedDuplicatePaths, setSelectedDuplicatePaths] = useState<string[]>([]);
   const [movedAlbums, setMovedAlbums] = useState<string[]>([]);
+  const [duplicateSelectionProfiles, setDuplicateSelectionProfiles] =
+    useState<DuplicateSelectionProfiles | null>(null);
+  const [savedDuplicateProfile, setSavedDuplicateProfile] = useState<DuplicateSelectionProfile | null>();
+  const activeDuplicateProfileId = savedDuplicateProfile?.id ?? "";
+  const [editingDuplicateProfileId, setEditingDuplicateProfileId] = useState("");
+  const [duplicateProfileMessage, setDuplicateProfileMessage] = useState("");
+  const [duplicateAutoSelection, setDuplicateAutoSelection] =
+    useState<ReturnType<typeof autoSelectDuplicateAlbums> | null>(null);
+  const [autoSelectedDuplicatePaths, setAutoSelectedDuplicatePaths] = useState<string[]>([]);
+  const [manuallyChangedDuplicatePaths, setManuallyChangedDuplicatePaths] = useState<string[]>([]);
   const [runState, setRunState] = useState<RunState>("idle");
   const [runMessage, setRunMessage] = useState("Choose an operation to begin.");
   const [runOutput, setRunOutput] = useState("");
@@ -259,6 +270,7 @@ export function App() {
   const activeModeRef = useRef<"preview" | "run">("run");
   const activeOperationRef = useRef<WorkerOperation | "initializeConfig" | null>(null);
   const activeReportPathRef = useRef("");
+  const pendingFind = useRef<{ profile: DuplicateSelectionProfile | null } | null>(null);
   const activeMovePathsRef = useRef<string[]>([]);
   const activeFeaturesRef = useRef<string[]>([]);
   const activeMoveOutputRef = useRef("");
@@ -292,6 +304,23 @@ export function App() {
         setConfigurationMessage("Choose or discover the backend, then use an existing configuration or create one from defaults.");
       }
     }).catch((error: unknown) => {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    });
+  }, []);
+
+  function showSavedDuplicateProfiles(value: DuplicateSelectionProfiles) {
+    const profile = value.profiles.find((item) => item.id === value.activeProfileId);
+    if (!profile) throw new Error("The active duplicate-selection profile does not exist.");
+    setSavedDuplicateProfile(profile);
+    setDuplicateSelectionProfiles(value);
+  }
+
+  useEffect(() => {
+    void window.audioLibrary.getDuplicateSelectionProfiles().then((value) => {
+      showSavedDuplicateProfiles(value);
+      setEditingDuplicateProfileId(value.activeProfileId);
+    }).catch((error: unknown) => {
+      setSavedDuplicateProfile(null);
       setErrorMessage(error instanceof Error ? error.message : String(error));
     });
   }, []);
@@ -350,15 +379,25 @@ export function App() {
             ]);
           }
           setSelectedDuplicatePaths((current) => current.filter((album) => !moved.includes(album)));
-        } else if (activeReportPathRef.current) {
+          setAutoSelectedDuplicatePaths((current) => current.filter((album) => !moved.includes(album)));
+          setManuallyChangedDuplicatePaths((current) => current.filter((album) => !moved.includes(album)));
+        } else if (activeReportPathRef.current && pendingFind.current) {
+          const find = pendingFind.current;
           void window.audioLibrary.readDuplicateReport(activeReportPathRef.current)
             .then((report) => {
+              if (pendingFind.current !== find) return;
+              const selection = find.profile ? autoSelectDuplicateAlbums(report, find.profile) : null;
               setDuplicateReport(report);
-              setSelectedDuplicatePaths([]);
+              setDuplicateAutoSelection(selection);
+              setAutoSelectedDuplicatePaths(selection?.selectedAlbums ?? []);
+              setSelectedDuplicatePaths(selection?.selectedAlbums ?? []);
+              setManuallyChangedDuplicatePaths([]);
               setMovedAlbums([]);
             })
             .catch((error: unknown) => {
-              setErrorMessage(error instanceof Error ? error.message : String(error));
+              if (pendingFind.current === find) {
+                setErrorMessage(error instanceof Error ? error.message : String(error));
+              }
             });
         }
       }
@@ -430,9 +469,13 @@ export function App() {
   }, [screen, inputPath, outputDirectory, options, tagIssueResolutions]);
 
   useEffect(() => {
+    pendingFind.current = null;
     setDuplicateReport(null);
     setSelectedDuplicatePaths([]);
     setMovedAlbums([]);
+    setDuplicateAutoSelection(null);
+    setAutoSelectedDuplicatePaths([]);
+    setManuallyChangedDuplicatePaths([]);
   }, [inputPath, options.reportPath]);
 
   const isRunning = runState === "running" && activeRequest.length > 0;
@@ -703,6 +746,7 @@ export function App() {
     activeRequestRef.current = requestId;
     activeModeRef.current = mode;
     activeOperationRef.current = selectedOperation;
+    pendingFind.current = selectedOperation === "duplicates" ? { profile: savedDuplicateProfile ?? null } : null;
     activeReportPathRef.current = selectedOperation === "duplicates" &&
       typeof parameters.reportPath === "string" ? parameters.reportPath : "";
     activeMovePathsRef.current = [];
@@ -739,6 +783,86 @@ export function App() {
   function setAlbumSelected(group: DuplicateReport["groups"][number], albumPath: string, checked: boolean) {
     setSelectedDuplicatePaths((current) =>
       toggleAlbumSelection(current, group, albumPath, checked, movedAlbums));
+    setAutoSelectedDuplicatePaths((current) => current.filter((path) => path !== albumPath));
+    setManuallyChangedDuplicatePaths((current) =>
+      current.includes(albumPath) ? current : [...current, albumPath]);
+  }
+
+  function applyDuplicateAutoSelection() {
+    if (!duplicateReport || !duplicateSelectionProfiles) return;
+    const profile = savedDuplicateProfile;
+    if (!profile) {
+      setErrorMessage("Choose a valid duplicate-selection profile first.");
+      return;
+    }
+    if (manuallyChangedDuplicatePaths.length > 0 && !window.confirm(
+      "Replace the current duplicate selections with this profile's suggestions?\n\n" +
+      "Manual checkbox changes will be cleared. No albums move until you confirm a separate move.")) return;
+    const selection = autoSelectDuplicateAlbums(duplicateReport, profile);
+    const staleAlbums = new Set(duplicateReport.groups
+      .filter((group) => group.albums.some((album) => movedAlbums.includes(album))).flatMap((group) => group.albums));
+    const candidates = selection.selectedAlbums.filter((album) => !staleAlbums.has(album));
+    setDuplicateAutoSelection(selection);
+    setAutoSelectedDuplicatePaths(candidates);
+    setSelectedDuplicatePaths(candidates);
+    setManuallyChangedDuplicatePaths([]);
+  }
+
+  function clearDuplicateAutoSelection() {
+    setSelectedDuplicatePaths((current) =>
+      current.filter((album) => !autoSelectedDuplicatePaths.includes(album)));
+    setAutoSelectedDuplicatePaths([]);
+  }
+
+  function resetDuplicateGroup(groupIndex: number) {
+    const group = duplicateReport?.groups[groupIndex];
+    const decisionGroup = duplicateAutoSelection?.groups[groupIndex];
+    if (!group || !decisionGroup || group.albums.some((album) => movedAlbums.includes(album))) return;
+    const selectedForGroup = Object.entries(decisionGroup.decisions)
+      .filter(([, decision]) => decision.action === "remove").map(([album]) => album);
+    setSelectedDuplicatePaths((current) => [
+      ...current.filter((album) => !group.albums.includes(album)), ...selectedForGroup,
+    ]);
+    setAutoSelectedDuplicatePaths((current) => [
+      ...current.filter((album) => !group.albums.includes(album)), ...selectedForGroup,
+    ]);
+    setManuallyChangedDuplicatePaths((current) => current.filter((album) => !group.albums.includes(album)));
+  }
+
+  async function selectDuplicateProfile(profileId: string) {
+    if (!duplicateSelectionProfiles ||
+        !duplicateSelectionProfiles.profiles.some((profile) => profile.id === profileId)) return;
+    const next = { ...duplicateSelectionProfiles, activeProfileId: profileId };
+    try {
+      const saved = await window.audioLibrary.saveDuplicateSelectionProfiles(next);
+      showSavedDuplicateProfiles(saved);
+      setDuplicateProfileMessage("Profile selected. Apply it to update the current suggestions.");
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function updateDuplicateProfile<K extends keyof DuplicateSelectionProfile>(
+    key: K,
+    value: DuplicateSelectionProfile[K],
+  ) {
+    setDuplicateSelectionProfiles((current) => current ? ({
+      ...current,
+      profiles: current.profiles.map((profile) =>
+        profile.id === editingDuplicateProfileId ? { ...profile, [key]: value } : profile),
+    }) : current);
+  }
+
+  async function saveDuplicateSelectionProfiles() {
+    if (!duplicateSelectionProfiles) return;
+    setDuplicateProfileMessage("");
+    try {
+      const saved = await window.audioLibrary.saveDuplicateSelectionProfiles(duplicateSelectionProfiles);
+      showSavedDuplicateProfiles(saved);
+      setDuplicateProfileMessage("Duplicate-selection profiles saved.");
+    } catch (error) {
+      setDuplicateProfileMessage(error instanceof Error ? error.message : String(error));
+    }
   }
 
   async function openAlbumFolders(albums: string[]) {
@@ -747,7 +871,8 @@ export function App() {
       try {
         await window.audioLibrary.openAlbumFolder(album);
       } catch (error) {
-        failures.push(error instanceof Error ? error.message : String(error));
+        failures.push((error instanceof Error ? error.message : String(error))
+          .replace(/^Error invoking remote method 'duplicates:open-album-folder': (?:Error: )?/, ""));
       }
     }
     if (failures.length > 0) setErrorMessage(failures.join(" "));
@@ -765,6 +890,10 @@ export function App() {
     if (!window.confirm(
       `Move ${albumPaths.length} selected album folder(s)` +
       `${groupNumber === undefined ? "" : ` from Group ${groupNumber} only`} out of your library?\n\n` +
+      `Selection: ${albumPaths.filter((album) => autoSelectedDuplicatePaths.includes(album) &&
+        !manuallyChangedDuplicatePaths.includes(album)).length} auto-suggested, ` +
+      `${albumPaths.filter((album) => !autoSelectedDuplicatePaths.includes(album) ||
+        manuallyChangedDuplicatePaths.includes(album)).length} manually selected.\n\n` +
       `Each album is copied to ${removedDuplicatesFolder(outputDirectory)} and the copy is verified ` +
       "before the original folder is removed from the library. At least one album is always kept in " +
       "each group. Catalog JSON and databases are not updated; scan again afterwards.")) {
@@ -784,6 +913,7 @@ export function App() {
     activeModeRef.current = "run";
     activeOperationRef.current = "duplicates";
     activeReportPathRef.current = "";
+    pendingFind.current = null;
     activeMovePathsRef.current = [...albumPaths];
     activeMoveOutputRef.current = outputDirectory;
     activeFeaturesRef.current = [];
@@ -918,7 +1048,7 @@ export function App() {
               <p>The desktop keeps its connection preferences separately. Backend settings are read and edited in place.</p>
             </div>
             <div className="settings-tabs" role="tablist" aria-label="Settings groups">
-              {["Backend connection", ...Object.keys(configurationGroups)].map((tab) => (
+              {["Backend connection", "Duplicate selection", ...Object.keys(configurationGroups)].map((tab) => (
                 <button
                   aria-selected={configurationTab === tab}
                   className={configurationTab === tab ? "active" : ""}
@@ -1003,6 +1133,84 @@ export function App() {
                   </p>
                 )}
               </div>
+            ) : configurationTab === "Duplicate selection" ? (
+              <div className="configuration-panel" role="tabpanel">
+                <div className="section-heading">
+                  <h3>Duplicate selection profiles</h3>
+                  <p>
+                    Profiles only suggest checkbox selections from the current report. They never move albums;
+                    every move still needs your confirmation. Weak matches, edition differences and unique
+                    companion files remain for review.
+                  </p>
+                </div>
+                {duplicateSelectionProfiles ? (
+                  <>
+                    <label className="field duplicate-profile-editor">
+                      <span>Profile to edit</span>
+                      <select value={editingDuplicateProfileId}
+                        onChange={(event) => setEditingDuplicateProfileId(event.target.value)}>
+                        {duplicateSelectionProfiles.profiles.map((profile) =>
+                          <option value={profile.id} key={profile.id}>{profile.name}</option>)}
+                      </select>
+                    </label>
+                    {duplicateSelectionProfiles.profiles.find((profile) =>
+                      profile.id === editingDuplicateProfileId) && (() => {
+                      const profile = duplicateSelectionProfiles.profiles.find((item) =>
+                        item.id === editingDuplicateProfileId)!;
+                      return (
+                        <div className="field-grid">
+                          <label className="field">
+                            <span>Format preference</span>
+                            <select value={profile.formatPreference}
+                              onChange={(event) => updateDuplicateProfile("formatPreference",
+                                event.target.value as DuplicateSelectionProfile["formatPreference"])}>
+                              <option value="lossless">Prefer lossless</option>
+                              <option value="mp3">Prefer MP3 (portable)</option>
+                              <option value="neutral">No format preference</option>
+                            </select>
+                          </label>
+                          <label className="field">
+                            <span>Minimum match confidence</span>
+                            <select value={profile.confidenceFloor}
+                              onChange={(event) => updateDuplicateProfile("confidenceFloor",
+                                event.target.value as DuplicateSelectionProfile["confidenceFloor"])}>
+                              <option value="strong">Strong or exact</option>
+                              <option value="exact">Exact only</option>
+                            </select>
+                          </label>
+                          <label className="field">
+                            <span>Minimum score difference (1–30)</span>
+                            <input type="number" min={1} max={30} step={1} value={profile.scoreMargin}
+                              onChange={(event) => updateDuplicateProfile("scoreMargin",
+                                Math.max(1, Math.min(30, Number(event.target.value) || 1)))} />
+                          </label>
+                          <CheckField label="Prefer albums with an external cover file"
+                            checked={profile.preferExternalArtwork}
+                            onChange={(value) => updateDuplicateProfile("preferExternalArtwork", value)} />
+                          <label className="field field-wide">
+                            <span>Protected library roots (one path per line)</span>
+                            <textarea rows={4} value={profile.protectedRoots.join("\n")}
+                              onChange={(event) => updateDuplicateProfile("protectedRoots",
+                                event.target.value.split(/\r?\n/).map((root) => root.trim()).filter(Boolean))} />
+                          </label>
+                        </div>
+                      );
+                    })()}
+                    <div className="configuration-actions">
+                      <button className="primary-button" type="button"
+                        onClick={() => void saveDuplicateSelectionProfiles()}>
+                        Save duplicate-selection profiles
+                      </button>
+                      <span className="safety-note">
+                        The quality-first, portable and best-tagged profiles are stored separately from backend
+                        configuration. Changes apply to suggestions when you select Apply profile.
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="configuration-note">Duplicate-selection profiles are still loading.</p>
+                )}
+              </div>
             ) : (
               <div className="configuration-panel" role="tabpanel">
                 <div className="section-heading">
@@ -1039,8 +1247,10 @@ export function App() {
                 )}
               </div>
             )}
-            {(configurationMessage || settingsMessage) && (
-              <p className="inline-message" role="status">{configurationMessage || settingsMessage}</p>
+            {(configurationMessage || settingsMessage || duplicateProfileMessage) && (
+              <p className="inline-message" role="status">
+                {configurationMessage || settingsMessage || duplicateProfileMessage}
+              </p>
             )}
           </section>
         ) : (
@@ -1151,106 +1361,26 @@ export function App() {
                 </div>
               )}
               {selectedOperation === "duplicates" && duplicateReport && (
-                <section className="tag-resolution duplicate-review">
-                  <div className="section-heading">
-                    <h3>Duplicate groups</h3>
-                    <p>
-                      {duplicateReport.statistics.pairsReported ?? 0} matching pair(s) in {duplicateReport.groups.length} group(s).
-                      Open the folders to compare the editions, then select the albums to remove. Selected albums are moved
-                      to the removed-duplicates folder in your output directory after a verified copy. At least one album in
-                      each group is always kept.
-                    </p>
-                  </div>
-                  {duplicateReport.groups.length === 0 ? (
-                    <p className="inline-message">No duplicate groups were found.</p>
-                  ) : (
-                    <>
-                      <div className="duplicate-groups">
-                        {duplicateReport.groups.map((group, groupIndex) => {
-                          const groupSelection = selectedAlbumsInGroup(group, selectedDuplicatePaths, movedAlbums);
-                          return (
-                          <article className="duplicate-group" key={groupIndex}>
-                            <div className="duplicate-group-head">
-                              <h4>Group {groupIndex + 1}</h4>
-                              <div className="duplicate-group-actions">
-                                <button
-                                  className="quiet-button compact-button"
-                                  onClick={() => void openAlbumFolders(group.albums)}
-                                  type="button"
-                                >
-                                  Open all folders
-                                </button>
-                                <button
-                                  className="quiet-button compact-button"
-                                  aria-label={`Move ${groupSelection.length} selected from Group ${groupIndex + 1} only`}
-                                  disabled={isRunning || groupSelection.length === 0 || !outputDirectory.trim()}
-                                  onClick={() => void moveSelectedAlbums(groupSelection, groupIndex + 1)}
-                                  type="button"
-                                >
-                                  Move {groupSelection.length} selected in this group
-                                </button>
-                              </div>
-                            </div>
-                            <div className="duplicate-albums">
-                              {group.albums.map((album) => (
-                                <div className="duplicate-album" key={album}>
-                                  <label className="duplicate-album-choice">
-                                    <input
-                                      type="checkbox"
-                                      checked={selectedDuplicatePaths.includes(album)}
-                                      disabled={isRunning ||
-                                        !canSelectAlbum(group, album, selectedDuplicatePaths, movedAlbums)}
-                                      onChange={(event) => setAlbumSelected(group, album, event.target.checked)}
-                                    />
-                                    <span>{album}</span>
-                                  </label>
-                                  <div className="duplicate-album-actions">
-                                    {movedAlbums.includes(album) && (
-                                      <small className="copied-label">Moved out of library</small>
-                                    )}
-                                    <button
-                                      className="quiet-button compact-button"
-                                      aria-label={`Open folder ${album}`}
-                                      onClick={() => void openAlbumFolders([album])}
-                                      type="button"
-                                    >
-                                      Open folder
-                                    </button>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                            <div className="duplicate-pairs">
-                              {group.pairs.map((pair, pairIndex) => (
-                                <div className="duplicate-pair" key={`${pair.album1}-${pair.album2}-${pairIndex}`}>
-                                  <strong>{pair.confidence}</strong>
-                                  <span>{pair.album1} matches {pair.album2}</span>
-                                  {pair.evidence.length > 0 && <small>{pair.evidence.join("; ")}</small>}
-                                </div>
-                              ))}
-                            </div>
-                          </article>
-                          );
-                        })}
-                      </div>
-                      <div className="form-actions">
-                        <button
-                          className="primary-button"
-                          disabled={isRunning || selectedDuplicatePaths.length === 0 || !outputDirectory.trim()}
-                          onClick={() => void moveSelectedAlbums()}
-                          type="button"
-                        >
-                          Move {selectedDuplicatePaths.length} selected
-                        </button>
-                        <span className="safety-note">
-                          {outputDirectory.trim()
-                            ? `Moves the selected albums from the library to ${removedDuplicatesFolder(outputDirectory)}. Each copy is verified before the original is removed.`
-                            : "Set the output directory (OutDirectory) in Settings > Library & paths to store moved albums."}
-                        </span>
-                      </div>
-                    </>
-                  )}
-                </section>
+                <DuplicateGroups
+                  key={duplicateReport.groups.map((group) => group.albums.join("\n")).join("\n\n")}
+                  report={duplicateReport}
+                  selected={selectedDuplicatePaths}
+                  moved={movedAlbums}
+                  autoSelected={autoSelectedDuplicatePaths}
+                  manuallyChanged={manuallyChangedDuplicatePaths}
+                  selection={duplicateAutoSelection}
+                  profiles={duplicateSelectionProfiles?.profiles ?? []}
+                  activeProfileId={activeDuplicateProfileId}
+                  isRunning={isRunning}
+                  outputDirectory={outputDirectory}
+                  onSelect={setAlbumSelected}
+                  onOpen={openAlbumFolders}
+                  onMove={moveSelectedAlbums}
+                  onProfileChange={(profileId) => void selectDuplicateProfile(profileId)}
+                  onApplyAutoSelection={applyDuplicateAutoSelection}
+                  onClearAutoSelection={clearDuplicateAutoSelection}
+                  onResetGroup={resetDuplicateGroup}
+                />
               )}
               {selectedOperation === "repair" && (
                 <div className="field-grid">
@@ -1273,7 +1403,9 @@ export function App() {
                 <div className="notice-line"><span className="notice-mark">i</span> Imports update the library database transactionally; existing legacy databases are left untouched.</div>
               )}
               <div className="form-actions">
-                <button className="primary-button" disabled={isRunning} onClick={() => void startOperation()} type="button">
+                <button className="primary-button" disabled={isRunning ||
+                  (selectedOperation === "duplicates" && !!reportPath.trim() && savedDuplicateProfile === undefined)}
+                  onClick={() => void startOperation()} type="button">
                   {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair") && !previewReady
                     ? "Preview operation"
                     : metadata?.verb ?? "Start operation"}
@@ -1331,23 +1463,6 @@ function PathField({ label, value, placeholder, onChange, onBrowse, browseLabel,
         <button className="browse-button" onClick={onBrowse} type="button">{browseLabel}</button>
       </div>
     </div>
-  );
-}
-
-function HelpTip({ id, label, text }: { id: string; label: string; text: string }) {
-  return (
-    <span className="help-tip">
-      <button
-        type="button"
-        className="help-button"
-        aria-label={`About ${label}`}
-        aria-describedby={id}
-        onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.blur(); }}
-      >
-        ?
-      </button>
-      <span className="help-bubble" role="tooltip" id={id}>{text}</span>
-    </span>
   );
 }
 

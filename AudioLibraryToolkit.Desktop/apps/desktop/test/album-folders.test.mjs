@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createAlbumFolderGate } from "../desktop/album-folders.mjs";
+import { createAlbumFolderGate, openReportedAlbumFolder } from "../desktop/album-folders.mjs";
 
 async function withLibrary(run) {
   const root = await mkdtemp(path.join(tmpdir(), "audio-ui-albums-"));
@@ -15,6 +15,35 @@ async function withLibrary(run) {
 }
 
 const reportOf = (...albums) => ({ groups: [{ albums }] });
+
+test("Windows shell receives ordinary local and UNC paths after report authorization", {
+  skip: process.platform !== "win32",
+}, async () => {
+  for (const [reported, expected] of [
+    ["\\\\?\\C:\\Music\\音楽 [edition]\\", "C:\\Music\\音楽 [edition]\\"],
+    ["\\\\?\\UNC\\server\\music\\Album", "\\\\server\\music\\Album"],
+    ["C:/Music/Album", "C:\\Music\\Album"],
+  ]) {
+    const gate = createAlbumFolderGate(async () => ({ isDirectory: () => true }));
+    gate.remember(reportOf(reported));
+    let opened;
+    await openReportedAlbumFolder(gate, reported, async (folder) => { opened = folder; return ""; }, "win32");
+    assert.equal(opened, expected);
+    await assert.rejects(openReportedAlbumFolder(gate, "C:\\unlisted", async () => {
+      assert.fail("Unlisted paths must not reach the shell");
+    }, "win32"));
+  }
+});
+
+test("folder launch errors include the path, OS reason and recovery instead of only Failed to open path", async () => {
+  await withLibrary(async (root) => {
+    const gate = createAlbumFolderGate();
+    gate.remember(reportOf(root));
+    await assert.rejects(openReportedAlbumFolder(gate, root, async () => "Failed to open path"),
+      (error) => error.message.includes(root) && error.message.includes("Failed to open path") &&
+        error.message.includes("file manager"));
+  });
+});
 
 test("no folder can be opened before a duplicate report was read", async () => {
   await withLibrary(async (root) => {

@@ -29,11 +29,60 @@ export interface DuplicateReviewPair {
   album2: string;
   confidence: string;
   evidence: string[];
+  trackPairs?: { track1: string; track2: string; method: string }[];
+  unmatchedTracks?: string[];
+}
+
+export interface DuplicateTrackScan {
+  file: { sizeBytes: number; format: string; modifiedUtc?: string };
+  technical: { flacMd5?: string; tagVendor?: string };
+  rawTags: {
+    scope: string; key: string; value: string; ordinal: number;
+    frame?: string; description?: string; language?: string; encoding?: number;
+  }[];
+  pictures: {
+    type?: number; mime?: string; description?: string;
+    width?: number; height?: number; sizeBytes: number;
+  }[];
+  integrity: {
+    status: string; decodeErrors: number; error?: string;
+    pcmSha256?: string; fileSha256?: string; flacMd5Matches?: boolean;
+  };
+  findings: { code: string; severity: string; confidence: string; evidence: string }[];
+  support: { tags: string; nativeInventory: string };
+}
+
+export interface DuplicateTrackDetails {
+  path: string;
+  name: string;
+  status: "readable" | "changed" | "missing";
+  current: {
+    sizeBytes: number;
+    durationSeconds: number | null;
+    container: string | null;
+    audio: Record<string, string>;
+    audioStreamCount: number;
+    tags: { scope: "format" | "audio"; key: string; value: string }[];
+  } | null;
+  scan: DuplicateTrackScan | null;
+}
+
+export interface DuplicateAlbumDetails {
+  albumPath: string;
+  currentTrackCount: number;
+  recursive?: boolean;
+  nestedTracks?: DuplicateTrackDetails[];
+  entries: {
+    name: string; kind: "file" | "directory" | "link" | "other";
+    sizeBytes: number | null; modifiedUtc: string | null; sha256?: string;
+  }[];
+  tracks: DuplicateTrackDetails[];
 }
 
 export interface DuplicateReviewGroup {
   albums: string[];
   pairs: DuplicateReviewPair[];
+  albumDetails?: DuplicateAlbumDetails[];
 }
 
 export interface DuplicateReport {

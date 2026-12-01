@@ -540,7 +540,7 @@ mistaken for audio; additional audio streams are explicitly warned.
 `DuplicateComparison::DescribeAlbum` provides a group recap adjacent to review: menu-aligned album numbers,
 current release/artist/date/edition/label/catalog/identifier tag variants, track counts, format/resolution variants,
 duration/bytes over readable scanned tracks, and scan-only artwork/integrity/findings inventories.
-Other immediate files/folders are listed as uncompared companions; no recursive or non-audio content comparison is
+In the console recap, other immediate files/folders are listed as uncompared companions; no recursive or non-audio content comparison is
 implied, even though a whole-folder quarantine copy includes them.
 The recap repeats each direct pair's confidence, rationale, coverage and hash agreement without repeating track
 details. Exact confidence means equal stored FLAC MD5s, not byte-identical files or fresh decoded-audio verification.
@@ -557,6 +557,20 @@ The CLI operation remains noninteractive and read-only; folders are opened only 
 sibling `.partial` and atomic no-overwrite publication; an
 existing report or a path inside any source library is refused. Report generation fails for legacy input without a
 trusted library root, and a failed or stopped run still records its status.
+Groups optionally carry `albumDetails`, serialized by `DuplicateComparison::AlbumDetailsJson` from the same
+read-only re-probes used for console comparison. Report generation additionally inventories every nested directory
+without following links, using album-relative entry names/types/sizes/available modification times.
+Non-audio regular files carry freshly read SHA-256 for companion-content comparison. Inspection/hash errors fail
+the operation rather than claiming a complete snapshot. Scanned track paths retain readable/changed/missing status.
+`current` contains probe-time file size, duration, container, first-audio properties/count and separately scoped
+container/audio tags; `scan` is the original v2 catalog record, or null for legacy input. Pictures, native tag
+frames/encodings, hashes, integrity and findings in `scan` remain scan-time evidence, not fresh verification.
+Added immediate audio remains an unprobed folder entry. Optional `recursive: true` and `nestedTracks` distinguish
+full inventories from older immediate-only reports. Nested CD/bonus audio is probed with bounded metadata workers
+without extra signal analysis; its `scan` is null. It is comparison-only, not added to candidate matching, confidence,
+or removal authorization. Consumers may align nested tracks by relative path only when labelled as such, never as
+matcher evidence. Console-only runs do not perform this extra recursive inspection.
+Stopped/failed reports may contain details only for albums already probed. Older reports omit the optional field.
 Menu option 3 warns about overlapping active libraries, opens only the current group's folders and calls
 `DuplicateReview::ReviewGroup` after the group's pairs: Enter/`CONTINUE` advances, `STOP` or EOF ends review, and an
 album number selects that whole album folder for quarantine while more than one album remains. The group displays

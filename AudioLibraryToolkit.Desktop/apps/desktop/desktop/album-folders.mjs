@@ -24,3 +24,16 @@ export function createAlbumFolderGate(statPath = stat) {
     },
   };
 }
+
+export async function openReportedAlbumFolder(gate, albumPath, openPath, platform = process.platform) {
+  const folder = await gate.resolve(albumPath);
+  // Filesystem namespace paths work with stat, but Windows Shell does not accept their prefixes.
+  const shellFolder = platform === "win32"
+    ? path.win32.normalize(folder.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, ""))
+    : folder;
+  const failure = await openPath(shellFolder);
+  if (failure) {
+    throw new Error(`Could not open album folder "${shellFolder}". ${failure}. ` +
+      "Paste this path into your file manager. If it is unavailable or was moved, refresh the duplicate report.");
+  }
+}

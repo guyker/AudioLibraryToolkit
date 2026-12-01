@@ -1,6 +1,7 @@
 #include "DuplicateComparison.h"
 
 #include "CommonUtils.h"
+#include "MediaRecordJson.h"
 
 #include <algorithm>
 #include <cctype>
@@ -242,6 +243,95 @@ std::string storedHashRelation(const MediaTrack& first, const MediaTrack& second
     if (!left || left->empty() || !right || right->empty()) return "unavailable";
     return *left == *right ? "equal" : "different";
 }
+}
+
+std::string DuplicateComparison::AlbumDetailsJson(const MediaAlbum& album, const AlbumSnapshot& snapshot)
+{
+    validateSnapshot(album, snapshot);
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    const auto text = [&](const std::string& value) {
+        writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
+    };
+    writer.StartObject();
+    writer.Key("albumPath"); text(CommonUtils::path_to_utf8(album.path.path()));
+    writer.Key("currentTrackCount"); writer.Uint64(snapshot.currentCount);
+    writer.Key("recursive"); writer.Bool(snapshot.recursive);
+    writer.Key("entries"); writer.StartArray();
+    for (const auto& entry : snapshot.entries) {
+        writer.StartObject();
+        writer.Key("name"); text(CommonUtils::path_to_utf8(entry.name));
+        writer.Key("kind"); text(entry.kind);
+        writer.Key("sizeBytes");
+        if (entry.sizeBytes) writer.Uint64(*entry.sizeBytes); else writer.Null();
+        writer.Key("modifiedUtc");
+        if (entry.modifiedUtc) text(*entry.modifiedUtc); else writer.Null();
+        if (entry.sha256) { writer.Key("sha256"); text(*entry.sha256); }
+        writer.EndObject();
+    }
+    writer.EndArray();
+    const auto writeTrack = [&](const MediaTrack& scanned, const MediaTrack* current, const char* status) {
+        writer.StartObject();
+        writer.Key("path"); text(CommonUtils::path_to_utf8(album.path.path() / scanned.trackPath));
+        writer.Key("name"); text(CommonUtils::path_to_utf8(scanned.trackPath));
+        writer.Key("status");
+        writer.String(status);
+        writer.Key("current");
+        if (current) {
+            writer.StartObject();
+            writer.Key("sizeBytes"); writer.Uint64(current->fs_fileSize);
+            writer.Key("durationSeconds");
+            if (const auto value = duration(*current)) writer.Double(*value); else writer.Null();
+            writer.Key("container");
+            if (current->formatInfo.format.format_name) text(*current->formatInfo.format.format_name);
+            else writer.Null();
+            writer.Key("audio"); writer.StartObject();
+            for (const auto& [key, value] : properties(*current)) {
+                writer.Key(key.data(), static_cast<rapidjson::SizeType>(key.size())); text(value);
+            }
+            writer.EndObject();
+            writer.Key("audioStreamCount");
+            writer.Uint64(std::ranges::count_if(current->formatInfo.streams,
+                [](const Stream& stream) { return stream.codec_type == "audio"; }));
+            writer.Key("tags"); writer.StartArray();
+            const auto tags = [&](const std::optional<JsonUtils::Tags>& values, const char* scope) {
+                if (!values) return;
+                for (const auto& [key, value] : *values) {
+                    writer.StartObject();
+                    writer.Key("scope"); writer.String(scope);
+                    writer.Key("key"); text(key);
+                    writer.Key("value"); text(value);
+                    writer.EndObject();
+                }
+            };
+            tags(current->formatInfo.format.tags, "format");
+            if (const auto* stream = audioStream(*current)) tags(stream->tags, "audio");
+            writer.EndArray();
+            writer.EndObject();
+        }
+        else writer.Null();
+        writer.Key("scan");
+        if (scanned.catalogRecord) {
+            rapidjson::Document record;
+            record.Parse(SerializeMediaRecord(*scanned.catalogRecord).c_str());
+            if (record.HasParseError()) throw std::runtime_error("Cannot serialize duplicate scan evidence.");
+            record.Accept(writer);
+        }
+        else writer.Null();
+        writer.EndObject();
+    };
+    writer.Key("tracks"); writer.StartArray();
+    for (std::size_t i = 0; i < album.trackList.size(); ++i) {
+        const auto& current = snapshot.tracks[i];
+        writeTrack(album.trackList[i], current ? &*current : nullptr, !current ? "missing" :
+            std::ranges::find(snapshot.changedTracks, i) != snapshot.changedTracks.end() ? "changed" : "readable");
+    }
+    writer.EndArray();
+    writer.Key("nestedTracks"); writer.StartArray();
+    for (const auto& track : snapshot.nestedTracks) writeTrack(track, &track, "readable");
+    writer.EndArray();
+    writer.EndObject();
+    return { buffer.GetString(), buffer.GetSize() };
 }
 
 std::string DuplicateComparison::DescribeAlbum(

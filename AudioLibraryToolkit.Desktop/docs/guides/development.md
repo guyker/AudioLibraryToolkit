@@ -30,6 +30,9 @@ Builds go to `apps/desktop/build` and `packages/worker-client/dist`; dependencie
 The Node client package has no renderer/Electron dependency. Its own tests run through the module's `npm test`.
 Use generated fixtures and a separately staged backend for integration; never point tests at a user's library.
 
+After `npm run build`, `npm run test:duplicate-ui --workspace @audio-library/desktop` exercises Find in a hidden
+Electron window. It uses generated reports and a mock worker bridge, not an installed toolkit or a media library.
+
 The optional client integration check accepts executable paths, not backend source. It creates and removes its own
 short FLAC fixture, checks setup/handshake and non-mutating repair requests, and verifies launch errors:
 

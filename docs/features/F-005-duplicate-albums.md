@@ -37,7 +37,7 @@ printed without truncating values; equal tags are counted rather than repeatedly
 warned; artwork is not treated as audio.
 Scan-only artwork descriptors, integrity statuses/errors and findings are summarized separately from current probes.
 Changed/missing/added files trigger a rescan warning; added tracks remain uncompared.
-Other immediate files/folders (such as artwork, booklets and nested discs) are listed as uncompared; inspect them
+In the console recap, other immediate files/folders (such as artwork, booklets and nested discs) are listed as uncompared; inspect them
 before a whole-folder quarantine copy.
 Unknown values are not proof of equality. Exact confidence means equal stored FLAC MD5s, not byte-identical files or
 fresh verification. Higher bitrate/resolution/size or a lossless format does not establish original source quality.
@@ -50,6 +50,12 @@ inconsistent fragments fail the operation. Legacy batches without a manifest ID 
 or once for the current group in the menu, the folders are opened in the file manager. `--report <file>` writes a
 [version 1 JSON report](../schemas/duplicate-report-v1.schema.json) with statistics, aliases, groups, evidence and
 track pairings; an existing file is never overwritten.
+Optional per-group `albumDetails` expose the same current metadata and a recursive folder inventory to report
+consumers: full scoped tag values, audio/file properties, missing/changed track flags and the original scan records
+for artwork descriptors, raw native tags and integrity/hash findings. Reports additionally probe nested CD/bonus
+tracks for comparison only (not matching/confidence) and hash non-audio regular files for exact companion-content
+comparison. Links are listed but not followed. No artwork bytes or fresh audio integrity verification is included.
+Older immediate-only reports and reports without details remain usable for basic review.
 The report must be outside every source library. Legacy input without trusted library-root metadata cannot be reported.
 
 Menu JSON inputs come from `OutDirectory/catalog-json/<mediaName>`. If that library directory is absent, the menu
@@ -111,7 +117,9 @@ catalog JSON and databases are not rewritten, so scan again after a move.
 - [ ] Missing, extra, or modified manifest-marked batches and missing/corrupt referenced archives fail before matching.
 - [ ] Menu option 3 accepts multiple libraries with separate manifests and rejects a missing or changed batch in either library before matching.
 - [ ] Unreadable re-probed tracks fail the command rather than producing a successful comparison.
-- [ ] Compilations with the same track artists and different filename order remain candidates; nested album tracks are not included in their parent comparison.
+- [ ] Compilations with the same track artists and different filename order remain candidates; nested album tracks do not affect parent matcher evidence.
+- [ ] Recursive reports include deep artwork paths with current SHA-256 and nested CD/bonus metadata without changing matcher tracks.
+- [ ] Failed nested inspection reports failure and leaves all source files unchanged; directory links are never traversed.
 - [ ] If source track counts have changed since scanning (including an empty folder), comparison reports the mismatch without crashing or changing files.
 - [ ] Renamed or added tracks are not substituted for cataloged tracks; a missing track does not shift later comparisons.
 - [ ] Console recap album numbers match the menu; coverage and scan-only evidence are distinct from current properties.
@@ -136,6 +144,7 @@ catalog JSON and databases are not rewritten, so scan again after a move.
       every album of a group without changing anything, and keeps the verified copy when source removal fails.
 
 ## Known limitations
+- Detailed reports are snapshots at Find time, not live folder browsers; artwork is described, not visually compared.
 - Menu results are logged only; CLI and worker clients can write a JSON report.
 - Stored FLAC MD5s are trusted as recorded; they are not re-verified by decoding. No acoustic fingerprinting.
 - Requires the source folders recorded in JSON to still exist.

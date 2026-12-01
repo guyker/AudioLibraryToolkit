@@ -3,8 +3,9 @@ id: UI-K-004
 kind: decision
 title: "Move confirmed duplicate selections out of the library"
 area: [Desktop]
-status: active
+status: superseded
 supersedes: [UI-K-001, UI-K-002]
+superseded_by: UI-K-005
 created: 2026-11-30
 reviewed: 2026-11-30
 cites:

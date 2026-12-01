@@ -12,8 +12,9 @@ console wording are not APIs.
 | Component | Location | Responsibility |
 |---|---|---|
 | Renderer | `apps/desktop/renderer/src/App.tsx` | Operation forms, previews, results, tag choices, settings editors and duplicate review; request/selection and settings-patch rules live in UI-independent `duplicateReview.mjs` and `configurationEditor.mjs`; the Settings tabs, control types, allowed values and tooltip text for every backend setting live in `configurationFields.mjs` |
+| Duplicate comparison and suggestions | `apps/desktop/renderer/src/DuplicateGroups.tsx`, `duplicateComparison.mjs`, `duplicateAutoSelect.mjs` | Lazy, collapsible group/pair/track presentation; report-only scoring and pre-check suggestions with per-album explanations |
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
-| Main process | `apps/desktop/desktop/main.mjs` | Settings, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
+| Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
 
 ```mermaid
@@ -69,20 +70,56 @@ Blank MP3 choices preserve the backend's configured tag policy.
 
 Duplicate reports are accepted only as regular files no larger than 20 MiB with supported schema/group/pair fields.
 **Find** is report-only: its request carries no `duplicateQuarantinePaths`, so earlier checkbox selections are never
-re-sent, and the report stays visible afterwards, also after a move (UI-K-004). The main process remembers the
+re-sent, and the report stays visible afterwards, also after a move (UI-K-005). The main process remembers the
 albums of the latest validated report; **Open folder**/**Open all folders** (`duplicates:open-album-folder`) open only
-those existing directories through the shell, so the renderer cannot open arbitrary paths.
+those existing directories through the shell, so the renderer cannot open arbitrary paths. Authorization and stat
+use the original report path; Windows namespace prefixes (`\\?\` and `\\?\UNC\`) are removed only for the shell
+launch. Shell failures name the path and include the OS reason and a file-manager/refresh workaround.
 Users select individual albums, keep at least one per group (albums already moved count as marked), and confirm the
-move (`moveSelectedAlbums`, UI-K-004), which names its destination `<output-root>/removed-duplicates`. Only then are the
+move (`moveSelectedAlbums`, UI-K-005), which names its destination `<output-root>/removed-duplicates`. Only then are the
 paths sent as a separate `duplicates` request with `duplicateSelectionAction: "move"` (`duplicateMoveParameters`). This
 is the only Desktop action that changes a source library: the backend copies and verifies each album before removing
 the original and refuses a request that would empty a group. Catalog JSON and databases are unchanged; the user scans
 again afterwards. If the run's ready event lacks `duplicates.move.v1`, the older backend only copied to `quarantine`
 and the result says so instead of reporting a move. A failed move shows that some albums may already be moved.
-The UI does not choose a preferred edition or authorize unspecified paths. Backend revalidation is authoritative.
+Find captures its saved selection profile when the search starts. Once the validated report is loaded,
+`duplicateAutoSelect.mjs#autoSelectDuplicateAlbums` pre-checks eligible albums without an Apply step.
+If the profile cannot be loaded, the report remains available for manual review.
+Profiles are stored in the separate, version-1 `duplicate-selection-profiles.json` file in Electron user data, not in
+`ui-settings.json` or backend configuration. The user can set format preference (lossless, MP3 or neutral), confidence
+floor, score margin, external-cover preference and protected roots, then choose a profile for the current report.
+The scorer uses only report evidence already retained by the Desktop reader. It requires direct high-confidence
+pairings with complete track coverage, matching album/artist identity and same-edition evidence; weak matches,
+different dates/release IDs/edition markers, user-data tags, incomplete/changed tracks, linked entries, material
+matched-track duration differences, differing channel/resolution profiles and uncertain audio evidence remain for
+manual review. Candidate-only companion files also block automatic pre-selection. Audio preference ranks before the
+report-derived metadata score; metadata cannot reverse the chosen quality tier, and the configured margin must still
+be met. Reported clipping and sample-count findings affect quality evidence. Unknown data contributes no score. The
+result names the profile and explains each decision;
+manual checkbox edits are tracked separately and a profile re-application requires confirmation when those edits
+would be replaced. Clearing suggestions leaves manual selections intact. Auto-selection is not move authorization:
+the existing explicit move confirmation, output destination and backend revalidation remain authoritative (UI-K-005).
+The UI does not authorize unspecified paths. Toolkit CLI/menu behavior remains without automatic ranking.
 Each group has a move button restricted to its selected, not-yet-moved albums; the global move button still sends all
 selected albums. Both share the same confirmation and worker request flow. Completing a group move clears only its
 submitted selections, preserving selections in other groups.
+The entire group list is collapsible, with individual groups collapsed initially. Expanding a group mounts its
+album summaries and selection controls; file comparison and each track's detail table expand independently.
+Selections remain in `App` so collapsing any level cannot change removal choices. Only direct reported pairs can
+be selected for side-by-side comparison; rows follow `trackPairs`, with unpaired tracks shown explicitly instead of
+guessing by filename or order. The detailed folder list displays file sizes, durations, codec and modification time;
+recursive reports also include nested CD/bonus tracks aligned by relative path, explicitly not matcher evidence.
+Artwork/companion entries use full album-relative paths; only current SHA-256 equality claims equal file content.
+The expandable match-evidence section also reports per-track tag/audio differences, unpaired tracks and differing
+or album-only companions. Missing, different and unknown values are distinguished; nested tracks are only aligned
+by relative path and are not represented as matcher evidence. Links are listed but never followed. Old
+immediate-only reports show a rerun notice rather than implying full coverage.
+The report reader validates optional `albumDetails` and retains pairings; old reports show a clear update/rerun notice.
+Current scoped tags retain spelling, empty values and full text. Track tables default to differences and unknowns,
+with a switch to all fields. Unknowns never count as equal. Artwork MIME/dimensions/type/bytes, native tag
+frames/encodings, stored hashes, integrity and findings are explicitly scan-time evidence, not image content or
+fresh verification. Changed/missing/added tracks advise rescanning. Report data is rendered as text, not HTML or
+file URLs; no new renderer filesystem or arbitrary-path access is added.
 
 Worker startup/version/parse failures and termination without completion must not look successful. Cancellation
 terminates the worker; already installed outputs may remain. Do not imply transactional rollback.

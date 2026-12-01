@@ -3,20 +3,10 @@
   "title": "AudioLibraryToolkit duplicate report v1",
   "description": "Schema for the report written by the duplicates operation.",
   "type": "object",
-  "required": [
-    "schemaVersion",
-    "status",
-    "statistics",
-    "aliases",
-    "groups"
-  ],
+  "required": ["schemaVersion", "status", "statistics", "aliases", "groups"],
   "properties": {
-    "schemaVersion": {
-      "const": 1
-    },
-    "status": {
-      "enum": ["completed", "stopped", "failed"]
-    },
+    "schemaVersion": { "const": 1 },
+    "status": { "enum": ["completed", "stopped", "failed"] },
     "statistics": {
       "type": "object",
       "required": [
@@ -68,6 +58,11 @@
         "type": "object",
         "required": ["albums", "pairs"],
         "properties": {
+          "albumDetails": {
+            "type": "array",
+            "description": "Optional current probe/folder snapshots with explicitly scan-time catalog evidence. Older producers omit this field. Failed/stopped reports may contain only the albums already probed.",
+            "items": { "$ref": "#/$defs/albumDetails" }
+          },
           "albums": {
             "type": "array",
             "items": { "type": "string", "minLength": 1 }
@@ -76,20 +71,11 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": [
-                "album1",
-                "album2",
-                "confidence",
-                "evidence",
-                "trackPairs",
-                "unmatchedTracks"
-              ],
+              "required": ["album1", "album2", "confidence", "evidence", "trackPairs", "unmatchedTracks"],
               "properties": {
                 "album1": { "type": "string", "minLength": 1 },
                 "album2": { "type": "string", "minLength": 1 },
-                "confidence": {
-                  "enum": ["exact", "strong", "probable", "partial"]
-                },
+                "confidence": { "enum": ["exact", "strong", "probable", "partial"] },
                 "evidence": {
                   "type": "array",
                   "items": { "type": "string" }
@@ -120,5 +106,92 @@
       }
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "albumDetails": {
+      "type": "object",
+      "required": ["albumPath", "currentTrackCount", "entries", "tracks"],
+      "properties": {
+        "albumPath": { "type": "string", "minLength": 1 },
+        "currentTrackCount": { "type": "integer", "minimum": 0 },
+        "recursive": { "type": "boolean", "description": "True when all nested directories were inspected without following links." },
+        "nestedTracks": {
+          "type": "array",
+          "description": "Current nested audio metadata for comparison only; never additional matcher evidence.",
+          "items": { "$ref": "#/$defs/albumDetails/properties/tracks/items" }
+        },
+        "entries": {
+          "type": "array",
+          "description": "Album-relative paths. With recursive=true includes all nested entries; links are not followed. Non-audio regular files include current SHA-256.",
+          "items": {
+            "type": "object",
+            "required": ["name", "kind", "sizeBytes", "modifiedUtc"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "kind": { "enum": ["file", "directory", "link", "other"] },
+              "sizeBytes": { "type": ["integer", "null"], "minimum": 0 },
+              "modifiedUtc": { "type": ["string", "null"] },
+              "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "name", "status", "current", "scan"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "status": { "enum": ["readable", "changed", "missing"] },
+              "current": {
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "object",
+                    "required": ["sizeBytes", "durationSeconds", "container", "audio", "audioStreamCount", "tags"],
+                    "properties": {
+                      "sizeBytes": { "type": "integer", "minimum": 0 },
+                      "durationSeconds": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+                      "container": { "type": ["string", "null"] },
+                      "audio": {
+                        "type": "object",
+                        "description": "Human-readable current technical values; unknown is not a known-equal value.",
+                        "additionalProperties": { "type": "string" }
+                      },
+                      "audioStreamCount": { "type": "integer", "minimum": 1 },
+                      "tags": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": ["scope", "key", "value"],
+                          "properties": {
+                            "scope": { "enum": ["format", "audio"] },
+                            "key": { "type": "string" },
+                            "value": { "type": "string" }
+                          },
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "scan": {
+                "description": "Original scan-time record, not a current artwork/hash/integrity verification. Null for legacy input.",
+                "oneOf": [
+                  { "type": "null" },
+                  { "$ref": "media-catalog-v2.schema.json#/$defs/mediaRecord" }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
 }

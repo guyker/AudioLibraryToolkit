@@ -3022,6 +3022,8 @@ class ConversionTests(unittest.TestCase):
         for album in albums:
             album.mkdir()
             (album / "track.flac").write_bytes(self.fixture.read_bytes())
+            (album / "cover.jpg").write_bytes(self.image)
+            (album / "booklet").mkdir()
 
         def source_snapshot():
             return {path.relative_to(worker_source): (path.is_dir(), path.stat().st_mtime_ns,
@@ -3039,6 +3041,14 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
         catalog = worker_output / "catalog-json" / "source-library"
         report_path = self.work / "duplicate-review.json"
+        # Added after scan: nested inspection must not depend on catalog presence or change match evidence.
+        for index, album in enumerate(albums):
+            (album / "booklet" / "art").mkdir()
+            (album / "booklet" / "art" / "back.jpg").write_bytes(self.image + bytes([index]))
+            (album / "CD2").mkdir()
+            (album / "CD2" / "bonus.flac").write_bytes(self.fixture.read_bytes())
+        (albums[1] / "CD2" / "extra.flac").write_bytes(self.fixture.read_bytes())
+        source_before = source_snapshot()
         environment = os.environ.copy()
         environment["LOCALAPPDATA"] = str(self.work / "local-app-data")
 
@@ -3068,6 +3078,54 @@ class ConversionTests(unittest.TestCase):
                          (report_events, report_result.stdout, report_result.stderr))
         report = json.loads(report_path.read_text(encoding="utf-8"))
         self.assertEqual(len(report["groups"]), 1)
+        details = report["groups"][0]["albumDetails"]
+        self.assertEqual({item["albumPath"] for item in details}, {str(album) for album in albums})
+        for item in details:
+            track = item["tracks"][0]
+            self.assertEqual(track["name"], "track.flac")
+            self.assertEqual(track["status"], "readable")
+            self.assertEqual(track["current"]["audio"]["codec"], "flac")
+            self.assertTrue(track["current"]["tags"])
+            self.assertEqual(track["scan"]["schemaVersion"], 2)
+            entries = {entry["name"]: entry for entry in item["entries"]}
+            self.assertTrue(item["recursive"])
+            self.assertEqual(entries["cover.jpg"]["sizeBytes"], len(self.image))
+            self.assertEqual(entries["cover.jpg"]["sha256"], hashlib.sha256(self.image).hexdigest())
+            self.assertEqual(entries["booklet"]["kind"], "directory")
+            self.assertIsNone(entries["booklet"]["sizeBytes"])
+            nested_art = str(Path("booklet") / "art" / "back.jpg")
+            self.assertIn(nested_art, entries)
+            self.assertEqual(entries[nested_art]["sha256"], hashlib.sha256(
+                (Path(item["albumPath"]) / nested_art).read_bytes()).hexdigest())
+            bonus = next(track for track in item["nestedTracks"]
+                         if track["name"] == str(Path("CD2") / "bonus.flac"))
+            self.assertEqual(bonus["current"]["audio"]["codec"], "flac")
+            self.assertTrue(bonus["current"]["tags"])
+            self.assertIsNone(bonus["scan"])
+            self.assertEqual(item["currentTrackCount"], 1)
+            self.assertEqual(len(item["tracks"]), 1)
+        self.assertNotEqual(details[0]["entries"], details[1]["entries"])
+        self.assertEqual(source_snapshot(), source_before, "Comparison report changed the source library")
+        broken_track = albums[0] / "CD2" / "unreadable.flac"
+        broken_track.write_bytes(b"not audio")
+        try:
+            broken_before = source_snapshot()
+            failed_result = worker_request("duplicate-nested-failure", {
+                "jsonDirectory": str(catalog),
+                "reportPath": str(self.work / "duplicate-nested-failure.json"),
+                "configPath": str(config),
+            })
+            failed_events = [json.loads(line) for line in failed_result.stdout.splitlines()]
+            failed_completed = next(event for event in failed_events
+                                    if event.get("requestId") == "duplicate-nested-failure"
+                                    and event["type"] == "completed")
+            self.assertEqual(failed_completed["status"], "failed", failed_result.stdout)
+            self.assertIn("unreadable.flac", failed_result.stdout + failed_result.stderr)
+            self.assertEqual(source_snapshot(), broken_before, "Failed recursive inspection changed source files")
+        finally:
+            broken_track.unlink()
+        # Removing the generated broken fixture changes only its parent timestamp.
+        source_before = source_snapshot()
         selected_album = report["groups"][0]["albums"][0]
 
         quarantine_result = worker_request("duplicate-quarantine", {

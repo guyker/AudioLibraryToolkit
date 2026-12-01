@@ -5,6 +5,13 @@ import type {
   WorkerOperationParameters,
   WorkerResult,
 } from "@audio-library/worker-client";
+import type { DuplicateSelectionProfile } from "./duplicateAutoSelect.mjs";
+
+export interface DuplicateSelectionProfiles {
+  version: 1;
+  activeProfileId: string;
+  profiles: DuplicateSelectionProfile[];
+}
 
 interface DesktopSettings {
   backendPath: string;
@@ -30,6 +37,8 @@ interface OperationError {
 interface AudioLibraryBridge {
   getSettings(): Promise<DesktopSettings>;
   saveSettings(settings: DesktopSettings): Promise<DesktopSettings>;
+  getDuplicateSelectionProfiles(): Promise<DuplicateSelectionProfiles>;
+  saveDuplicateSelectionProfiles(profiles: DuplicateSelectionProfiles): Promise<DuplicateSelectionProfiles>;
   getOperationPaths(libraryPath: string, outputDirectory: string): Promise<{
     catalogDirectory: string;
     reportPath: string;

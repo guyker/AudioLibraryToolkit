@@ -24,13 +24,21 @@ from ordinary requests; a changed output override is sent, and the separate Move
 Choose an operation and its input directory. Conversion/repair require a preview followed by execution confirmation.
 For MP3 tag issues, choose resolutions or keep the configured backend policy. **Find duplicate albums** only writes a
 report (set an output root or choose a report file, otherwise matches appear only in the logs); it never copies or
-deletes albums. In the report, **Open folder** shows one matching album in the file manager and **Open all folders**
-every album of a group, so you can compare editions. To remove unwanted editions, select specific albums (at least one
+deletes albums. In the report, **Open folder** shows one matching album in the file manager and **Open remaining folders** shows
+every remaining album of a group, so you can compare editions. To remove unwanted editions, select specific albums (at least one
 per group stays unmarked) and confirm **Move selected**: each album is copied and verified under
 `<output root>\removed-duplicates`, then removed from the source library. This is the only action that changes a
 source library. The report stays visible with moved albums marked; scan the library again to refresh the catalogs.
 Use **Move selected in this group** to process one group without moving or clearing selections in other groups.
 The global move button still processes all checked albums.
+Collapse **Duplicate groups** to hide the whole list, or expand one group at a time. Open **Compare files, tags &
+artwork** and choose a direct album pair for side-by-side files; expand **Compare track details** under a track
+to see tag differences, empty/missing fields, audio properties and scan-time native tags, artwork descriptors and
+integrity evidence. Uncheck **Differences and unknowns only** to show equal fields too. All nested folders are
+included: CD/bonus tracks show current metadata by relative path (not additional duplicate-match evidence).
+**Artwork & other folder entries** compares external artwork/companion content using SHA-256, with full relative
+paths and missing/different/unknown labels. Links are listed but not followed. Details are report snapshots, not live reads;
+update the toolkit and rerun Find if an older report has no details. Higher resolution/bitrate is not a quality score.
 
 The status strip reserves two text rows without resizing: estimated overall progress, measured phase counts and elapsed
 time above current activity/filename. Conversion and repair also show an inline file bar for files displayed for at

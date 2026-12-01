@@ -135,7 +135,10 @@ explicitly. Native metadata inventory is partial for FLAC/MP3 and unsupported fo
    scan; option 4 reimports current albums but does not purge absent albums from an existing database.
    Library roots, linked/nested pairs and unsafe output overlap cannot be quarantined.
    The `duplicates` command stays noninteractive/read-only and opens folders only with `--open`. Use
-   `--report <new file>` to write a JSON report of groups, evidence and track pairings. Reports must be outside source
+   `--report <new file>` to write a JSON report of groups, evidence, track pairings and optional structured current
+   metadata/folder snapshots with separately labelled scan-time artwork/tag/hash evidence. Recursive snapshots add
+   nested CD/bonus metadata and current SHA-256 for non-audio companions without changing duplicate matching.
+   Reports must be outside source
    libraries; legacy input without library-root metadata cannot be reported.
 
 <h3>Legacy interactive menu (no arguments):</h3>

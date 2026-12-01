@@ -23,4 +23,4 @@ only. Its historical `K-055` relationship refers to the
 not this module's ID namespace. Current backend guarantees belong to
 [toolkit K-083](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/knowledge/K-083-source-libraries-are-read-only-except-confirmed-duplicate.md),
 which supersedes K-076 and K-077; desktop selection and confirmation belong to
-[UI-K-004](UI-K-004-move-confirmed-duplicate-selections-out-of-the-library.md).
+[UI-K-005](UI-K-005-keep-duplicate-auto-selection-advisory-and-profile-based.md).

@@ -1,13 +1,17 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, mkdir, writeFile, copyFile } from "node:fs/promises";
+import { readFile, mkdir, writeFile, copyFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createAlbumFolderGate } from "./album-folders.mjs";
+import { createAlbumFolderGate, openReportedAlbumFolder } from "./album-folders.mjs";
 import { readDuplicateReport as readDuplicateReportFile } from "./duplicate-report.mjs";
 import { getOperationPaths } from "./operation-paths.mjs";
+import {
+  defaultDuplicateSelectionProfiles,
+  validateDuplicateSelectionProfiles,
+} from "./duplicate-selection-profiles.mjs";
 import { getUnpackagedToolkitCandidate } from "./worker-candidates.mjs";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -77,6 +81,10 @@ async function loadWorkerClient() {
 
 function settingsFile() {
   return path.join(app.getPath("userData"), "ui-settings.json");
+}
+
+function duplicateSelectionProfilesFile() {
+  return path.join(app.getPath("userData"), "duplicate-selection-profiles.json");
 }
 
 async function migrateLegacySettings() {
@@ -226,6 +234,29 @@ async function saveSettings(value) {
   return value;
 }
 
+async function getDuplicateSelectionProfiles() {
+  const file = duplicateSelectionProfilesFile();
+  if (!existsSync(file)) return defaultDuplicateSelectionProfiles();
+  try {
+    return validateDuplicateSelectionProfiles(JSON.parse(await readFile(file, "utf8")));
+  } catch (error) {
+    throw new Error(
+      `The duplicate-selection profiles file is invalid (${file}). Repair or remove it to restore the defaults. ` +
+      `${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+async function saveDuplicateSelectionProfiles(value) {
+  const validated = validateDuplicateSelectionProfiles(value);
+  const file = duplicateSelectionProfilesFile();
+  const temporary = `${file}.${process.pid}.tmp`;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(temporary, JSON.stringify(validated, null, 2), "utf8");
+  await rename(temporary, file);
+  return validated;
+}
+
 async function readDuplicateReport(reportPath) {
   const report = await readDuplicateReportFile(reportPath);
   albumFolders.remember(report);
@@ -233,9 +264,7 @@ async function readDuplicateReport(reportPath) {
 }
 
 async function openAlbumFolder(albumPath) {
-  const folder = await albumFolders.resolve(albumPath);
-  const failure = await shell.openPath(folder);
-  if (failure) throw new Error(failure);
+  await openReportedAlbumFolder(albumFolders, albumPath, (folder) => shell.openPath(folder));
 }
 
 function isOperationRequest(value) {
@@ -267,6 +296,8 @@ function createWindow() {
 
 ipcMain.handle("settings:get", getSettings);
 ipcMain.handle("settings:save", (_event, value) => saveSettings(value));
+ipcMain.handle("duplicates:selection-profiles:get", getDuplicateSelectionProfiles);
+ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDuplicateSelectionProfiles(value));
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("backend:discover", discoverBackend);

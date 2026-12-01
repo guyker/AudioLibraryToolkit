@@ -240,6 +240,56 @@ void unknownAndLegacy()
     right.tracks[0]->formatInfo.format.tags = JsonUtils::Tags{ { "invalid-utf8", std::string(120, '\x80') } };
     contains(DuplicateComparison::DescribePair(1, 2, first, left, second, right, match, {}, true), "format.invalid-utf8");
 }
+
+void structuredDetails()
+{
+    auto source = album("details");
+    auto current = snapshot(source);
+    current.changedTracks.push_back(0);
+    current.tracks[0]->formatInfo.format.tags->at("title") = "Current title";
+    current.tracks[0]->formatInfo.streams[1].bits_per_sample = 0;
+    current.tracks[1].reset();
+    current.entries.push_back({ "cover.jpg", "file", 12345, "2026-01-02T03:04:05Z" });
+    current.entries.push_back({ "Disc 2", "directory", std::nullopt, std::nullopt });
+    current.recursive = true;
+    current.entries.push_back({ std::filesystem::path("Artwork") / "back.jpg", "file",
+        123, std::nullopt, std::string(64, 'a') });
+    auto nested = *current.tracks[0];
+    nested.trackPath = std::filesystem::path("Disc 2") / "bonus.flac";
+    current.nestedTracks.push_back(std::move(nested));
+    CatalogPicture picture;
+    picture.width = 1200;
+    picture.mime = "image/jpeg";
+    source.trackList[0].catalogRecord->pictures.push_back(picture);
+    source.trackList[1].catalogRecord.reset();
+    rapidjson::Document json;
+    json.Parse(DuplicateComparison::AlbumDetailsJson(source, current).c_str());
+    require(!json.HasParseError(), "Invalid album details JSON");
+    require(json["recursive"].GetBool(), "Lost recursive inventory coverage");
+    require(json["nestedTracks"].Size() == 1 && json["nestedTracks"][0]["scan"].IsNull(),
+        "Nested metadata must not invent scan evidence");
+    require(json["tracks"].Size() == 2, "Nested audio must not alter matcher tracks");
+    require(std::string(json["entries"][2]["sha256"].GetString()) == std::string(64, 'a'),
+        "Lost companion content hash");
+    const auto& tracks = json["tracks"];
+    require(std::string(tracks[0]["status"].GetString()) == "changed", "Lost changed status");
+    require(std::string(tracks[0]["current"]["audio"]["bit depth"].GetString()) == "unknown",
+        "Zero source bit depth must be unknown");
+    require(std::string(tracks[0]["current"]["audio"]["codec"].GetString()) == "flac",
+        "Artwork used as audio");
+    require(tracks[0]["scan"]["pictures"][0]["width"].GetUint() == 1200, "Lost scan artwork");
+    require(tracks[1]["current"].IsNull() && tracks[1]["scan"].IsNull(), "Missing/legacy fabricated data");
+    require(std::string(tracks[1]["status"].GetString()) == "missing", "Lost missing status");
+    require(json["entries"][0]["sizeBytes"].GetUint64() == 12345 &&
+        json["entries"][1]["sizeBytes"].IsNull(), "Invalid folder entry sizes");
+    bool currentTitle = false;
+    for (const auto& tag : tracks[0]["current"]["tags"].GetArray()) {
+        if (std::string(tag["key"].GetString()) == "title") {
+            currentTitle = std::string(tag["value"].GetString()) == "Current title";
+        }
+    }
+    require(currentTitle, "Report used stale tags");
+}
 }
 
 int main()
@@ -249,6 +299,7 @@ int main()
         differingPropertiesAndLongTags();
         staleMissingAndPartial();
         unknownAndLegacy();
+        structuredDetails();
         return 0;
     }
     catch (const std::exception& error) {

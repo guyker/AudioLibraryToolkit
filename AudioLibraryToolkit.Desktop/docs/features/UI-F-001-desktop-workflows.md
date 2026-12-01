@@ -20,13 +20,40 @@ preserved; suggesting paths writes nothing.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
 Duplicate review is report-first. **Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. The report stays on screen and each matching album has
-**Open folder** (each group **Open all folders**) to compare editions in the file manager; only albums of the current
+**Open folder** (each group **Open remaining folders**) to compare editions in the file manager; only albums of the current
 report can be opened. To remove unwanted editions the user selects them individually (at least one album per group
 stays unmarked) and confirms **Move selected**: the backend copies and verifies each album to
 `<output root>/removed-duplicates`, then removes the original. This is the only Desktop action that changes a source
 library. Moved albums are marked **Moved out of library** and the report remains visible.
 Each group's **Move selected in this group** button moves only that group's checked albums; selections in other
 groups stay checked. The global **Move selected** button remains available for all groups.
+After Find loads a validated report, Desktop auto-selection may pre-check candidates using a saved profile.
+The first-pass scorer considers codec preference and report-backed metadata only. It pre-selects only when all direct
+matches meet the confidence floor, track coverage is complete, album/artist and edition evidence agree, the candidate
+has no unique or unverified companion files, linked files, or materially different matched-track audio profiles, and
+the score margin is met. Ties, weak evidence, differing editions, user-data tags, changed track durations over
+25 seconds and incomplete/currently changed track inventory remain for review. Clipping and sample-count findings
+affect reported quality evidence; unknown data earns no points.
+The collapsed group shows the number of albums currently **auto-selected to move**, separate from the direct-match
+count. Hover the count or focus its help button: a direct match is a pair the toolkit matched, not a selection.
+Expand the group to see checked candidates, manual overrides and why other matches need review.
+Each suggestion includes its score tier and reasons. A persistent selection summary offers profile choice,
+re-application, clearing auto-checks, group filters and per-group reset; manual edits are identified separately.
+Profiles are stored in the versioned Desktop-owned `duplicate-selection-profiles.json`, separate from backend config.
+The profile editor includes lossless/MP3/neutral preference, confidence floor, score margin, external-cover preference
+and protected roots. Suggestions never move albums; users can change every checkbox and still confirm a separate move.
+The toolkit CLI/menu remains without automatic ranking.
+The whole list collapses, and individual groups start collapsed. Each group has an independently expandable
+side-by-side file comparison with direct-pair selection. **Match evidence & differences** shows the matcher's
+reported signals plus report-snapshot tag/audio differences, unpaired tracks, and differing or album-only companion
+files; unavailable evidence stays explicitly unknown. Tracks use the backend's pairings, including reordered
+filenames and unpaired tracks. Recursive reports include all nested folders, nested CD/bonus metadata (aligned
+by relative path, explicitly not matcher evidence), and SHA-256 content differences for artwork/companion files.
+Links are listed but not followed; old reports show that recursive details require rerunning Find.
+Each track expands to full, highlighted tag/audio differences, missing/empty values, native tag frames/encodings,
+artwork type/MIME/dimensions/bytes, integrity findings and stored hashes. Equal fields can be revealed; unknown
+values never count as equal. Probe-time metadata and scan-time evidence are labelled separately, with stale-track
+warnings; automatic selections are advisory, profile-based pre-checks. Collapsing does not clear selections.
 Without an output root no report path is suggested; choose a report file to review the matches in the app.
 Every operation, preview and move uses the same fixed two-row status strip: estimated overall percentage,
 measured phase counts/timing, then current activity and an ellipsized filename. The overall bar is the only graphical
@@ -56,14 +83,16 @@ rather than an invented cause.
 
 ## Design and knowledge
 - [DESIGN](../../DESIGN.md): interaction contracts and independent delivery.
-- [UI-K-004](../knowledge/UI-K-004-move-confirmed-duplicate-selections-out-of-the-library.md): explicit
-  selection/confirmation; Find only reports; the move is a separate request and the only source-changing action.
+- [UI-K-005](../knowledge/UI-K-005-keep-duplicate-auto-selection-advisory-and-profile-based.md): advisory
+  auto-selection; Find only reports; the move remains a separate, explicitly confirmed source-changing action.
 - [UI-K-003](../knowledge/UI-K-003-use-work-driven-estimates-rather-than-simulated-progress.md): overall estimates
   communicate uncertainty rather than simulating progress.
 - [Public worker protocol v1](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/api/worker-protocol-v1.md):
   external capabilities, not private backend code.
 
 ## Acceptance checks
+- [ ] Opening reported Windows folders normalizes slash/namespace forms for the shell without widening report authorization; failures include the path and recovery advice.
+- [ ] Recursive reports show nested CD/bonus metadata and hash-based artwork/companion differences; old reports never imply recursive coverage.
 - [ ] Failed conversion/configuration shows actual backend error details without opening logs. Known interrupted-output
       failures offer another-output selection; selection itself does not run or modify files and invalidates the preview.
 - [x] Client tests reject malformed recovery/diagnostic fields, preserve diagnostic messages and accept legacy workers.
@@ -89,10 +118,22 @@ rather than an invented cause.
 - [ ] Conversion/repair require preview then execute; the move sends only confirmed selected album paths.
 - [x] **Find duplicate albums** sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
       the report stays visible after a run and after a move.
-- [x] **Open folder**/**Open all folders** open only existing directories of albums in the latest validated report;
+- [x] **Open folder**/**Open remaining folders** open only existing directories of albums in the latest validated report;
       other paths are refused. Only the confirmed move removes albums from a source library.
 - [x] Move names `<output root>/removed-duplicates`, needs an output root, keeps one album per group (albums already
       moved count as marked), sends `duplicateSelectionAction: "move"` and marks moved albums.
+- [ ] Default profile only pre-checks complete, same-edition strong/exact matches whose score margin is met; ties,
+      incomplete evidence, protected candidates and unique candidate companions remain unselected for review.
+- [ ] Per-album explanations show the quality tier and rule evidence; manual edits remain distinguishable, clearing
+      automatic checks preserves manual choices, and applying a profile over manual edits requires confirmation.
+- [ ] Profile settings are versioned and validated in a separate Desktop user-data file; malformed settings fail
+      explicitly rather than silently reverting to defaults.
+- [ ] Moving shows auto-suggested vs manually selected counts and still uses the existing separate confirmation.
+- [x] Group-list/group/track disclosures collapse independently; checked albums remain checked when reopened.
+- [x] Comparison uses direct track pairings, retains unmatched tracks and highlights missing/empty/different tags
+      without treating unknown technical or scan evidence as known-equal.
+- [x] Legacy reports remain selectable/openable and explain how to obtain detailed comparison; malformed optional
+      detail fields fail report validation explicitly.
 - [x] After **Create with backend defaults** every JSON editor shows the file's value; a save sends only changed keys and
       leaves comments, unknown keys and layout unchanged.
 - [ ] Stopping/failed work never displays unverified success or promises rollback.
@@ -104,6 +145,9 @@ rather than an invented cause.
       operation log in a single auxiliary window that closes with the main window. Logs never open automatically.
 
 ## Known limitations
+- Embedded artwork comparisons use scan-time descriptors, not thumbnails or image-content verification.
+  External artwork/companions use current file SHA-256; identical images with different encodings remain different
+  files. Nested track rows do not affect duplicate confidence. The 20 MiB report size limit still applies.
 - Experimental client; packaging and window smoke checks depend on a supported host.
 - Backend/native prerequisites must be installed separately.
 - Electron's bundled Chromium media-codec runtime is separate from the toolkit's FFmpeg SDK/tools.

@@ -54,6 +54,7 @@ extern "C" {
 #include "RepairCategoryOptions.h"
 #include "FlacMetadata.h"
 #include "DuplicateComparison.h"
+#include "DecodeAnalyzer.h"
 #include "DuplicateMatcher.h"
 #include "DuplicateReview.h"
 #include "OutputLayout.h"
@@ -2512,7 +2513,8 @@ std::string duplicateIdentityKey(const fs::path& canonical)
 }
 
 bool writeDuplicateReport(const fs::path& reportPath, const char* status,
-    const DirectoryContentEntryList& albums, const DuplicateMatcher::Result& matches)
+    const DirectoryContentEntryList& albums, const DuplicateMatcher::Result& matches,
+    const std::map<std::size_t, std::string>& albumDetails)
 {
     rapidjson::StringBuffer buffer;
     rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
@@ -2554,6 +2556,20 @@ bool writeDuplicateReport(const fs::path& reportPath, const char* status,
         writer.Key("albums");
         writer.StartArray();
         for (const auto album : group.albums) writeJsonString(writer, albumPath(album));
+        writer.EndArray();
+        writer.Key("albumDetails");
+        writer.StartArray();
+        for (const auto album : group.albums) {
+            if (const auto found = albumDetails.find(album); found != albumDetails.end()) {
+                rapidjson::Document details;
+                details.Parse(found->second.c_str());
+                if (details.HasParseError()) {
+                    spdlog::error("Cannot serialize duplicate album details.");
+                    return false;
+                }
+                details.Accept(writer);
+            }
+        }
         writer.EndArray();
         writer.Key("pairs");
         writer.StartArray();
@@ -2968,9 +2984,47 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
             }
             probed.tracks[i] = MediaTrack{ tracks[i].trackPath, sizes[i], std::move(result.mediaInfo) };
         }
+        if (!reportPath.empty()) {
+            std::vector<fs::path> nestedPaths;
+            for (const auto& entry : fs::recursive_directory_iterator(album.path.path())) {
+                const auto status = entry.symlink_status();
+                const bool regular = fs::is_regular_file(status);
+                const auto relative = entry.path().lexically_relative(album.path.path());
+                const bool audio = regular && MediaTrack::IsFileAcceptedAudioFile(entry.path());
+                std::optional<std::string> hash;
+                if (regular && !audio) {
+                    hash = DecodeAnalyzer::FileSha256(entry.path());
+                    if (!hash) throw std::runtime_error("Cannot hash album companion: " + pathToUtf8(entry.path()));
+                }
+                probed.entries.push_back({ relative,
+                    fs::is_symlink(status) ? "link" : fs::is_directory(status) ? "directory" :
+                        regular ? "file" : "other",
+                    regular ? std::optional<std::uintmax_t>{ entry.file_size() } : std::nullopt,
+                    regular ? CommonUtils::fileModificationTimeUtc(entry.path()) : std::nullopt, hash });
+                if (audio && relative.has_parent_path()) nestedPaths.push_back(relative);
+            }
+            std::ranges::sort(probed.entries, {}, &DuplicateComparison::FolderEntry::name);
+            std::ranges::sort(nestedPaths);
+            probed.nestedTracks.resize(nestedPaths.size());
+            BoundedTaskRunner::ForEach(nestedPaths.size(), probeWorkers, [&](std::size_t index) {
+                const auto path = album.path.path() / nestedPaths[index];
+                auto result = MediaTrack::ReadMetadataInfoFromFile(path, false);
+                if (result.error || !std::ranges::any_of(result.mediaInfo.streams,
+                    [](const Stream& stream) {
+                        return stream.codec_type == "audio" && stream.channels.value_or(0) > 0;
+                    })) {
+                    throw std::runtime_error("Cannot inspect nested album track '" + pathToUtf8(path) +
+                        "': " + result.error.value_or("No usable audio stream metadata found."));
+                }
+                probed.nestedTracks[index] = MediaTrack{
+                    nestedPaths[index], fs::file_size(path), std::move(result.mediaInfo) };
+            });
+            probed.recursive = true;
+        }
         return probed;
     };
 
+    std::map<std::size_t, std::string> reportAlbumDetails;
     const auto processGroups = [&]() -> int {
         RunLogging::PhaseProgress comparison("Checking current duplicate tracks", matches.pairs.size(),
             "pairs processed", "", "duplicates.comparison");
@@ -2993,7 +3047,13 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
                     comparison.SetItem({ pathToUtf8(albums[index].path.path()), "Re-probing album tracks",
                         std::nullopt, std::nullopt, std::nullopt });
                     auto found = probes.find(index);
-                    if (found == probes.end()) found = probes.emplace(index, reProbe(albums[index])).first;
+                    if (found == probes.end()) {
+                        found = probes.emplace(index, reProbe(albums[index])).first;
+                        if (!reportPath.empty()) {
+                            reportAlbumDetails.emplace(index,
+                                DuplicateComparison::AlbumDetailsJson(albums[index], found->second));
+                        }
+                    }
                     return found->second;
                 };
                 for (const auto pairIndex : group.pairs) {
@@ -3199,7 +3259,7 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
         "report", "", "duplicates.report");
     if (!reportPath.empty()) {
         const char* status = outcome == 0 ? "completed" : outcome == 2 ? "stopped" : "failed";
-        if (!writeDuplicateReport(reportPath, status, albums, matches)) return 1;
+        if (!writeDuplicateReport(reportPath, status, albums, matches, reportAlbumDetails)) return 1;
     }
     reportProgress.Finish(outcome == 0);
     return outcome == 1 ? 1 : 0;
