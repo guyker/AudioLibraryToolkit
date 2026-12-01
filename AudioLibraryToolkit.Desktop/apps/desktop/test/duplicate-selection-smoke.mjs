@@ -16,11 +16,21 @@ right.tracks.forEach((track, i) => {
   track.current.tags = left.tracks[i].current.tags;
   track.current.audio = { ...left.tracks[i].current.audio, codec: "mp3", "bitrate (reported)": "320000 bit/s" };
 });
+for (const report of [eligible, reviewOnly]) {
+  const albums = ["C:\\generated-fixture\\Concert A", "C:\\generated-fixture\\Concert B"];
+  report.groups.push({ albums, pairs: [{ album1: albums[0], album2: albums[1], confidence: "strong", evidence: ["Same title"] }] });
+  report.statistics.pairsReported++;
+}
 
 function installBridge(reports, profiles) {
   let runs = 0;
   let result;
-  window.confirm = (message) => message.includes("No album is copied, moved or deleted");
+  window.movePrompts = [];
+  window.moveAttempts = 0;
+  window.confirm = (message) => {
+    if (message.startsWith("Move ")) window.movePrompts.push(message);
+    return message.includes("No album is copied, moved or deleted");
+  };
   window.audioLibrary = {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
     getDuplicateSelectionProfiles: () => new Promise((resolve) => {
@@ -31,7 +41,10 @@ function installBridge(reports, profiles) {
     onLogUpdate: () => () => {}, onOperationEvent: () => () => {}, onOperationError: () => () => {},
     onOperationResult: (handler) => { result = handler; return () => { result = undefined; }; },
     startOperation: async ({ requestId, parameters }) => {
-      if (parameters.duplicateSelectionAction || parameters.duplicateQuarantinePaths) throw Error("Unexpected move");
+      if (parameters.duplicateSelectionAction || parameters.duplicateQuarantinePaths) {
+        window.moveAttempts++;
+        throw Error("Unexpected move");
+      }
       runs++;
       result({ requestId, status: "succeeded", exitCode: 0 });
       return requestId;
@@ -52,7 +65,7 @@ async function exercise() {
   const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
   const summary = () => document.querySelector(".duplicate-group-summary");
   const checks = () => [...document.querySelectorAll(".duplicate-album-choice input")].map((item) => item.checked);
-  await until(() => window.finishLoadingProfile && button("Find duplicates"), "profile loading");
+  await until(() => window.finishLoadingProfile && document.querySelector(".settings-page"), "profile loading");
   button("Find duplicates").click();
   const find = await until(() => button("Find duplicate albums"), "Find screen");
   const waitingForProfile = find.disabled;
@@ -60,25 +73,49 @@ async function exercise() {
   await until(() => !find.disabled, "saved profile ready");
   find.click();
   await until(() => summary()?.textContent.includes("1 auto-selected to move"), "automatic check after Find");
-  const matchHelp = summary().querySelector(".help-button");
+  const reviewRegion = document.querySelector(".duplicate-review");
+  const findBeforeResults = !reviewRegion.contains(find) && !!(find.compareDocumentPosition(reviewRegion) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const matchHelp = document.querySelector('button[aria-label="About direct matches and confidence"]');
   matchHelp.focus();
   const tip = document.getElementById(matchHelp.getAttribute("aria-describedby"));
-  const tooltipVisible = getComputedStyle(tip).display !== "none" && tip.textContent.includes("counts pairs");
+  await until(() => getComputedStyle(tip).display !== "none", "focused match tooltip");
+  const tooltipVisible = tip.textContent.includes("counts pairs") && !summary().parentElement.open;
+  matchHelp.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await until(() => getComputedStyle(tip).display === "none", "Escape dismisses the tooltip");
+  const keptFocus = document.activeElement === matchHelp;
   summary().click();
   await until(() => checks().length === 2, "album checkboxes");
   const initial = checks();
   const label = document.querySelector(".duplicate-album-choice").textContent;
+  const lastCopyProtected = document.querySelector(".duplicate-album-choice input:not(:checked)").disabled;
   document.querySelector(".duplicate-album-choice input:checked").click();
   await until(() => summary().textContent.includes("0 auto-selected"), "manual override");
   const afterUncheck = checks();
   find.click();
   await until(() => summary()?.textContent.includes("Needs review"), "review-only report");
   const review = checks();
+  const evidenceDeferred = !document.querySelector(".pair-difference-review");
   document.querySelector(".duplicate-evidence > summary").click();
   await until(() => document.querySelector(".pair-difference-review")?.textContent.includes("Differences found"),
     "pair difference evidence");
   const differenceText = document.querySelector(".pair-difference-review").textContent;
-  return { waitingForProfile, tooltipVisible, initial, label, afterUncheck, review, differenceText };
+  const dateRow = [...document.querySelectorAll(".pair-facts tr")].find((row) => row.cells[0].textContent === "Current tags: format.date");
+  const dates = [...dateRow.cells].slice(1).map((cell) => cell.textContent);
+
+  document.querySelector(".duplicate-album-choice input").click();
+  document.querySelectorAll(".duplicate-group-summary")[1].click();
+  await until(() => checks().length === 4, "legacy group expanded alongside detailed group");
+  document.querySelectorAll(".duplicate-album-choice input")[2].click();
+  await until(() => button("Move 2 selected across groups"), "global selection count");
+  button("Move 1 selected in this group").click();
+  const filter = document.querySelector(".duplicate-review-filter select");
+  filter.value = "auto-decided";
+  filter.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => !summary(), "groups hidden by filter");
+  const scopeVisible = document.querySelector(".duplicate-move-footer").textContent.includes("hidden by the filter");
+  button("Move 2 selected across groups").click();
+  return { waitingForProfile, findBeforeResults, tooltipVisible, keptFocus, initial, label, lastCopyProtected,
+    afterUncheck, review, evidenceDeferred, differenceText, dates, scopeVisible, prompts: window.movePrompts, attempts: window.moveAttempts };
 }
 
 let phase = "Electron startup";
@@ -97,20 +134,52 @@ app.whenReady().then(async () => {
   });
   phase = "renderer load";
   await window.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  // Hidden Electron windows update activeElement but do not dispatch keyboard focus events without emulation.
+  window.webContents.debugger.attach();
+  await window.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
   phase = "Find interaction";
   const ui = await window.webContents.executeJavaScript(`(${exercise})()`);
   assert.equal(ui.waitingForProfile, true);
+  assert.equal(ui.findBeforeResults, true);
   assert.equal(ui.tooltipVisible, true);
+  assert.equal(ui.keptFocus, true);
   assert.deepEqual(ui.initial, [true, false]); // The saved portable profile keeps the MP3.
   assert.match(ui.label, /Auto-selected to move/);
+  assert.equal(ui.lastCopyProtected, true);
   assert.deepEqual(ui.afterUncheck, [false, false]);
   assert.deepEqual(ui.review, [false, false]);
-  assert.match(ui.differenceText, /Current tags: format\.date/);
-  assert.match(ui.differenceText, /1959/);
-  assert.match(ui.differenceText, /2009/);
+  assert.equal(ui.evidenceDeferred, true);
+  assert.deepEqual(ui.dates, ["DATE: 1959", "DATE: 2009"]);
   assert.match(ui.differenceText, /Audio & file: sample rate/);
   assert.match(ui.differenceText, /Booklet\.pdf/);
-  console.log("Find selection and Match evidence differences passed in the renderer.");
+  assert.equal(ui.scopeVisible, true);
+  assert.equal(ui.prompts.length, 2);
+  assert.match(ui.prompts[0], /Move 1 selected album folder\(s\) from Group 1 only/);
+  assert.match(ui.prompts[1], /Move 2 selected album folder\(s\) out of your library/);
+  assert.equal(ui.attempts, 0);
+  phase = "path field layout";
+  for (const width of [1920, 1440, 1280, 980, 400]) {
+    await window.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride",
+      { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    const layout = await window.webContents.executeJavaScript(`(() => {
+      const panel = document.querySelector(".page-head").getBoundingClientRect();
+      const fields = [...document.querySelectorAll(".duplicate-search .path-control")];
+      const [a, b] = fields.map(field => field.querySelector("input").getBoundingClientRect());
+      const [browse, choose] = fields.map(field => field.querySelector("button").getBoundingClientRect());
+      const gap = parseFloat(getComputedStyle(fields[0]).columnGap);
+      return { stacked: b.top > a.bottom, inputMin: Math.min(a.width, b.width),
+        unusedInputSpace: Math.max(browse.left - a.right, choose.left - b.right) - gap,
+        firstStart: a.left - panel.left, lastEnd: panel.right - choose.right,
+        firstEnd: panel.right - browse.right, secondStart: b.left - panel.left };
+    })()`);
+    const stacked = width <= 1280;
+    assert.equal(layout.stacked, stacked, `path layout at ${width}px`);
+    assert.ok(Math.abs(layout.firstStart) <= 1 && Math.abs(layout.lastEnd) <= 1, `fill the panel at ${width}px`);
+    assert.ok(Math.abs(layout.unusedInputSpace) <= 1, `inputs stretch to their buttons at ${width}px`);
+    if (stacked) assert.ok(Math.abs(layout.firstEnd) <= 1 && Math.abs(layout.secondStart) <= 1, `full-width rows at ${width}px`);
+    else assert.ok(layout.inputMin >= 416, `both path inputs have enough reading space at ${width}px`);
+  }
+  console.log("Duplicate review: selection, keyboard help, side-by-side differences, move scopes and responsive paths passed.");
   clearTimeout(timeout);
   app.exit(0);
 }).catch((error) => {

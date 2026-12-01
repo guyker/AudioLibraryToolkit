@@ -32,6 +32,7 @@ import {
 } from "./duplicateReview.mjs";
 import { autoSelectDuplicateAlbums, type DuplicateSelectionProfile } from "./duplicateAutoSelect.mjs";
 import DuplicateGroups from "./DuplicateGroups";
+import { DuplicateIcon } from "./DuplicateIcon";
 import { HelpTip } from "./HelpTip";
 import { subscribeToLogs } from "./logStream.mjs";
 
@@ -58,7 +59,7 @@ const operationInfo: Record<WorkerOperation, { title: string; description: strin
   },
   duplicates: {
     title: "Find duplicates",
-    description: "Compare generated catalog data and inspect matching albums.",
+    description: "Find matching albums in your catalog, then compare editions before choosing which to keep.",
     verb: "Find duplicate albums",
   },
   databaseImport: {
@@ -1254,14 +1255,18 @@ export function App() {
             )}
           </section>
         ) : (
-          <div className="workspace-grid">
-            <section className="operation-form" aria-labelledby="operation-form-title">
+          <div className={`workspace-grid${selectedOperation === "duplicates" ? " duplicate-workspace" : ""}`}>
+            <section className={`operation-form${selectedOperation === "duplicates" ? " duplicate-search" : ""}`}
+              aria-labelledby="operation-form-title">
               <div className="section-heading">
-                <h2 id="operation-form-title">Operation details</h2>
-                <p>Choose the paths and settings for this run. The backend checks them again before writing.</p>
+                <h2 id="operation-form-title">{selectedOperation === "duplicates" ? "Search the catalog" : "Operation details"}</h2>
+                {selectedOperation !== "duplicates" &&
+                  <p>Choose the paths and settings for this run. The backend checks them again before writing.</p>}
               </div>
               <PathField
                 label={inputLabel}
+                help={selectedOperation === "duplicates"
+                  ? "Use the folder created by Build a catalog, not the folder containing your music." : undefined}
                 value={inputPath}
                 placeholder={selectedOperation === "duplicates" || selectedOperation === "databaseImport"
                   ? "Path to generated catalog JSON" : "Path to the audio library"}
@@ -1349,38 +1354,15 @@ export function App() {
                 </div>
               )}
               {selectedOperation === "duplicates" && (
-                <div className="field-grid">
-                  <CheckField label="Also open every matching album folder during the search (can open many windows)" checked={options.openFolders === true} onChange={(value) => setOption("openFolders", value)} />
-                  <label className="field field-wide">
-                    <span>New JSON report path (required to review groups)</span>
-                    <div className="path-control">
-                      <input value={reportPath} onChange={(event) => setOption("reportPath", event.target.value)} placeholder="Choose a new report file; existing files are not overwritten" />
-                      <button className="browse-button" onClick={() => void chooseDuplicateReportPath()} type="button">Choose file</button>
-                    </div>
-                  </label>
-                </div>
-              )}
-              {selectedOperation === "duplicates" && duplicateReport && (
-                <DuplicateGroups
-                  key={duplicateReport.groups.map((group) => group.albums.join("\n")).join("\n\n")}
-                  report={duplicateReport}
-                  selected={selectedDuplicatePaths}
-                  moved={movedAlbums}
-                  autoSelected={autoSelectedDuplicatePaths}
-                  manuallyChanged={manuallyChangedDuplicatePaths}
-                  selection={duplicateAutoSelection}
-                  profiles={duplicateSelectionProfiles?.profiles ?? []}
-                  activeProfileId={activeDuplicateProfileId}
-                  isRunning={isRunning}
-                  outputDirectory={outputDirectory}
-                  onSelect={setAlbumSelected}
-                  onOpen={openAlbumFolders}
-                  onMove={moveSelectedAlbums}
-                  onProfileChange={(profileId) => void selectDuplicateProfile(profileId)}
-                  onApplyAutoSelection={applyDuplicateAutoSelection}
-                  onClearAutoSelection={clearDuplicateAutoSelection}
-                  onResetGroup={resetDuplicateGroup}
-                />
+                <>
+                  <PathField label="New JSON report" value={reportPath}
+                    help="Choose a new file to review the resulting groups here. Existing reports are never overwritten."
+                    placeholder="Choose a new file to review groups"
+                    onChange={(value) => setOption("reportPath", value)}
+                    onBrowse={() => void chooseDuplicateReportPath()} browseLabel="Choose file" />
+                  <CheckField label="Open matching album folders during the search (may open many windows)"
+                    checked={options.openFolders === true} onChange={(value) => setOption("openFolders", value)} />
+                </>
               )}
               {selectedOperation === "repair" && (
                 <div className="field-grid">
@@ -1406,16 +1388,42 @@ export function App() {
                 <button className="primary-button" disabled={isRunning ||
                   (selectedOperation === "duplicates" && !!reportPath.trim() && savedDuplicateProfile === undefined)}
                   onClick={() => void startOperation()} type="button">
+                  {selectedOperation === "duplicates" && <DuplicateIcon name="search" />}
                   {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair") && !previewReady
                     ? "Preview operation"
                     : metadata?.verb ?? "Start operation"}
                 </button>
                 <span className="safety-note">
-                  {previewReady ? "Preview complete. The backend checks the plan again before writing." :
+                  {selectedOperation === "duplicates"
+                    ? reportPath.trim() ? "Find writes a report. It never moves albums."
+                      : "Without a report file, groups won't appear here. Your library stays unchanged."
+                    : previewReady ? "Preview complete. The backend checks the plan again before writing." :
                     "The backend owns validation and file-safety checks."}
                 </span>
               </div>
             </section>
+            {selectedOperation === "duplicates" && duplicateReport && (
+              <DuplicateGroups
+                key={duplicateReport.groups.map((group) => group.albums.join("\n")).join("\n\n")}
+                report={duplicateReport}
+                selected={selectedDuplicatePaths}
+                moved={movedAlbums}
+                autoSelected={autoSelectedDuplicatePaths}
+                manuallyChanged={manuallyChangedDuplicatePaths}
+                selection={duplicateAutoSelection}
+                profiles={duplicateSelectionProfiles?.profiles ?? []}
+                activeProfileId={activeDuplicateProfileId}
+                isRunning={isRunning}
+                outputDirectory={outputDirectory}
+                onSelect={setAlbumSelected}
+                onOpen={openAlbumFolders}
+                onMove={moveSelectedAlbums}
+                onProfileChange={(profileId) => void selectDuplicateProfile(profileId)}
+                onApplyAutoSelection={applyDuplicateAutoSelection}
+                onClearAutoSelection={clearDuplicateAutoSelection}
+                onResetGroup={resetDuplicateGroup}
+              />
+            )}
           </div>
         )}
       </main>

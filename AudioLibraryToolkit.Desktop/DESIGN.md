@@ -103,16 +103,18 @@ The UI does not authorize unspecified paths. Toolkit CLI/menu behavior remains w
 Each group has a move button restricted to its selected, not-yet-moved albums; the global move button still sends all
 selected albums. Both share the same confirmation and worker request flow. Completing a group move clears only its
 submitted selections, preserving selections in other groups.
-The entire group list is collapsible, with individual groups collapsed initially. Expanding a group mounts its
-album summaries and selection controls; file comparison and each track's detail table expand independently.
+The Find action stays with the catalog and report paths, above a separate, collapsible review section. The profile
+controls identify which profile produced the current suggestions; the group filter affects visibility, not selection
+or the scope of the global move. Groups start collapsed. Expanding one mounts its editions and group-scoped actions.
+Match evidence, side-by-side file comparison and each track's detail table expand independently.
 Selections remain in `App` so collapsing any level cannot change removal choices. Only direct reported pairs can
 be selected for side-by-side comparison; rows follow `trackPairs`, with unpaired tracks shown explicitly instead of
 guessing by filename or order. The detailed folder list displays file sizes, durations, codec and modification time;
 recursive reports also include nested CD/bonus tracks aligned by relative path, explicitly not matcher evidence.
 Artwork/companion entries use full album-relative paths; only current SHA-256 equality claims equal file content.
-The expandable match-evidence section also reports per-track tag/audio differences, unpaired tracks and differing
-or album-only companions. Missing, different and unknown values are distinguished; nested tracks are only aligned
-by relative path and are not represented as matcher evidence. Links are listed but never followed. Old
+The expandable match-evidence section groups tag/audio differences by track with a column per album, and lists
+unpaired tracks and differing or album-only companions. Missing, different and unknown values are distinguished;
+nested tracks are only aligned by relative path and are not represented as matcher evidence. Links are listed but never followed. Old
 immediate-only reports show a rerun notice rather than implying full coverage.
 The report reader validates optional `albumDetails` and retains pairings; old reports show a clear update/rerun notice.
 Current scoped tags retain spelling, empty values and full text. Track tables default to differences and unknowns,

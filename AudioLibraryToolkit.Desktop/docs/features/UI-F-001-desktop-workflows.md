@@ -25,8 +25,9 @@ report can be opened. To remove unwanted editions the user selects them individu
 stays unmarked) and confirms **Move selected**: the backend copies and verifies each album to
 `<output root>/removed-duplicates`, then removes the original. This is the only Desktop action that changes a source
 library. Moved albums are marked **Moved out of library** and the report remains visible.
-Each group's **Move selected in this group** button moves only that group's checked albums; selections in other
-groups stay checked. The global **Move selected** button remains available for all groups.
+Find stays beside the catalog and report paths. In the results, each group's **Move selected in this group** action
+stays with its album checkboxes; selections in other groups stay checked. The separate **Move selected across groups**
+action includes all checked albums, even when the group filter hides them.
 After Find loads a validated report, Desktop auto-selection may pre-check candidates using a saved profile.
 The first-pass scorer considers codec preference and report-backed metadata only. It pre-selects only when all direct
 matches meet the confidence floor, track coverage is complete, album/artist and edition evidence agree, the candidate
@@ -35,7 +36,8 @@ the score margin is met. Ties, weak evidence, differing editions, user-data tags
 25 seconds and incomplete/currently changed track inventory remain for review. Clipping and sample-count findings
 affect reported quality evidence; unknown data earns no points.
 The collapsed group shows the number of albums currently **auto-selected to move**, separate from the direct-match
-count. Hover the count or focus its help button: a direct match is a pair the toolkit matched, not a selection.
+count. Hover the count or focus the help beside **Album matches**: a direct match is a pair the toolkit matched,
+not a selection. Escape dismisses help without moving keyboard focus.
 Expand the group to see checked candidates, manual overrides and why other matches need review.
 Each suggestion includes its score tier and reasons. A persistent selection summary offers profile choice,
 re-application, clearing auto-checks, group filters and per-group reset; manual edits are identified separately.
@@ -45,9 +47,10 @@ and protected roots. Suggestions never move albums; users can change every check
 The toolkit CLI/menu remains without automatic ranking.
 The whole list collapses, and individual groups start collapsed. Each group has an independently expandable
 side-by-side file comparison with direct-pair selection. **Match evidence & differences** shows the matcher's
-reported signals plus report-snapshot tag/audio differences, unpaired tracks, and differing or album-only companion
-files; unavailable evidence stays explicitly unknown. Tracks use the backend's pairings, including reordered
-filenames and unpaired tracks. Recursive reports include all nested folders, nested CD/bonus metadata (aligned
+reported signals plus report-snapshot tag/audio differences grouped by track, with a value column per album. It also
+lists unpaired tracks and differing or album-only companion files; unavailable evidence stays explicitly unknown.
+Tracks use the backend's pairings, including reordered filenames and unpaired tracks. Recursive reports include all
+nested folders, nested CD/bonus metadata (aligned
 by relative path, explicitly not matcher evidence), and SHA-256 content differences for artwork/companion files.
 Links are listed but not followed; old reports show that recursive details require rerunning Find.
 Each track expands to full, highlighted tag/audio differences, missing/empty values, native tag frames/encodings,
