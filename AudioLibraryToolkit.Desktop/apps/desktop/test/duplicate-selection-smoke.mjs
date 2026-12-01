@@ -49,7 +49,13 @@ function installBridge(reports, profiles) {
       result({ requestId, status: "succeeded", exitCode: 0 });
       return requestId;
     },
-    readDuplicateReport: async () => reports[runs - 1],
+    loadDuplicateReport: async () => {
+      const report = reports[runs - 1];
+      const header = { id: runs - 1, status: report.status, statistics: report.statistics, groupCount: report.groups.length };
+      return window.deferNextReport ? new Promise((resolve) => { window.releaseReport = () => resolve(header); }) : header;
+    },
+    readDuplicateReportGroups: async (id, offset) => reports[id].groups.slice(offset, offset + 8)
+      .map((group) => JSON.stringify(group)),
   };
 }
 
@@ -111,11 +117,25 @@ async function exercise() {
   const filter = document.querySelector(".duplicate-review-filter select");
   filter.value = "auto-decided";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
-  await until(() => !summary(), "groups hidden by filter");
+  await until(() => !document.querySelector(".duplicate-group:not([hidden])"), "groups hidden by filter");
   const scopeVisible = document.querySelector(".duplicate-move-footer").textContent.includes("hidden by the filter");
   button("Move 2 selected across groups").click();
+  window.deferNextReport = true;
+  find.click();
+  await until(() => window.releaseReport && document.querySelector(".duplicate-preparation"), "report loading state");
+  const loadingProtected = find.disabled && [...document.querySelectorAll(".duplicate-album-choice input")]
+    .every((input) => input.disabled);
+  const catalog = document.querySelector(".duplicate-search input");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(catalog, "another-catalog");
+  catalog.dispatchEvent(new Event("input", { bubbles: true }));
+  await until(() => !document.querySelector(".duplicate-review") && !document.querySelector(".duplicate-preparation"),
+    "changing the catalog cancels preparation");
+  window.releaseReport();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const staleReportIgnored = !summary() && !document.querySelector(".duplicate-preparation") && !document.querySelector(".alert");
   return { waitingForProfile, findBeforeResults, tooltipVisible, keptFocus, initial, label, lastCopyProtected,
-    afterUncheck, review, evidenceDeferred, differenceText, dates, scopeVisible, prompts: window.movePrompts, attempts: window.moveAttempts };
+    afterUncheck, review, evidenceDeferred, differenceText, dates, scopeVisible, loadingProtected, staleReportIgnored,
+    prompts: window.movePrompts, attempts: window.moveAttempts };
 }
 
 let phase = "Electron startup";
@@ -125,7 +145,7 @@ app.whenReady().then(async () => {
   const dir = mkdtempSync(join(tmpdir(), "duplicate-selection-smoke-"));
   const preload = join(dir, "fixture.cjs");
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
-    func: ${installBridge}, args: ${JSON.stringify([[eligible, reviewOnly], profiles])}
+    func: ${installBridge}, args: ${JSON.stringify([[eligible, reviewOnly, eligible], profiles])}
   });`);
   process.on("exit", () => { unlinkSync(preload); rmdirSync(dir); });
   const window = new BrowserWindow({ show: false, webPreferences: { preload, partition: "duplicate-smoke", backgroundThrottling: false } });
@@ -157,6 +177,8 @@ app.whenReady().then(async () => {
   assert.match(ui.prompts[0], /Move 1 selected album folder\(s\) from Group 1 only/);
   assert.match(ui.prompts[1], /Move 2 selected album folder\(s\) out of your library/);
   assert.equal(ui.attempts, 0);
+  assert.equal(ui.loadingProtected, true);
+  assert.equal(ui.staleReportIgnored, true);
   phase = "path field layout";
   for (const width of [1920, 1440, 1280, 980, 400]) {
     await window.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride",

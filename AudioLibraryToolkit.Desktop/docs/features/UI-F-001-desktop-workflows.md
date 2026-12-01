@@ -133,6 +133,13 @@ rather than an invented cause.
       explicitly rather than silently reverting to defaults.
 - [ ] Moving shows auto-suggested vs manually selected counts and still uses the existing separate confirmation.
 - [x] Group-list/group/track disclosures collapse independently; checked albums remain checked when reopened.
+- [x] Generated reports with 25-500 groups open within the 3 s benchmark budget. Load-time renderer tasks, main
+      event-loop delays and frame gaps stay below 100 ms; profile, filter, expand, checkbox and list-reopen actions
+      stay below 100 ms including paint. Wheel scrolling traverses the whole list in both directions, collapsed
+      and with first/middle/last comparisons expanded, with p95 frame gaps below 40 ms and worst gaps below 100 ms
+      (`test:duplicate-scale`). These are measured regression budgets, not a guarantee for every machine or report.
+- [x] Loading/preparing reports exposes a status and disables conflicting selection/move actions; changing the input
+      discards late results. Background validation retains malformed-report errors and folder allow-list safeguards.
 - [x] Comparison uses direct track pairings, retains unmatched tracks and highlights missing/empty/different tags
       without treating unknown technical or scan evidence as known-equal.
 - [x] Legacy reports remain selectable/openable and explain how to obtain detailed comparison; malformed optional
@@ -150,7 +157,8 @@ rather than an invented cause.
 ## Known limitations
 - Embedded artwork comparisons use scan-time descriptors, not thumbnails or image-content verification.
   External artwork/companions use current file SHA-256; identical images with different encodings remain different
-  files. Nested track rows do not affect duplicate confidence. The 20 MiB report size limit still applies.
+  files. Nested track rows do not affect duplicate confidence. Reports larger than 256 MiB are refused; run Find on
+  a smaller library folder. Size and processing cost depend on tracks, tags and editions, not just group count.
 - Experimental client; packaging and window smoke checks depend on a supported host.
 - Backend/native prerequisites must be installed separately.
 - Electron's bundled Chromium media-codec runtime is separate from the toolkit's FFmpeg SDK/tools.

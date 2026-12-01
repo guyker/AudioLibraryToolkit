@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { autoSelectDuplicateAlbums } from "../renderer/src/duplicateAutoSelect.mjs";
+import { autoSelectDuplicateAlbums, createDuplicateAutoSelector } from "../renderer/src/duplicateAutoSelect.mjs";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
 const paths = ["C:\\Music\\Album FLAC", "C:\\Music\\Album MP3"];
@@ -159,6 +159,47 @@ test("different audio profiles, edited durations, and linked companions stay for
     extraRightEntries: [{ name: "shared.cue", kind: "link", sizeBytes: 1200, modifiedUtc: null }],
   });
   assert.deepEqual(autoSelectDuplicateAlbums(linkedCompanion, profile()).selectedAlbums, []);
+});
+
+test("a report's reusable selector matches fresh selection for every profile, in any order", async () => {
+  const report = makeReport({
+    rightCodec: "flac",
+    extraRightEntries: [{ name: "cover.jpg", kind: "file", sizeBytes: 500, modifiedUtc: null, sha256: "b".repeat(64) }],
+  });
+  const profiles = [
+    ...defaultDuplicateSelectionProfiles().profiles,
+    profile("artwork", { preferExternalArtwork: true }),
+    profile("protected", { protectedRoots: [paths[0]] }),
+  ];
+  const select = createDuplicateAutoSelector(report);
+  for (const item of [...profiles, ...profiles.toReversed()]) {
+    assert.deepEqual(await select(item), autoSelectDuplicateAlbums(report, item), item.id);
+  }
+});
+
+test("one-off selection is not affected by an earlier result for an edited report", () => {
+  const report = makeReport();
+  assert.deepEqual(autoSelectDuplicateAlbums(report, profile()).selectedAlbums, [paths[1]]);
+  report.groups[0].albumDetails[1].tracks[0].current.audio["sample rate"] = "48000 Hz";
+  assert.deepEqual(autoSelectDuplicateAlbums(report, profile()).selectedAlbums, []);
+});
+
+test("interleaved asynchronous selectors keep report/profile caches isolated", async (t) => {
+  let time = 0;
+  t.mock.method(performance, "now", () => time += 9);
+  const first = makeReport();
+  first.groups.push(structuredClone(first.groups[0]));
+  const second = makeReport({ rightDate: "2011" });
+  second.groups.push(structuredClone(second.groups[0]));
+  const select = createDuplicateAutoSelector(first);
+  const profiles = [profile(), profile("mp3", { formatPreference: "mp3" })];
+  const results = await Promise.all([
+    select(profiles[0]), createDuplicateAutoSelector(second)(profiles[0]), select(profiles[1]),
+  ]);
+  assert.deepEqual(results, [
+    autoSelectDuplicateAlbums(first, profiles[0]), autoSelectDuplicateAlbums(second, profiles[0]),
+    autoSelectDuplicateAlbums(first, profiles[1]),
+  ]);
 });
 
 test("reported clipping and sample-count findings are reflected in quality evidence", () => {

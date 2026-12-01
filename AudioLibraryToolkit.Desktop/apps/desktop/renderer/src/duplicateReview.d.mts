@@ -22,17 +22,19 @@ export function duplicateMoveParameters(input: {
 
 export function removedDuplicatesFolder(outputDirectory: string): string;
 
+type AlbumPaths = readonly string[] | ReadonlySet<string>;
+
 export function selectedAlbumsInGroup(
   group: AlbumGroup,
-  selected: readonly string[],
-  moved: readonly string[],
+  selected: AlbumPaths,
+  moved: AlbumPaths,
 ): string[];
 
 export function canSelectAlbum(
   group: AlbumGroup,
   album: string,
-  selected: readonly string[],
-  moved: readonly string[],
+  selected: AlbumPaths,
+  moved: AlbumPaths,
 ): boolean;
 
 export function toggleAlbumSelection(
@@ -40,5 +42,5 @@ export function toggleAlbumSelection(
   group: AlbumGroup,
   album: string,
   checked: boolean,
-  moved: readonly string[],
+  moved: AlbumPaths,
 ): string[];

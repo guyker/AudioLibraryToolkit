@@ -29,18 +29,21 @@ export function removedDuplicatesFolder(outputDirectory) {
   return `${root.replace(/[\\/]+$/, "")}${root.includes("\\") ? "\\" : "/"}removed-duplicates`;
 }
 
+// Accept arrays or Sets: the review list passes Sets so hundreds of groups do not rescan every selection.
+const contains = (items, value) => typeof items.has === "function" ? items.has(value) : items.includes(value);
+
 export function selectedAlbumsInGroup(group, selected, moved) {
-  return group.albums.filter((album) => selected.includes(album) && !moved.includes(album));
+  return group.albums.filter((album) => contains(selected, album) && !contains(moved, album));
 }
 
 // Albums already moved out of the library still count against the keep-at-least-one rule of their group.
 function markedAlbumCount(group, selected, moved) {
-  return group.albums.filter((album) => selected.includes(album) || moved.includes(album)).length;
+  return group.albums.filter((album) => contains(selected, album) || contains(moved, album)).length;
 }
 
 export function canSelectAlbum(group, album, selected, moved) {
-  if (moved.includes(album)) return false;
-  return selected.includes(album) || markedAlbumCount(group, selected, moved) < group.albums.length - 1;
+  if (contains(moved, album)) return false;
+  return contains(selected, album) || markedAlbumCount(group, selected, moved) < group.albums.length - 1;
 }
 
 export function toggleAlbumSelection(current, group, album, checked, moved) {

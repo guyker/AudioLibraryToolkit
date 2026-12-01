@@ -31,6 +31,13 @@ interface Props {
   onResetGroup(groupIndex: number): void;
 }
 
+interface AlbumSets {
+  selected: ReadonlySet<string>;
+  moved: ReadonlySet<string>;
+  autoSelected: ReadonlySet<string>;
+  manuallyChanged: ReadonlySet<string>;
+}
+
 const directMatchHelp = "A direct match is one pair of albums the toolkit matched to each other. " +
   "Other albums can belong to the group through a shared match. This counts pairs, not albums selected to move. " +
   "Confidence describes the match, not the audio quality or which album to keep.";
@@ -351,26 +358,31 @@ function PairDifferences({ group, pair }: { group: DuplicateReviewGroup; pair: D
   );
 }
 
-function DuplicateGroup({ group, number, matchHelpId, ...props }: Omit<Props, "report"> & {
-  group: DuplicateReviewGroup; number: number; matchHelpId: string;
+function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: Omit<Props, "report"> & {
+  group: DuplicateReviewGroup; number: number; matchHelpId: string; sets: AlbumSets; hidden: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [compareExpanded, setCompareExpanded] = useState(false);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
-  const selected = selectedAlbumsInGroup(group, props.selected, props.moved);
-  const movedCount = group.albums.filter((album) => props.moved.includes(album)).length;
+  const selected = selectedAlbumsInGroup(group, sets.selected, sets.moved);
+  const movedCount = group.albums.filter((album) => sets.moved.has(album)).length;
   const firstDetails = group.albumDetails?.[0];
-  const title = useMemo(() => firstDetails ? summarizeAlbum(firstDetails).title : leafName(group.albums[0] ?? ""),
+  // A collapsed heading needs only the title, not a full inventory/quality summary for every track.
+  const title = useMemo(() => firstDetails
+    ? [...new Set(firstDetails.tracks.map((track) => tagValue(track, ["album"])).filter(Boolean))].join(" / ") ||
+      leafName(firstDetails.albumPath)
+    : leafName(group.albums[0] ?? ""),
     [firstDetails, group]);
   const decisionGroup = props.selection?.groups[number - 1];
   const groupId = useId();
-  const autoCount = selected.filter((album) => props.autoSelected.includes(album)).length;
+  const autoCount = selected.filter((album) => sets.autoSelected.has(album)).length;
   const manualCount = selected.length - autoCount;
   const reviewItems = Object.values(decisionGroup?.decisions ?? {}).filter((item) => item.action === "review");
   const reviewReason = decisionGroup?.reasons[0] ??
     (reviewItems.find((item) => item.score === null) ?? reviewItems[0])?.reasons[0];
   return (
-    <details className="duplicate-group" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <details className="duplicate-group" hidden={hidden} open={expanded}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary className="duplicate-group-summary" aria-describedby={matchHelpId}>
         <span className="duplicate-group-heading">
           <span>
@@ -398,18 +410,18 @@ function DuplicateGroup({ group, number, matchHelpId, ...props }: Omit<Props, "r
           <div className="duplicate-group-tools">
             <h4>Album editions</h4>
             <button className="quiet-button compact-button" type="button"
-              onClick={() => void props.onOpen(group.albums.filter((album) => !props.moved.includes(album)))}>
+              onClick={() => void props.onOpen(group.albums.filter((album) => !sets.moved.has(album)))}>
               <DuplicateIcon name="folder" />Open remaining folders
             </button>
           </div>
           <div className="duplicate-album-grid">
             {group.albums.map((album, index) => {
               const details = group.albumDetails?.find((item) => item.albumPath === album);
-              const moved = props.moved.includes(album);
-              const isSelected = props.selected.includes(album);
+              const moved = sets.moved.has(album);
+              const isSelected = sets.selected.has(album);
               const decision = decisionGroup?.decisions[album];
-              const manuallyChanged = props.manuallyChanged.includes(album);
-              const selectable = canSelectAlbum(group, album, props.selected, props.moved);
+              const manuallyChanged = sets.manuallyChanged.has(album);
+              const selectable = canSelectAlbum(group, album, sets.selected, sets.moved);
               const editionId = `${groupId}-${index}`;
               return (
                 <article className={`duplicate-edition${isSelected ? " is-selected" : ""}`} key={album}
@@ -427,7 +439,7 @@ function DuplicateGroup({ group, number, matchHelpId, ...props }: Omit<Props, "r
                       aria-labelledby={`${editionId}-number ${editionId}-title ${editionId}-choice`}
                       onChange={(event) => props.onSelect(group, album, event.target.checked)} />
                     <span id={`${editionId}-choice`}>{moved ? "Moved out of library" :
-                      isSelected ? props.autoSelected.includes(album) ? "Auto-selected to move" : "Manually selected to move"
+                      isSelected ? sets.autoSelected.has(album) ? "Auto-selected to move" : "Manually selected to move"
                       : manuallyChanged ? "Manually kept" : selectable ? "Select to move" : "Keep in library"}
                       {!moved && !selectable && " (one copy must stay)"}</span>
                   </label>
@@ -483,15 +495,22 @@ export default function DuplicateGroups(props: Props) {
   const [filter, setFilter] = useState("all");
   const profileId = useId();
   const matchHelpId = useId();
-  const visibleGroups = props.report.groups
-    .map((group, index) => ({ group, index }))
-    .filter(({ group, index }) => {
-      const decision = props.selection?.groups[index];
-      if (filter === "needs-review") return !!decision && decision.status !== "auto-decided";
-      if (filter === "auto-decided") return decision?.status === "auto-decided";
-      if (filter === "changed-by-me") return group.albums.some((album) => props.manuallyChanged.includes(album));
-      return true;
-    });
+  const sets = useMemo<AlbumSets>(() => ({
+    selected: new Set(props.selected),
+    moved: new Set(props.moved),
+    autoSelected: new Set(props.autoSelected),
+    manuallyChanged: new Set(props.manuallyChanged),
+  }), [props.selected, props.moved, props.autoSelected, props.manuallyChanged]);
+  // Filtered-out groups stay mounted but hidden: remounting hundreds of groups on every filter change is slow,
+  // and keeping them preserves which groups the reviewer expanded.
+  const visible = useMemo(() => props.report.groups.map((group, index) => {
+    const decision = props.selection?.groups[index];
+    if (filter === "needs-review") return !!decision && decision.status !== "auto-decided";
+    if (filter === "auto-decided") return decision?.status === "auto-decided";
+    if (filter === "changed-by-me") return group.albums.some((album) => sets.manuallyChanged.has(album));
+    return true;
+  }), [props.report, props.selection, sets.manuallyChanged, filter]);
+  const visibleCount = visible.filter(Boolean).length;
   const profile = props.profiles.find((item) => item.id === props.activeProfileId);
   const appliedProfile = props.profiles.find((item) => item.id === props.selection?.profileId);
   const groupCount = props.report.groups.length;
@@ -555,10 +574,11 @@ export default function DuplicateGroups(props: Props) {
                   </label>
                 </div>
                 <div className="duplicate-groups">
-                  {visibleGroups.map(({ group, index }) => (
-                    <DuplicateGroup key={group.albums.join("\n")} {...props} group={group} number={index + 1} matchHelpId={matchHelpId} />
+                  {props.report.groups.map((group, index) => (
+                    <DuplicateGroup key={group.albums.join("\n")} {...props} group={group} number={index + 1}
+                      matchHelpId={matchHelpId} sets={sets} hidden={!visible[index]} />
                   ))}
-                  {visibleGroups.length === 0 && <p className="inline-message" role="status">No groups match this filter.</p>}
+                  {visibleCount === 0 && <p className="inline-message" role="status">No groups match this filter.</p>}
                 </div>
                 <div className="duplicate-move-footer">
                   <div>

@@ -15,6 +15,7 @@ console wording are not APIs.
 | Duplicate comparison and suggestions | `apps/desktop/renderer/src/DuplicateGroups.tsx`, `duplicateComparison.mjs`, `duplicateAutoSelect.mjs` | Lazy, collapsible group/pair/track presentation; report-only scoring and pre-check suggestions with per-album explanations |
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
 | Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
+| Duplicate report reader | `apps/desktop/desktop/duplicate-report-reader.mjs`, `duplicate-report-worker.mjs` | Background file parsing/validation, one validated snapshot and bounded group transfers to the renderer |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
 
 ```mermaid
@@ -68,7 +69,15 @@ Conversion/repair first request `preview`, display the textual summary, then req
 Execution sends a fresh request; a preview is not a persisted plan or authorization to bypass backend preflight.
 Blank MP3 choices preserve the backend's configured tag policy.
 
-Duplicate reports are accepted only as regular files no larger than 20 MiB with supported schema/group/pair fields.
+Duplicate reports are accepted only as regular files no larger than 256 MiB
+(`duplicate-report.mjs#maxDuplicateReportBytes`) with supported schema/group/pair fields. Parsing, validation and
+group serialization run in a short-lived Node worker thread, not Electron's main thread.
+`duplicates:read-report` returns a snapshot ID, status, statistics and group count; `duplicates:read-groups` returns
+up to eight compact group JSON strings per request. A newer validated snapshot replaces the previous one; stale IDs
+are rejected. This avoids copying the full metadata graph or one large string through IPC and contextBridge.
+The renderer decodes groups and scores suggestions in short batches that yield for input and paint. A visible
+loading status disables Find and selection/move actions until preparation finishes. Changing the input invalidates
+pending preparation; a late result cannot restore stale groups or selections. Reader failures remain visible errors.
 **Find** is report-only: its request carries no `duplicateQuarantinePaths`, so earlier checkbox selections are never
 re-sent, and the report stays visible afterwards, also after a move (UI-K-005). The main process remembers the
 albums of the latest validated report; **Open folder**/**Open all folders** (`duplicates:open-album-folder`) open only
@@ -100,12 +109,22 @@ manual checkbox edits are tracked separately and a profile re-application requir
 would be replaced. Clearing suggestions leaves manual selections intact. Auto-selection is not move authorization:
 the existing explicit move confirmation, output destination and backend revalidation remain authoritative (UI-K-005).
 The UI does not authorize unspecified paths. Toolkit CLI/menu behavior remains without automatic ranking.
+`App` keeps one asynchronous `createDuplicateAutoSelector(report)` per loaded report. It caches profile-independent
+facts by report object identity, so switching profiles only re-ranks; a report must not be mutated while its selector
+is in use. Cancellation discards partial results. The synchronous `autoSelectDuplicateAlbums` entry point uses fresh
+caches for each call and shares the same scoring rules.
 Each group has a move button restricted to its selected, not-yet-moved albums; the global move button still sends all
 selected albums. Both share the same confirmation and worker request flow. Completing a group move clears only its
 submitted selections, preserving selections in other groups.
 The Find action stays with the catalog and report paths, above a separate, collapsible review section. The profile
 controls identify which profile produced the current suggestions; the group filter affects visibility, not selection
-or the scope of the global move. Groups start collapsed. Expanding one mounts its editions and group-scoped actions.
+or the scope of the global move. Filtered-out groups stay mounted with `hidden`, so changing the filter does not
+remount the list and keeps groups expanded. Groups start collapsed. Expanding one mounts its editions and group-scoped
+actions. Collapsed headings compute only their title, not a full album inventory, and `content-visibility` defers
+offscreen collapsed-row layout/paint while retaining native disclosure, keyboard access and selection state.
+`test:duplicate-scale` covers 25-500 generated groups, load-time blocking, interactions and full-list scrolling with
+collapsed groups and expanded comparisons. This tested range does not require JavaScript list virtualization;
+group count alone is not a bound on report complexity or performance on every machine.
 Match evidence, side-by-side file comparison and each track's detail table expand independently.
 Selections remain in `App` so collapsing any level cannot change removal choices. Only direct reported pairs can
 be selected for side-by-side comparison; rows follow `trackPairs`, with unpaired tracks shown explicitly instead of

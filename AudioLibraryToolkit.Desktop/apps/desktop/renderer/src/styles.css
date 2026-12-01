@@ -111,6 +111,8 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .duplicate-review h3 { font-size: 15px; }
 .duplicate-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 10px 0 18px; }
 .duplicate-group { border: 1px solid var(--line); border-radius: 6px; background: #1b2c31; }
+/* Keep native disclosure/focus behavior while skipping offscreen collapsed-row layout and painting. */
+.duplicate-group:not([open]) { content-visibility: auto; contain-intrinsic-block-size: auto 66px; }
 .duplicate-group-tools, .duplicate-group-actions, .duplicate-edition-head, .duplicate-move-footer {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
 }

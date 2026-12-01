@@ -36,3 +36,10 @@ export function autoSelectDuplicateAlbums(
   report: DuplicateReport,
   profile: DuplicateSelectionProfile,
 ): DuplicateAutoSelection;
+
+export type DuplicateAutoSelector = (
+  profile: DuplicateSelectionProfile, signal?: AbortSignal,
+) => Promise<DuplicateAutoSelection>;
+
+/** Reuses profile-independent facts across profiles; the report must not be edited while the selector is used. */
+export function createDuplicateAutoSelector(report: DuplicateReport): DuplicateAutoSelector;

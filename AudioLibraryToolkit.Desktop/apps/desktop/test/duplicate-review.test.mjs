@@ -91,6 +91,14 @@ test("at least one album in a group stays unmarked", () => {
   assert.equal(canSelectAlbum(group, albumA, [albumA, albumB], []), true, "a selected album can be unchecked");
 });
 
+test("selection rules give the same answers for Set and array lookups", () => {
+  assert.equal(canSelectAlbum(group, albumC, new Set([albumA, albumB]), new Set()), false);
+  assert.equal(canSelectAlbum(group, albumC, new Set([albumA]), new Set()), true);
+  assert.equal(canSelectAlbum(group, albumB, new Set(), new Set([albumA])), true);
+  assert.deepEqual(selectedAlbumsInGroup(group, new Set([albumA, albumB, "D:\\Music\\Other"]), new Set([albumB])),
+    [albumA]);
+});
+
 test("albums already moved out of the library count as marked and cannot be selected again", () => {
   assert.equal(canSelectAlbum(group, albumA, [], [albumA]), false);
   assert.equal(canSelectAlbum(group, albumB, [], [albumA]), true);

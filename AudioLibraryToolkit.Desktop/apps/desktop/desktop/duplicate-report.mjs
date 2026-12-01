@@ -1,4 +1,5 @@
 import { lstat, readFile } from "node:fs/promises";
+import { Worker } from "node:worker_threads";
 
 const object = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -87,13 +88,37 @@ function albumDetails(details, albums) {
   };
 }
 
+// Bound per-report memory use while accommodating hundreds of groups with full tag inventories.
+export const maxDuplicateReportBytes = 256 * 1024 * 1024;
+
+export function readDuplicateReportTransfer(reportPath) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./duplicate-report-worker.mjs", import.meta.url), {
+      workerData: { reportPath },
+    });
+    let result;
+    worker.once("message", (value) => { result = value; });
+    worker.once("error", reject);
+    // Wait for exit as well as a result, so no worker is left running after the request finishes.
+    worker.once("exit", (code) => {
+      if (code === 0 && result) resolve(result);
+      else reject(new Error(`Duplicate report reader stopped without a result (exit code ${code}).`));
+    });
+  });
+}
+
 export async function readDuplicateReport(reportPath) {
   if (typeof reportPath !== "string" || !reportPath.trim()) {
     throw new TypeError("A duplicate report path is required.");
   }
   const fileInfo = await lstat(reportPath);
-  if (!fileInfo.isFile() || fileInfo.isSymbolicLink() || fileInfo.size > 20 * 1024 * 1024) {
-    throw new Error("The duplicate report must be a regular file no larger than 20 MiB.");
+  if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
+    throw new Error("The duplicate report must be a regular file.");
+  }
+  if (fileInfo.size > maxDuplicateReportBytes) {
+    const mib = (bytes) => Math.ceil(bytes / (1024 * 1024));
+    throw new Error(`The duplicate report is ${mib(fileInfo.size)} MiB; the Desktop app opens reports up to ` +
+      `${mib(maxDuplicateReportBytes)} MiB. Run Find duplicates on a smaller library folder.`);
   }
   const parsed = JSON.parse(await readFile(reportPath, "utf8"));
   return validateDuplicateReport(parsed);

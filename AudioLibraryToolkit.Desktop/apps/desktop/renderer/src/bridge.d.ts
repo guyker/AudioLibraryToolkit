@@ -61,7 +61,15 @@ interface AudioLibraryBridge {
   ): Promise<BackendConfigurationSnapshot>;
   createDefaultBackendConfiguration(): Promise<BackendConfigurationSnapshot>;
   saveDuplicateReportPath(): Promise<string | null>;
-  readDuplicateReport(reportPath: string): Promise<DuplicateReport>;
+  /** Validated off the main thread; a new report replaces the previous snapshot. */
+  loadDuplicateReport(reportPath: string): Promise<{
+    id: number;
+    status: DuplicateReport["status"];
+    statistics: DuplicateReport["statistics"];
+    groupCount: number;
+  }>;
+  /** A bounded batch of group JSON from the validated snapshot, without copying the full metadata graph. */
+  readDuplicateReportGroups(id: number, offset: number): Promise<string[]>;
   openAlbumFolder(albumPath: string): Promise<void>;
   startOperation(request: {
     requestId: string;

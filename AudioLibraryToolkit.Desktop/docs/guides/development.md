@@ -32,6 +32,19 @@ Use generated fixtures and a separately staged backend for integration; never po
 
 After `npm run build`, `npm run test:duplicate-ui --workspace @audio-library/desktop` exercises Find in a hidden
 Electron window. It uses generated reports and a mock worker bridge, not an installed toolkit or a media library.
+`npm run test:duplicate-scale --workspace @audio-library/desktop` checks the same review with generated reports of
+25, 100, 300 and 500 groups (2-4 editions per group, 11 tracks per edition, full tag/scan evidence). The benchmark
+uses the real background reader, IPC/context bridge and built renderer; only the backend Find completion is mocked.
+It fails when Find-to-paint exceeds 3 s, any measured interaction exceeds 100 ms, or loading produces a renderer task,
+main event-loop delay or frame gap above 100 ms. It sends compositor wheel gestures through the entire list in both
+directions, first collapsed and then with first/middle/last comparisons and evidence expanded. Scrolling must actually
+reach the bottom and return to the top, with p95 frame gaps at most 40 ms and worst gaps at most 100 ms.
+Chromium reports long tasks only from 50 ms upward; a printed zero means none were observed, not zero work.
+The scale check briefly shows unfocused Electron windows so Windows renders real frames and scroll gestures; leave
+them unobscured and run on an otherwise idle machine. A virtual display is needed on display-less hosts. These are
+regression budgets, not universal hardware guarantees.
+For other sizes, run `node test\run-duplicate-scale.mjs "--groups=100,500" --check` in `apps\desktop`.
+The parent runner removes generated reports and the isolated Chromium profile from system temp after Electron exits.
 
 The optional client integration check accepts executable paths, not backend source. It creates and removes its own
 short FLAC fixture, checks setup/handshake and non-mutating repair requests, and verifies launch errors:

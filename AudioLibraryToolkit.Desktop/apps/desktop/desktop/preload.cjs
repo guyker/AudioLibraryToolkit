@@ -21,7 +21,8 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   createDefaultBackendConfiguration: () =>
     ipcRenderer.invoke("backend:configuration:create-default"),
   saveDuplicateReportPath: () => ipcRenderer.invoke("dialog:save-duplicate-report"),
-  readDuplicateReport: (reportPath) => ipcRenderer.invoke("duplicates:read-report", reportPath),
+  loadDuplicateReport: (reportPath) => ipcRenderer.invoke("duplicates:read-report", reportPath),
+  readDuplicateReportGroups: (id, offset) => ipcRenderer.invoke("duplicates:read-groups", id, offset),
   openAlbumFolder: (albumPath) => ipcRenderer.invoke("duplicates:open-album-folder", albumPath),
   startOperation: (request) => ipcRenderer.invoke("operation:start", request),
   cancelOperation: (requestId) => ipcRenderer.invoke("operation:cancel", requestId),

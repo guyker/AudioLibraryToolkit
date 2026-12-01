@@ -1,3 +1,5 @@
+import { mapInSlices } from "./mapInSlices.mjs";
+
 const aliases = {
   albumartist: ["albumartist", "band", "albumartistsort"],
   track: ["track", "tracknumber", "trackno"],
@@ -28,18 +30,77 @@ function normalizedText(value) {
     .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+// Rules read the same tags many times, and most facts do not depend on the profile. Each selector owns caches for
+// one report so hundreds of groups stay responsive when a profile is reapplied. The caches are keyed by report
+// objects, so a selector must not be reused after its report is edited; autoSelectDuplicateAlbums uses a fresh one.
+const noValues = Object.freeze([]);
+const wantedKeys = new Map();
+let caches = null;
+
+function createCaches() {
+  return {
+    tags: new WeakMap(),
+    values: new WeakMap(),
+    albumValues: new WeakMap(),
+    userData: new WeakMap(),
+    metadata: new WeakMap(),
+    pairs: new WeakMap(),
+    companions: new WeakMap(),
+  };
+}
+
+function cached(cache, key, compute) {
+  if (cache.has(key)) return cache.get(key);
+  const value = compute();
+  cache.set(key, value);
+  return value;
+}
+
+function normalizedTags(track) {
+  const tags = track?.current?.tags;
+  if (!tags) return noValues;
+  return cached(caches.tags, tags, () => {
+    const normalized = [];
+    for (const tag of tags) {
+      const value = tag.value.trim();
+      if (value) normalized.push([normalizedKey(tag.key), value]);
+    }
+    return normalized;
+  });
+}
+
+// Returned arrays are shared cache entries and are frozen so a caller cannot corrupt later rules.
 function values(track, keys) {
-  const wanted = new Set(keys.map(normalizedKey));
-  const result = [];
-  for (const tag of track?.current?.tags ?? []) {
-    if (wanted.has(normalizedKey(tag.key)) && tag.value.trim()) result.push(tag.value.trim());
+  const tags = track?.current?.tags;
+  if (!tags) return noValues;
+  const signature = keys.join("\n");
+  let byKeys = caches.values.get(tags);
+  if (!byKeys) caches.values.set(tags, byKeys = new Map());
+  let result = byKeys.get(signature);
+  if (!result) {
+    let wanted = wantedKeys.get(signature);
+    if (!wanted) wantedKeys.set(signature, wanted = new Set(keys.map(normalizedKey)));
+    const found = new Set();
+    for (const [key, value] of normalizedTags(track)) {
+      if (wanted.has(key)) found.add(value);
+    }
+    byKeys.set(signature, result = Object.freeze([...found]));
   }
-  return [...new Set(result)];
+  return result;
 }
 
 function albumValues(details, keys) {
-  return [...new Set((details?.tracks ?? []).flatMap((track) => values(track, keys))
-    .map(normalizedText).filter(Boolean))];
+  if (!details) return noValues;
+  let byKeys = caches.albumValues.get(details);
+  if (!byKeys) caches.albumValues.set(details, byKeys = new Map());
+  const signature = keys.join("\n");
+  let result = byKeys.get(signature);
+  if (!result) {
+    result = Object.freeze([...new Set((details.tracks ?? []).flatMap((track) => values(track, keys))
+      .map(normalizedText).filter(Boolean))]);
+    byKeys.set(signature, result);
+  }
+  return result;
 }
 
 function allTracks(details) {
@@ -114,8 +175,27 @@ function scoreTrackQuality(track, formatPreference) {
 }
 
 function metadataScore(details, profile) {
+  const facts = metadataFacts(details);
+  if (!facts) return { score: 0, reasons: ["Album details are unavailable"] };
+  let score = facts.score;
+  const reasons = [...facts.leadingReasons];
+  if (facts.externalCover && profile.preferExternalArtwork) {
+    score += 10;
+    reasons.push("External cover file preferred by this profile (+10)");
+  } else if (facts.externalCover) {
+    reasons.push("External cover file present");
+  }
+  reasons.push(...facts.trailingReasons);
+  return { score: Math.min(100, score), reasons };
+}
+
+function metadataFacts(details) {
+  return cached(caches.metadata, details, () => computeMetadataFacts(details));
+}
+
+function computeMetadataFacts(details) {
   const tracks = allTracks(details);
-  if (!tracks.length) return { score: 0, reasons: ["Album details are unavailable"] };
+  if (!tracks.length) return null;
   const reasons = [];
   let score = 0;
   let populated = 0;
@@ -156,12 +236,7 @@ function metadataScore(details, profile) {
   const entries = details.entries ?? [];
   const externalCover = entries.some((entry) => entry.kind === "file" &&
     /(?:^|[\\/])(?:cover|folder|front)(?:[-_.][^\\/]*)?\.(?:jpe?g|png|webp)$/i.test(entry.name));
-  if (externalCover && profile.preferExternalArtwork) {
-    score += 10;
-    reasons.push("External cover file preferred by this profile (+10)");
-  } else if (externalCover) {
-    reasons.push("External cover file present");
-  }
+  const leadingReasons = reasons.splice(0);
 
   const supportedScans = tracks.filter((track) => track.scan?.support.tags === "supported");
   const invalidFindings = supportedScans.some((track) =>
@@ -178,12 +253,12 @@ function metadataScore(details, profile) {
   score += organizationScore;
   reasons.push(organizationScore ? "Track numbering is complete (+10/10)" : "Track numbering is incomplete or unknown");
 
-  return { score: Math.min(100, score), reasons };
+  return { score, leadingReasons, externalCover, trailingReasons: reasons };
 }
 
 function hasUserData(details) {
-  return allTracks(details).some((track) =>
-    (track.scan?.rawTags ?? []).some((tag) => userDataTagPattern.test(normalizedKey(tag.key))));
+  return cached(caches.userData, details, () => allTracks(details).some((track) =>
+    (track.scan?.rawTags ?? []).some((tag) => userDataTagPattern.test(normalizedKey(tag.key)))));
 }
 
 function editionMarkers(details) {
@@ -203,6 +278,12 @@ function nonAudioEntries(details) {
 }
 
 function uniqueCompanionReason(candidate, keeper) {
+  let byKeeper = caches.companions.get(candidate);
+  if (!byKeeper) caches.companions.set(candidate, byKeeper = new WeakMap());
+  return cached(byKeeper, keeper, () => computeUniqueCompanionReason(candidate, keeper));
+}
+
+function computeUniqueCompanionReason(candidate, keeper) {
   const keeperEntries = new Map(nonAudioEntries(keeper).map((entry) => [entry.name.toLowerCase(), entry]));
   for (const entry of nonAudioEntries(candidate)) {
     const other = keeperEntries.get(entry.name.toLowerCase());
@@ -230,82 +311,82 @@ function groupGuardReasons(group, detailsByPath, profile) {
       reasons.push(`Match confidence is below the ${profile.confidenceFloor} threshold`);
       break;
     }
-    const left = detailsByPath.get(pair.album1);
-    const right = detailsByPath.get(pair.album2);
-    const leftTracks = allTracks(left);
-    const rightTracks = allTracks(right);
-    if (!left || !right || !Array.isArray(pair.trackPairs) ||
-        pair.trackPairs.length !== leftTracks.length || pair.trackPairs.length !== rightTracks.length ||
-        (pair.unmatchedTracks?.length ?? 0) > 0) {
-      reasons.push("Matched track coverage is incomplete or unavailable");
-      break;
-    }
-    if (left.currentTrackCount !== leftTracks.length || right.currentTrackCount !== rightTracks.length ||
-        [...leftTracks, ...rightTracks].some((track) => track.status !== "readable" || !track.current)) {
-      reasons.push("A track is missing, changed, unreadable, or not fully inventoried");
-      break;
-    }
-    if ([left, right].some((details) => (details.entries ?? []).some((entry) => entry.kind === "link"))) {
-      reasons.push("A folder contains links that could refer to shared files");
-      break;
-    }
-    const leftByPath = new Map(leftTracks.map((track) => [track.path, track]));
-    const rightByPath = new Map(rightTracks.map((track) => [track.path, track]));
-    let differingAudioProfile = false;
-    let editedTrack = false;
-    for (const matched of pair.trackPairs) {
-      const a = leftByPath.get(matched.track1)?.current;
-      const b = rightByPath.get(matched.track2)?.current;
-      if (!a || !b) continue;
-      for (const property of ["channels", "channel layout", "sample rate", "bit depth"]) {
-        const aValue = a.audio[property]?.trim().toLowerCase();
-        const bValue = b.audio[property]?.trim().toLowerCase();
-        if (aValue && bValue && aValue !== "unknown" && bValue !== "unknown" && aValue !== bValue) {
-          differingAudioProfile = true;
-          break;
-        }
-      }
-      if (Number.isFinite(a.durationSeconds) && Number.isFinite(b.durationSeconds) &&
-          Math.abs(a.durationSeconds - b.durationSeconds) > 25) editedTrack = true;
-      if (differingAudioProfile) break;
-    }
-    if (differingAudioProfile) {
-      reasons.push("Channel layout, sample rate or bit depth differs; this may be a different master");
-      break;
-    }
-    if (editedTrack) {
-      reasons.push("At least one matched track differs in duration by more than 25 seconds");
-      break;
-    }
-    const albumNames = [albumValues(left, ["album"])[0], albumValues(right, ["album"])[0]];
-    const artists = [albumValues(left, aliases.albumartist)[0] || albumValues(left, ["artist"])[0],
-      albumValues(right, aliases.albumartist)[0] || albumValues(right, ["artist"])[0]];
-    if (albumNames.some((value) => !value) || artists.some((value) => !value) ||
-        albumNames[0] !== albumNames[1] || artists[0] !== artists[1]) {
-      reasons.push("Album or artist identity is missing or differs");
-      break;
-    }
-    const releases = [albumValues(left, aliases.releaseId), albumValues(right, aliases.releaseId)];
-    if (releases.every((items) => items.length > 0) &&
-        JSON.stringify(releases[0]) !== JSON.stringify(releases[1])) {
-      reasons.push("MusicBrainz release IDs differ");
-      break;
-    }
-    const dates = [albumValues(left, aliases.date), albumValues(right, aliases.date)];
-    if (dates.every((items) => items.length > 0) && JSON.stringify(dates[0]) !== JSON.stringify(dates[1])) {
-      reasons.push("Release dates differ");
-      break;
-    }
-    if (JSON.stringify(editionMarkers(left)) !== JSON.stringify(editionMarkers(right))) {
-      reasons.push("Edition markers differ or one album has an edition marker");
-      break;
-    }
-    if (hasUserData(left) || hasUserData(right)) {
-      reasons.push("Ratings or play-count tags may be unique to one album");
+    const reason = cached(caches.pairs, pair, () => pairGuardReason(pair, detailsByPath));
+    if (reason) {
+      reasons.push(reason);
       break;
     }
   }
   return [...new Set(reasons)];
+}
+
+// Profile-independent checks for one matched pair; returns the first blocking reason or null.
+function pairGuardReason(pair, detailsByPath) {
+  const left = detailsByPath.get(pair.album1);
+  const right = detailsByPath.get(pair.album2);
+  const leftTracks = allTracks(left);
+  const rightTracks = allTracks(right);
+  if (!left || !right || !Array.isArray(pair.trackPairs) ||
+      pair.trackPairs.length !== leftTracks.length || pair.trackPairs.length !== rightTracks.length ||
+      (pair.unmatchedTracks?.length ?? 0) > 0) {
+    return "Matched track coverage is incomplete or unavailable";
+  }
+  if (left.currentTrackCount !== leftTracks.length || right.currentTrackCount !== rightTracks.length ||
+      [...leftTracks, ...rightTracks].some((track) => track.status !== "readable" || !track.current)) {
+    return "A track is missing, changed, unreadable, or not fully inventoried";
+  }
+  if ([left, right].some((details) => (details.entries ?? []).some((entry) => entry.kind === "link"))) {
+    return "A folder contains links that could refer to shared files";
+  }
+  const leftByPath = new Map(leftTracks.map((track) => [track.path, track]));
+  const rightByPath = new Map(rightTracks.map((track) => [track.path, track]));
+  let differingAudioProfile = false;
+  let editedTrack = false;
+  for (const matched of pair.trackPairs) {
+    const a = leftByPath.get(matched.track1)?.current;
+    const b = rightByPath.get(matched.track2)?.current;
+    if (!a || !b) continue;
+    for (const property of ["channels", "channel layout", "sample rate", "bit depth"]) {
+      const aValue = a.audio[property]?.trim().toLowerCase();
+      const bValue = b.audio[property]?.trim().toLowerCase();
+      if (aValue && bValue && aValue !== "unknown" && bValue !== "unknown" && aValue !== bValue) {
+        differingAudioProfile = true;
+        break;
+      }
+    }
+    if (Number.isFinite(a.durationSeconds) && Number.isFinite(b.durationSeconds) &&
+        Math.abs(a.durationSeconds - b.durationSeconds) > 25) editedTrack = true;
+    if (differingAudioProfile) break;
+  }
+  if (differingAudioProfile) {
+    return "Channel layout, sample rate or bit depth differs; this may be a different master";
+  }
+  if (editedTrack) {
+    return "At least one matched track differs in duration by more than 25 seconds";
+  }
+  const albumNames = [albumValues(left, ["album"])[0], albumValues(right, ["album"])[0]];
+  const artists = [albumValues(left, aliases.albumartist)[0] || albumValues(left, ["artist"])[0],
+    albumValues(right, aliases.albumartist)[0] || albumValues(right, ["artist"])[0]];
+  if (albumNames.some((value) => !value) || artists.some((value) => !value) ||
+      albumNames[0] !== albumNames[1] || artists[0] !== artists[1]) {
+    return "Album or artist identity is missing or differs";
+  }
+  const releases = [albumValues(left, aliases.releaseId), albumValues(right, aliases.releaseId)];
+  if (releases.every((items) => items.length > 0) &&
+      JSON.stringify(releases[0]) !== JSON.stringify(releases[1])) {
+    return "MusicBrainz release IDs differ";
+  }
+  const dates = [albumValues(left, aliases.date), albumValues(right, aliases.date)];
+  if (dates.every((items) => items.length > 0) && JSON.stringify(dates[0]) !== JSON.stringify(dates[1])) {
+    return "Release dates differ";
+  }
+  if (JSON.stringify(editionMarkers(left)) !== JSON.stringify(editionMarkers(right))) {
+    return "Edition markers differ or one album has an edition marker";
+  }
+  if (hasUserData(left) || hasUserData(right)) {
+    return "Ratings or play-count tags may be unique to one album";
+  }
+  return null;
 }
 
 function scoreAlbum(details, profile) {
@@ -324,79 +405,108 @@ function scoreAlbum(details, profile) {
   };
 }
 
-export function autoSelectDuplicateAlbums(report, profile) {
-  const results = report.groups.map((group, groupIndex) => {
-    const detailsByPath = new Map((group.albumDetails ?? []).map((details) => [details.albumPath, details]));
-    const guardReasons = groupGuardReasons(group, detailsByPath, profile);
-    const decisions = {};
-    for (const albumPath of group.albums) {
-      const details = detailsByPath.get(albumPath);
-      if (!details) {
-        decisions[albumPath] = {
-          action: "review", score: null, qualityScore: null, tier: "Unknown", metadataScore: 0,
-          reasons: ["Album details are unavailable in this report"],
-        };
-        continue;
-      }
-      if (guardReasons.length) {
-        decisions[albumPath] = {
-          action: "review", score: null, qualityScore: null, tier: "Unknown", metadataScore: 0,
-          reasons: guardReasons,
-        };
-        continue;
-      }
-      const protectedPath = protectedByRoot(albumPath, profile.protectedRoots);
-      const score = scoreAlbum(details, profile);
-      decisions[albumPath] = {
-        action: protectedPath ? "keep" : "review",
-        ...score,
-        reasons: protectedPath ? ["Protected by this profile", ...score.reasons] : score.reasons,
-      };
-    }
+/**
+ * Applies profiles in short batches and reuses profile-independent facts between calls.
+ * Create a new selector whenever the immutable report changes.
+ */
+export function createDuplicateAutoSelector(report) {
+  const own = createCaches();
+  return async (profile, signal) => {
+    const results = await mapInSlices(report.groups, (group, index) =>
+      withCaches(own, () => selectGroup(group, index, profile)), signal);
+    return selectionResult(results, profile);
+  };
+}
 
-    if (!guardReasons.length && group.albums.every((album) => decisions[album]?.score !== null)) {
-      const protectedAlbums = group.albums.filter((album) =>
-        protectedByRoot(album, profile.protectedRoots));
-      const ranked = [...group.albums].sort((left, right) =>
-        decisions[right].score - decisions[left].score || left.localeCompare(right));
-      const keeper = protectedAlbums.length === 1 ? protectedAlbums[0]
-        : protectedAlbums.length > 1 ? null : ranked[0];
-      if (!keeper) {
-        for (const album of group.albums) {
-          decisions[album] = { ...decisions[album], action: "review", reasons: ["Multiple protected albums; review manually"] };
-        }
-      } else {
-        decisions[keeper] = {
-          ...decisions[keeper], action: "keep",
-          reasons: protectedAlbums.length ? ["Protected root keeps this album", ...decisions[keeper].reasons]
-            : ["Highest eligible score in this group", ...decisions[keeper].reasons],
-        };
-        for (const album of group.albums) {
-          if (album === keeper) continue;
-          const gap = decisions[keeper].score - decisions[album].score;
-          const companionReason = uniqueCompanionReason(detailsByPath.get(album), detailsByPath.get(keeper));
-          if (gap >= profile.scoreMargin && !companionReason) {
-            decisions[album] = {
-              ...decisions[album], action: "remove",
-              reasons: [`Kept album has a ${gap}-point lead (minimum ${profile.scoreMargin})`, ...decisions[album].reasons],
-            };
-          } else {
-            decisions[album] = {
-              ...decisions[album], action: "review",
-              reasons: [companionReason ?? `Score gap ${gap} is below the ${profile.scoreMargin}-point margin`, ...decisions[album].reasons],
-            };
-          }
+export function autoSelectDuplicateAlbums(report, profile) {
+  return withCaches(createCaches(), () =>
+    selectionResult(report.groups.map((group, index) => selectGroup(group, index, profile)), profile));
+}
+
+function withCaches(own, compute) {
+  const previous = caches;
+  caches = own;
+  try {
+    return compute();
+  } finally {
+    caches = previous;
+  }
+}
+
+function selectGroup(group, groupIndex, profile) {
+  const detailsByPath = new Map((group.albumDetails ?? []).map((details) => [details.albumPath, details]));
+  const guardReasons = groupGuardReasons(group, detailsByPath, profile);
+  const decisions = {};
+  for (const albumPath of group.albums) {
+    const details = detailsByPath.get(albumPath);
+    if (!details) {
+      decisions[albumPath] = {
+        action: "review", score: null, qualityScore: null, tier: "Unknown", metadataScore: 0,
+        reasons: ["Album details are unavailable in this report"],
+      };
+      continue;
+    }
+    if (guardReasons.length) {
+      decisions[albumPath] = {
+        action: "review", score: null, qualityScore: null, tier: "Unknown", metadataScore: 0,
+        reasons: guardReasons,
+      };
+      continue;
+    }
+    const protectedPath = protectedByRoot(albumPath, profile.protectedRoots);
+    const score = scoreAlbum(details, profile);
+    decisions[albumPath] = {
+      action: protectedPath ? "keep" : "review",
+      ...score,
+      reasons: protectedPath ? ["Protected by this profile", ...score.reasons] : score.reasons,
+    };
+  }
+
+  if (!guardReasons.length && group.albums.every((album) => decisions[album]?.score !== null)) {
+    const protectedAlbums = group.albums.filter((album) =>
+      protectedByRoot(album, profile.protectedRoots));
+    const ranked = [...group.albums].sort((left, right) =>
+      decisions[right].score - decisions[left].score || left.localeCompare(right));
+    const keeper = protectedAlbums.length === 1 ? protectedAlbums[0]
+      : protectedAlbums.length > 1 ? null : ranked[0];
+    if (!keeper) {
+      for (const album of group.albums) {
+        decisions[album] = { ...decisions[album], action: "review", reasons: ["Multiple protected albums; review manually"] };
+      }
+    } else {
+      decisions[keeper] = {
+        ...decisions[keeper], action: "keep",
+        reasons: protectedAlbums.length ? ["Protected root keeps this album", ...decisions[keeper].reasons]
+          : ["Highest eligible score in this group", ...decisions[keeper].reasons],
+      };
+      for (const album of group.albums) {
+        if (album === keeper) continue;
+        const gap = decisions[keeper].score - decisions[album].score;
+        const companionReason = uniqueCompanionReason(detailsByPath.get(album), detailsByPath.get(keeper));
+        if (gap >= profile.scoreMargin && !companionReason) {
+          decisions[album] = {
+            ...decisions[album], action: "remove",
+            reasons: [`Kept album has a ${gap}-point lead (minimum ${profile.scoreMargin})`, ...decisions[album].reasons],
+          };
+        } else {
+          decisions[album] = {
+            ...decisions[album], action: "review",
+            reasons: [companionReason ?? `Score gap ${gap} is below the ${profile.scoreMargin}-point margin`, ...decisions[album].reasons],
+          };
         }
       }
     }
-    const actions = Object.values(decisions).map((decision) => decision.action);
-    return {
-      groupIndex,
-      status: actions.includes("remove") ? actions.includes("review") ? "partially decided" : "auto-decided" : "needs review",
-      reasons: guardReasons,
-      decisions,
-    };
-  });
+  }
+  const actions = Object.values(decisions).map((decision) => decision.action);
+  return {
+    groupIndex,
+    status: actions.includes("remove") ? actions.includes("review") ? "partially decided" : "auto-decided" : "needs review",
+    reasons: guardReasons,
+    decisions,
+  };
+}
+
+function selectionResult(results, profile) {
   const selectedAlbums = results.flatMap((result) =>
     Object.entries(result.decisions).filter(([, decision]) => decision.action === "remove").map(([album]) => album));
   return {

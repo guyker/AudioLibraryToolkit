@@ -6,7 +6,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createAlbumFolderGate, openReportedAlbumFolder } from "./album-folders.mjs";
-import { readDuplicateReport as readDuplicateReportFile } from "./duplicate-report.mjs";
+import { createDuplicateReportReader } from "./duplicate-report-reader.mjs";
 import { getOperationPaths } from "./operation-paths.mjs";
 import {
   defaultDuplicateSelectionProfiles,
@@ -17,6 +17,7 @@ import { getUnpackagedToolkitCandidate } from "./worker-candidates.mjs";
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 app.setName("AudioLibraryToolkit Desktop");
 const albumFolders = createAlbumFolderGate();
+const duplicateReports = createDuplicateReportReader(albumFolders);
 const runningOperations = new Map();
 let operationStarting = false;
 let WorkerClient;
@@ -257,12 +258,6 @@ async function saveDuplicateSelectionProfiles(value) {
   return validated;
 }
 
-async function readDuplicateReport(reportPath) {
-  const report = await readDuplicateReportFile(reportPath);
-  albumFolders.remember(report);
-  return report;
-}
-
 async function openAlbumFolder(albumPath) {
   await openReportedAlbumFolder(albumFolders, albumPath, (folder) => shell.openPath(folder));
 }
@@ -289,6 +284,7 @@ function createWindow() {
   // The log window is auxiliary; it must not keep the application alive.
   mainWindow.on("closed", () => {
     mainWindow = null;
+    duplicateReports.clear();
     if (logWindow && !logWindow.isDestroyed()) logWindow.close();
   });
   loadRenderer(mainWindow, "");
@@ -331,7 +327,8 @@ ipcMain.handle("dialog:save-duplicate-report", async () => {
   });
   return result.canceled ? null : result.filePath;
 });
-ipcMain.handle("duplicates:read-report", (_event, reportPath) => readDuplicateReport(reportPath));
+ipcMain.handle("duplicates:read-report", (_event, reportPath) => duplicateReports.load(reportPath));
+ipcMain.handle("duplicates:read-groups", (_event, id, offset) => duplicateReports.readGroups(id, offset));
 ipcMain.handle("duplicates:open-album-folder", (_event, albumPath) => openAlbumFolder(albumPath));
 ipcMain.handle("logs:get", () => ({ revision: operationLogRevision, text: operationLog }));
 ipcMain.handle("logs:open-window", () => openLogWindow());
