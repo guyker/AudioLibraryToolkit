@@ -32,6 +32,8 @@ Use generated fixtures and a separately staged backend for integration; never po
 
 After `npm run build`, `npm run test:duplicate-ui --workspace @audio-library/desktop` exercises Find in a hidden
 Electron window. It uses generated reports and a mock worker bridge, not an installed toolkit or a media library.
+`npm run test:configuration-ui --workspace @audio-library/desktop` similarly exercises the full library editor,
+grouped format patches, clearing encoder options and configured operation defaults with generated settings.
 `npm run test:duplicate-scale --workspace @audio-library/desktop` checks the same review with generated reports of
 25, 100, 300 and 500 groups (2-4 editions per group, 11 tracks per edition, full tag/scan evidence). The benchmark
 uses the real background reader, IPC/context bridge and built renderer; only the backend Find completion is mocked.

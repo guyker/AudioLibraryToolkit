@@ -60,6 +60,10 @@ before installing staged JSON, leaving the previous generated files unchanged.
 Album objects include the source `"Library Root"` for stable downstream database identity. With `Incremental=true`,
 unchanged records are reused only when the source path, file size, full-precision modification time match and the cached tier is the requested tier or higher;
 `scan --full-rescan` forces metadata rereads.
+`Tools.FFmpeg.Analysis` configures true-peak work and the leading/trailing silence threshold for the analysis tier.
+Changing either invalidates cached analysis measurements; old records without those configuration indicators are
+reread. Turning true peak off keeps sample-peak and integrity checks. `Tools.FFmpeg.Probe` controls linked-library
+metadata probe budgets, not the stricter repair decoder.
 Set `JsonBatchTargetBytes` to a positive hard byte limit; the default 0 disables size-based splitting. Albums that
 exceed it are split into indexed track fragments. If one track and its envelope cannot fit, the scan fails and
 preserves prior catalog files. Duplicate detection and database import validate the complete manifest inventory and
@@ -81,6 +85,8 @@ then reassemble fragment sets before use.
   K-058 source symlink/reparse-point rejection
 
 ## Acceptance checks
+- [x] Changing silence/true-peak settings reanalyzes unchanged files and produces the configured measurements;
+      repeating the same settings reuses the refreshed records without changing source bytes.
 - [ ] Output JSON validates against the v2 schema and contains one object per album with non-empty `Tracks`.
 - [ ] Menu and CLI publish under `catalog-json/<library-name>`; menu options 3 and 4 consume that complete batch set.
 - [ ] A failed scan leaves the previous `media_out_*.json` files unchanged.

@@ -3,8 +3,9 @@ id: K-017
 kind: decision
 title: "Scope CD-standard output conversion to the FLAC target"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-012]
+superseded_by: K-084
 created: 2026-10-10
 reviewed: 2026-11-26
 cites:

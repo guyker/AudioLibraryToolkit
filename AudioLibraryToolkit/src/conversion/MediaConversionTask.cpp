@@ -261,6 +261,33 @@ void removeTemporary(const fs::path& path)
     }
 }
 
+std::string resamplerArguments(const ResamplerSettings& settings, int rate,
+    std::optional<int> bits = std::nullopt)
+{
+    std::string value = "aresample=osr=" + std::to_string(rate);
+    if (bits) value += std::string(":osf=") + (*bits == 16 ? "s16" : "s32");
+    value += ":resampler=" + settings.Engine + ":dither_method=" + settings.DitherMethod +
+        ":cutoff=" + std::to_string(settings.Cutoff);
+    if (settings.Engine == "soxr") value += ":precision=" + std::to_string(settings.Precision);
+    else value += ":filter_size=" + std::to_string(settings.FilterSize) +
+        ":phase_shift=" + std::to_string(settings.PhaseShift) +
+        ":linear_interp=" + std::to_string(settings.LinearInterpolation) +
+        ":exact_rational=" + std::to_string(settings.ExactRational);
+    return value;
+}
+
+int mp3OutputRate(const Mp3FormatSettings& settings, int sourceRate)
+{
+    if (settings.SampleRateHz != 0) return settings.SampleRateHz;
+    return sourceRate == 44100 || sourceRate == 48000 ? sourceRate : settings.FallbackSampleRateHz;
+}
+
+void appendEncoderOptions(std::vector<std::string>& arguments, const std::map<std::string, int>& options)
+{
+    for (const auto& [key, value] : options)
+        arguments.insert(arguments.end(), { "-" + key + ":a:0", std::to_string(value) });
+}
+
 std::vector<std::string> conversionArguments(const ConversionOptions& options,
     const FFprobeOutput& metadata)
 {
@@ -286,23 +313,33 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
     }
     arguments.insert(arguments.end(), { "-map_metadata", "0", "-map_chapters", "0", "-c:v", "copy" });
     if (options.target == AudioTarget::Flac) {
+        const auto& profile = options.ffmpeg.Flac;
         arguments.insert(arguments.end(), {
-            "-af", "aresample=osf=s16:osr=44100:dither_method=triangular", "-c:a", "flac" });
+            "-af", resamplerArguments(profile.Resampler, profile.SampleRateHz, profile.BitsPerSample),
+            "-c:a", "flac", "-bits_per_raw_sample:a:0", std::to_string(profile.BitsPerSample) });
+        if (profile.CompressionLevel >= 0)
+            arguments.insert(arguments.end(), { "-compression_level:a:0", std::to_string(profile.CompressionLevel) });
+        appendEncoderOptions(arguments, profile.ExtraEncoderOptions);
         return arguments;
     }
     const auto audio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
         [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
     const auto rate = parseInteger(audio->sample_rate);
-    if (*rate != 44100 && *rate != 48000) {
-        arguments.insert(arguments.end(), { "-ar", "48000" });
-        spdlog::info("MP3 sample rate: {} Hz -> 48000 Hz.", *rate);
+    const auto& profile = options.ffmpeg.Mp3;
+    const int targetRate = mp3OutputRate(profile, *rate);
+    if (*rate != targetRate) {
+        arguments.insert(arguments.end(), {
+            "-af", resamplerArguments(profile.Resampler, targetRate), "-ar", std::to_string(targetRate) });
+        spdlog::info("MP3 sample rate: {} Hz -> {} Hz.", *rate, targetRate);
     }
     if (*audio->channels > 2) {
         arguments.insert(arguments.end(), { "-ac", "2" });
         spdlog::warn("Explicitly downmixing {} channels to stereo for MP3.", *audio->channels);
     }
-    arguments.insert(arguments.end(), { "-c:a", "libmp3lame", "-q:a", std::to_string(options.mp3Quality),
+    arguments.insert(arguments.end(), { "-c:a", "libmp3lame", "-q:a",
+        std::to_string(options.mp3Quality == -1 ? profile.VbrQuality : options.mp3Quality),
         "-id3v2_version", "4", "-write_id3v1", "0", "-write_xing", "1" });
+    appendEncoderOptions(arguments, profile.ExtraEncoderOptions);
     return arguments;
 }
 
@@ -525,7 +562,8 @@ int MediaConversionTask::ConvertFile()
     if (_options.target == AudioTarget::Mp3) {
         const auto audio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
-        if (_options.mp3Quality < 0 || _options.mp3Quality > 9 ||
+        const auto quality = _options.mp3Quality == -1 ? _options.ffmpeg.Mp3.VbrQuality : _options.mp3Quality;
+        if (quality < 0 || quality > 9 ||
             _targetPath.extension() != ".mp3" || _targetTMPPath.extension() != ".mp3" ||
             !audio->codec_name || *audio->codec_name != "flac" ||
             !audio->channels || *audio->channels < 1 ||
@@ -661,7 +699,7 @@ int MediaConversionTask::ConvertFile()
         const auto sourceAudio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
         const auto sourceRate = parseInteger(sourceAudio->sample_rate);
-        const int expectedRate = *sourceRate == 44100 ? 44100 : 48000;
+        const int expectedRate = mp3OutputRate(_options.ffmpeg.Mp3, *sourceRate);
         const int expectedChannels = (std::min)(*sourceAudio->channels, 2);
         if (audio == output.streams.end() || !audio->codec_name || *audio->codec_name != "mp3" ||
             parseInteger(audio->sample_rate) != expectedRate || audio->channels != expectedChannels ||
@@ -683,7 +721,8 @@ int MediaConversionTask::ConvertFile()
         const auto sourceAudio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
         if (audio == output.streams.end() || !audio->codec_name || *audio->codec_name != "flac" ||
-            parseInteger(audio->sample_rate) != 44100 || audio->bits_per_sample != 16 ||
+            parseInteger(audio->sample_rate) != _options.ffmpeg.Flac.SampleRateHz ||
+            audio->bits_per_sample != _options.ffmpeg.Flac.BitsPerSample ||
             audio->channels != sourceAudio->channels || !output.format.duration || *output.format.duration <= 0 ||
             (metadata.format.duration && std::abs(*metadata.format.duration - *output.format.duration) > 0.15)) {
             spdlog::error("FLAC output verification failed for '{}'.", CommonUtils::path_to_utf8(_targetTMPPath));

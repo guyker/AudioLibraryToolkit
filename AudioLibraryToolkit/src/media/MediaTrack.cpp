@@ -105,20 +105,13 @@ bool MediaTrack::IsFileAcceptedAudioFile(std::filesystem::path filePath)
 
 //returns media information (json string and media objec) from a media file (on file system)
 MetadataReadResult MediaTrack::ReadMetadataInfoFromFile(
-    std::filesystem::path mediaFilePath, const bool bIncludeAudioQualityMetrics)
+    std::filesystem::path mediaFilePath)
 {
-    if (bIncludeAudioQualityMetrics) {
-        static std::once_flag analysisWarning;
-        std::call_once(analysisWarning, [] {
-            spdlog::warn("ExtraAudioQualityMetrics is currently unsupported and ignored; audio analysis is deferred.");
-        });
-    }
-
     try
     {
         std::string error;
         auto mediaInfo = FFmpeg::GetFFprobeMetadataAPI(
-            mediaFilePath, bIncludeAudioQualityMetrics, &error);
+            mediaFilePath, &error);
         return { std::move(mediaInfo), std::nullopt,
             error.empty() ? std::nullopt : std::optional<std::string>{std::move(error)} };
     }

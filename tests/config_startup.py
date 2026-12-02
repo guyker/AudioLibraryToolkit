@@ -48,7 +48,7 @@ def main():
         assert result.returncode != 0, text
         assert str(config) in text and "Open and edit" in text, text
         settings = load_config(config)
-        assert settings["OutDirectory"] == "" and settings["MediaDirectoryList"] == [], settings
+        assert settings["Library"]["OutDirectory"] == "" and settings["Library"]["MediaDirectoryList"] == [], settings
 
         if os.name != "nt":
             import pty
@@ -70,7 +70,7 @@ def main():
                 os.close(slave)
             assert result.returncode != 0 and "Open and edit" in result.stdout + result.stderr
             redirected_settings = load_config(redirected_config)
-            assert redirected_settings["OutDirectory"] == "" and redirected_settings["MediaDirectoryList"] == []
+            assert redirected_settings["Library"]["OutDirectory"] == "" and redirected_settings["Library"]["MediaDirectoryList"] == []
 
         library = root / "input \u97f3"
         library.mkdir()
@@ -102,17 +102,17 @@ def main():
                     process.wait(timeout=10)
             assert returncode == 0, terminal_output
             interactive_settings = load_config(interactive_config)
-            assert interactive_settings["OutDirectory"] == str(destination)
-            assert interactive_settings["MediaDirectoryList"][0]["mediaPath"] == str(library)
+            assert interactive_settings["Library"]["OutDirectory"] == str(destination)
+            assert interactive_settings["Library"]["MediaDirectoryList"][0]["mediaPath"] == str(library)
 
-        settings["OutDirectory"] = str(destination)
+        settings["Library"]["OutDirectory"] = str(destination)
         config.write_text(json.dumps(settings), encoding="utf-8")
         before = config.read_bytes()
         result = run(stdin="0\n")
         assert result.returncode != 0 and "at least one active" in result.stdout + result.stderr
         assert config.read_bytes() == before, "Incomplete user configuration was modified"
 
-        settings["MediaDirectoryList"] = [{"isActive": True, "mediaPath": str(library)}]
+        settings["Library"]["MediaDirectoryList"] = [{"isActive": True, "mediaPath": str(library)}]
         config.write_text(json.dumps(settings), encoding="utf-8")
         result = run(stdin="0\n")
         assert result.returncode == 0, result.stdout + result.stderr

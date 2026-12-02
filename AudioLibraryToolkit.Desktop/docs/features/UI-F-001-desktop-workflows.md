@@ -10,13 +10,18 @@ per-user or explicitly selected configuration file. Grouped settings edit backen
 revision-checked worker operations; a save sends only the settings the user changed, and the backend preserves
 comments/unknown keys (also inside nested objects; an edited list is replaced whole) and atomically saves validated
 changes. Every backend setting appears on a tab (Library & paths, Scanning, Conversion, Repair, Duplicates,
-Performance, Advanced) with a "?" tooltip describing its usage and impact; enumerated settings are dropdowns and the
+Performance, Logging, FFmpeg & formats) with a "?" tooltip describing its usage and impact; enumerated settings are dropdowns and the
 repair categories are four dropdowns where container and decode offer only off/detect. Operation forms prefill and send the selected input path, including a configured default; catalog inputs
 remain distinct from audio-library paths. An unchanged output root is omitted from ordinary requests, while a changed
 output override is sent. Duplicate review and SQLite import prefill the catalog directory produced
 by a worker scan of the selected source.
 Duplicate review also suggests a fresh report filename under the output root for each run. Manual path edits are
 preserved; suggesting paths writes nothing.
+Library & paths lists and edits every source's media name, folder and active state, with add/remove/browse controls.
+Unknown entry members survive edits, and removing an entry never removes its source folder. The operation selector
+shows all names/paths/on-off states and disables inactive sources. Scan tier/archive and MP3 quality defaults follow
+the backend snapshot. FFmpeg & formats exposes separate FLAC/MP3 profiles, resamplers and validated encoder maps,
+plus analysis/probe settings. Edits save grouped patches; clearing a map replaces prior tuning.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
 Duplicate review is report-first. **Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. The report stays on screen and each matching album has
@@ -94,6 +99,8 @@ rather than an invented cause.
   external capabilities, not private backend code.
 
 ## Acceptance checks
+- [x] Hidden Electron configuration smoke exercises full library edits, names/paths/on-off display, disabled inactive
+      sources, grouped saves, numeric FLAC depth, map clearing and configured scan/MP3 defaults.
 - [ ] Opening reported Windows folders normalizes slash/namespace forms for the shell without widening report authorization; failures include the path and recovery advice.
 - [ ] Recursive reports show nested CD/bonus metadata and hash-based artwork/companion differences; old reports never imply recursive coverage.
 - [ ] Failed conversion/configuration shows actual backend error details without opening logs. Known interrupted-output

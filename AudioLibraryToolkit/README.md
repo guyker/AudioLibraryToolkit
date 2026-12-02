@@ -15,7 +15,7 @@ audio integrity, repair FLAC and MP3 metadata, convert audio, and export a searc
 - **Scan and catalog a music library:** collect tags and audio properties in JSON, optionally check audio integrity,
   and import the results into SQLite.
 - **Repair FLAC and MP3 metadata:** preview recognized problems and write repaired copies without re-encoding audio.
-- **Convert audio:** create 16-bit / 44.1 kHz FLAC files or convert FLAC to MP3 using FFmpeg.
+- **Convert audio:** create configurable FLAC files (default 16-bit / 44.1 kHz) or convert FLAC to MP3 using FFmpeg.
 
 Scanning and duplicate checking are read-only with respect to the music library. Conversion and repair write to a
 separate output tree. Source libraries are strictly read-only in every option: no file or folder in a source is ever
@@ -124,8 +124,7 @@ explicitly. Native metadata inventory is partial for FLAC/MP3 and unsupported fo
    coverage, edition/release tags, format/resolution, durations and differences, missing/added tracks and full differing
    tags. Stored hashes, artwork and integrity results are clearly scan-only; changed files prompt a rescan warning.
    Unknowns are not proof of equality, and higher bitrate/resolution/size does not prove better source quality.
-   No signal-quality analysis or automatic keep/delete recommendation is performed (`ExtraAudioQualityMetrics` is
-   deprecated and ignored).
+   Duplicate matching performs no new signal-quality analysis or automatic keep/delete recommendation.
 3. Menu option 3 opens one matching group at a time and waits: Enter continues; `STOP` finishes. Choose an album number,
    then confirm the displayed paths with `COPY`, to copy that entire album folder (including artwork and subfolders)
    under `OutDirectory/quarantine`. All files are copied and verified byte-for-byte, also across drives; the source
@@ -146,7 +145,7 @@ The compact menu shows numbered actions; selecting one displays its input, outpu
 press Enter; invalid input is retried, `0` exits, and end-of-input exits without running an action.
 Option `5` is explicitly unavailable: scan with `2`, then import into SQLite with `4`.
 Option `1` writes to `OutDirectory\normalized-flac\<mediaName>` and leaves the source tree untouched.
-It keeps the 16-bit / 44.1 kHz profile with triangular dithering, maps tags and supported embedded pictures,
+It uses `Tools.FFmpeg.Flac` (default 16-bit / 44.1 kHz with triangular dithering), maps tags and supported embedded pictures,
 archives original native FLAC metadata in `<filename>.flac.flac-metadata` sidecars when
 `MetadataSidecars.ConvertToFlac` is `optional` or `required` (default `disabled`), and keeps every written
 folder complete: other regular files there, including MP3 beside converted tracks, are copied unchanged, as are
@@ -281,11 +280,12 @@ End users do not install or download FFmpeg: it is already in the package and wo
 OS baseline. Application startup checks linked library versions and locations. If a required DLL/shared object is
 absent, the OS loader may fail before an application diagnostic can appear.
 
-`FLACSettings.ffmpeg_exe_name` defaults to `"bundled"`; omitted/empty values and legacy `"ffmpeg"` /
+`Tools.FFmpeg.Executable` defaults to `"bundled"`; omitted/empty values and legacy `"ffmpeg"` /
 `"ffmpeg.exe"` values select the encoder beside the application. PATH and the working directory are not searched.
 An explicit absolute executable path remains supported, with a warning that it opts out of bundled encoder-version
 consistency; linked libraries still come from the application package. Other relative paths/bare names and invalid
 types are rejected. Before actual encoding, the application checks the encoder identity and required capabilities.
+The old `FLACSettings.ffmpeg_exe_name` alias remains readable and is moved into Tools by explicit migration.
 Failure creates no conversion output and never falls back to a host encoder. Previews and no-encode operations
 do not run encoder probes.
 
@@ -333,10 +333,12 @@ The required menu settings can also be edited manually; for example, on Windows:
 
 ```json
 {
-  "OutDirectory": "E:\\AudioOutput",
-  "MediaDirectoryList": [
-    { "isActive": true, "mediaPath": "D:\\Music", "mediaName": "Music" }
-  ]
+  "Library": {
+    "OutDirectory": "E:\\AudioOutput",
+    "MediaDirectoryList": [
+      { "isActive": true, "mediaPath": "D:\\Music", "mediaName": "Music" }
+    ]
+  }
 }
 ```
 
@@ -350,6 +352,18 @@ The first-run file is a copy of the commented default template `config.default.j
 the executable and `cmake --install` places in `share/AudioLibraryToolkit`; its comments explain the additional
 settings. If the template is missing or invalid, a warning is shown and built-in defaults are written instead. The
 source copy is `AudioLibraryToolkit\config.default.json`.
+
+Config `1.2.0` organizes settings by responsibility: **Library**, **Scan**, **Conversion**, **Repair**,
+**Duplicates**, **Performance**, **Logging** and **Tools**. All duplicate-matching settings are together.
+`Tools.FFmpeg` contains separate FLAC/MP3 output and resampler profiles, allowlisted advanced encoder maps,
+metadata-probe budgets and analysis settings. FLAC defaults remain 44100 Hz/16-bit/triangular dither; MP3 defaults
+remain VBR 0 and preserve 44100/48000 Hz. Rate, depth, compression and resampling can now be tuned without editing
+code. Only approved format options are configurable: source/output paths, stream mapping, codecs, metadata
+preservation, progress and strict repair safety cannot be overridden by arbitrary command lines.
+See [F-007](../docs/features/F-007-configuration.md#ffmpeg-tuning) for every tuning field and allowed encoder map.
+Desktop Settings exposes these groups and edits all source names, folders and active states; its operation source
+selector lists every entry and disables inactive ones. A changed operation output root is only a runtime override.
+The unused quality-metrics setting has been removed.
 
 **After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
 
@@ -426,7 +440,8 @@ AudioLibraryToolkit repair "D:\Music" --integrity-mode fix --rules mp3.leading-d
 whose required properties cannot be verified, are rejected and fail the command. AAC sources (`.m4a`) are exempt from
 the bit-depth check because encoded AAC has no meaningful source PCM bit depth, but still require a verified rate of at
 least 44.1 kHz; a warning notes that lossy-to-FLAC conversion cannot restore lost quality. Accepted audio is converted
-to 16-bit, 44.1 kHz FLAC with triangular dithering. Existing destinations cause an error unless `--overwrite` is
+with the configured FLAC profile (default 16-bit, 44.1 kHz with triangular dithering).
+Existing destinations cause an error unless `--overwrite` is
 specified. `scan` replaces the generated JSON output for that library only after a new scan completes. Incremental
 scans reuse metadata when file path, size, and modification time are unchanged; pass
 `--full-rescan` to force rereads. `--tier` accepts `catalog` (default), `integrity`, or `analysis`; configure the
@@ -473,16 +488,18 @@ byte-preserving original metadata archive used by MP3.
 This retains repeated comments, application blocks, cue sheets, original chapters and unsupported pictures
 even if FFmpeg cannot embed them faithfully. Picture dimensions and mapped tags can be normalized.
 Original seek tables, checksums and technical fields in the sidecar describe the source, not the new
-16-bit / 44.1 kHz audio; they must not be inserted blindly into the converted FLAC.
+audio at the configured output rate/depth; they must not be inserted blindly into the converted FLAC.
 Non-FLAC inputs rely on FFmpeg tag/picture mapping and do not produce this native-FLAC sidecar.
 
 Sidecars are configured in `config.json`:
 
 ```json
-"MetadataSidecars": {
-  "Format": "binary",
-  "ConvertToFlac": "disabled",
-  "ConvertToMp3": "disabled"
+"Conversion": {
+  "MetadataSidecars": {
+    "Format": "binary",
+    "ConvertToFlac": "disabled",
+    "ConvertToMp3": "disabled"
+  }
 }
 ```
 
@@ -547,13 +564,15 @@ state filename at the library root block preflight, before any output is created
 
 ### FLAC to MP3
 
-`--to mp3` converts native FLAC files using **libmp3lame VBR quality 0** (highest-quality VBR).
-`--mp3-quality 0..9` controls the quality/size tradeoff; larger numbers mean lower quality.
+`--to mp3` converts native FLAC files using **libmp3lame**, with configured VBR quality 0 by default.
+`Tools.FFmpeg.Mp3.VbrQuality` controls the default quality/size tradeoff; `--mp3-quality 0..9` overrides it
+for a run. Larger numbers mean lower quality.
 The FFmpeg executable must include the `libmp3lame` encoder. Files recognized as other audio formats are
 not converted or copied in this mode. The default `--to flac` and legacy menu retain their existing FLAC conversion behavior.
 
-MP3 keeps 44.1/48 kHz source rates; other accepted rates are resampled to 48 kHz, without first reducing
-the source to 16-bit. The minimum source-quality rule still applies. Mono/stereo are retained;
+MP3's default profile keeps 44.1/48 kHz source rates; other accepted rates are resampled to 48 kHz.
+`Tools.FFmpeg.Mp3` can choose another supported rate, fallback and resampler, independently of FLAC settings and
+without first reducing source depth to 16-bit. The minimum source-quality rule still applies. Mono/stereo are retained;
 multichannel inputs fail unless `--downmix-to-stereo` explicitly permits a logged stereo downmix.
 
 Standard and custom tags, chapters and supported embedded pictures are mapped to **ID3v2.4**.
@@ -613,9 +632,9 @@ the Python suite directly:
 python tests\audio_library_integration.py --converter out\build\windows-debug\AudioLibraryToolkit\AudioLibraryToolkit.exe --ffmpeg out\build\windows-debug\AudioLibraryToolkit\ffmpeg.exe --ffprobe out\build\windows-debug\AudioLibraryToolkit\ffprobe.exe
 ```
 
-`FLACSettings.ffmpeg_exe_name` follows the bundled/absolute-override policy above. The `ffmpeg_convert_24bit_flac` and
-`ffmpeg_get_metadata_tags` strings are compatibility fields, not runtime overrides: conversion and metadata options
-are defined in code. Library output filenames are generated from `mediaName`; old `resultPath` and `dbPath` fields
+`Tools.FFmpeg.Executable` follows the bundled/absolute-override policy above. Old ignored FFmpeg argument strings may
+remain in migrated files but are not runtime overrides; use the typed `Tools.FFmpeg` profiles instead.
+Library output filenames are generated from `mediaName`; old `resultPath` and `dbPath` fields
 are not read.
 
 On Windows, the executable opts into long-path handling. For application-wide support, enable the operating system's

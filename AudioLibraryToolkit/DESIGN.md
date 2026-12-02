@@ -8,7 +8,7 @@ tracked in `docs/features/`. Code is cited as `path#Symbol`.
 
 `AudioLibraryToolkit` is a console utility for a local music library. It:
 
-- converts audio to a separate output tree (16-bit / 44.1 kHz FLAC, or FLAC to MP3) without touching sources;
+- converts audio to a separate output tree (configurable FLAC, default 16-bit / 44.1 kHz, or FLAC to MP3) without touching sources;
 - repairs FLAC/MP3 metadata by default; opt-in stream fixes require strict proof of identical decoded audio in a separate output tree;
 - scans libraries into JSON metadata batches;
 - finds probable duplicate albums from those batches;
@@ -250,12 +250,19 @@ Per file, `MediaConversionTask::ConvertFile`:
 1. probes the source (`FFmpeg::GetFFprobeMetadataAPI`) and rejects it below 16-bit / 44.1 kHz or if required
    properties are unverifiable (`isAtLeastCDQuality`, K-048). AAC bypasses only the bit-depth check because its
    encoded stream does not establish source PCM depth; it still requires a verified rate of at least 44.1 kHz and
-   emits a lossy-conversion warning. MP3 also requires FLAC codec and mono/stereo unless downmix is enabled (K-016);
+   emits a lossy-conversion warning. MP3 also requires FLAC codec and mono/stereo unless downmix is enabled;
 2. rejects destinations that alias the source or pre-existing temporaries;
 3. for MP3 or native FLAC sources (`FlacMetadata::AppliesTo`), writes and verifies a metadata sidecar to a
    temporary when the run's `ConversionOptions::sidecarFormat` is not `None` (K-038); with format `None` it
    only prepares a clean input when appended tags must be removed;
-4. runs `ffmpeg` via `runFFmpeg` with `conversionArguments` (K-056, K-017). `-progress pipe:1` reports mux-wide
+4. runs `ffmpeg` via `runFFmpeg` with `conversionArguments` (K-056). Preparation snapshots `Tools.FFmpeg` into
+   the plan's `ConversionOptions`: FLAC rate/depth/compression and MP3 rate/VBR quality have separate typed profiles.
+   Each has independent swr/soxr resampler parameters and allowlisted integer encoder options. An explicit runtime
+   MP3 quality overrides its profile. Default FLAC remains 16-bit/44100 Hz with triangular dither; MP3 keeps
+   44100/48000 Hz and otherwise uses 48000 Hz, with VBR quality 0 and no intermediate FLAC depth reduction.
+   Input/output paths, stream mapping, codec/container identity, tag preservation, overwrite/error handling,
+   progress and strict repair decoding stay application-owned, never raw configurable command lines.
+   `-progress pipe:1` reports mux-wide
    timestamps through the captured child output. `-stats_enc_post:a:0 pipe:1` with format `afc_audio_time={t}`
    additionally reports actual encoded audio packet timestamps: FFmpeg 7.1 can report mux-wide `out_time_us=N/A`
    for MP3s with attached artwork. `FFmpegProgressOutput` consumes both kinds of protocol records, using audio
@@ -273,7 +280,8 @@ Per file, `MediaConversionTask::ConvertFile`:
    `YEAR`/`DATE` values are combined without deduplication; artwork and chapter frames remain intact. Comments are
    read natively from the FLAC (keeping empty values and order) and pass through `Mp3TagIssues::Resolve` with the
    run's `ConversionOptions::tagIssues` first;
-6. verifies output codec, rate, depth/channels and duration (±0.15 s);
+6. verifies output codec, configured rate and FLAC depth, preserved channels (explicit MP3 downmix excepted)
+   and duration (±0.15 s);
 7. verifies the archive again (when written) and runs `PreservationAudit::Compare` (K-029); for MP3, the audit
    reads both ID3 values and tag-key spellings through `Mp3TagMetadata::Read`, rather than mixing that read with
    FFmpeg's flattened dictionary, so repeated mapped values can be verified without a sidecar. Without an archive,
@@ -494,7 +502,9 @@ file capture are recorded at scan scope, never guessed to belong to a track. Rec
 remain in the corresponding catalog record; a failed scan writes the report separately without installing staged
 catalog JSON. The report contract is
 `docs/schemas/scan-report-v2.schema.json`. Version 2 omits `albumPath` for library-level diagnostics;
-the version 1 schema remains available for older reports. `ExtraAudioQualityMetrics` is deprecated and ignored.
+the version 1 schema remains available for older reports. `Tools.FFmpeg.Analysis` configures the silence threshold
+and true-peak measurement. Cached analysis is reused only when these settings match the recorded measurement
+indicators; older records lacking them are reanalyzed. Turning off true peak retains sample-peak and integrity work.
 `AlbumsSplitThreshold` limits metadata batches. `JsonBatchTargetBytes` defaults to 0 (disabled); when positive,
 staged JSON files never exceed the limit, including array and fragment wrappers. Albums that do not fit are serialized
 as indexed, scan-set-identified, single-track fragments. If a track and its required envelope cannot fit, the scan
@@ -717,8 +727,11 @@ with the installed template. Check constructs and validates the candidate withou
 adds missing object members, preserves arrays and existing values, carries `UseAsyncFFmpegCalls` into
 `UseAsyncMetadataReads` if needed, and installs the new version and changes together using the revision-checked
 config save and `.bak` recovery copy. Additive migrations accept unversioned files and earlier numeric
-`major.minor.patch` versions with the same major; `1.1.0` can also complete
-a partially populated `1.1.0` file. Unknown versions, duplicate keys, incompatible types and mismatched or
+`major.minor.patch` versions with the same major; the current template can also complete
+a partially populated current-version file. Version `1.2.0` relocates legacy flat fields into functional groups,
+migrates the encoder alias to `Tools.FFmpeg.Executable`, and removes the unused quality-metrics key.
+Legacy flat files remain loadable without automatic rewriting; grouped values take precedence when both exist.
+Unknown versions, duplicate keys, incompatible types and mismatched or
 missing templates are errors, never grounds for first-run fallback. A complete current file is not rewritten.
 Every change to `config.default.json` requires a higher `Version`, matching built-in defaults, and migration
 coverage for the previously shipped version. A rename or type change needs an explicit rule, not a guessed
@@ -727,29 +740,31 @@ conversion. `tools/check_config_version.py --base <revision>` checks the version
 active entry requires a non-empty `mediaPath` (an empty path would resolve to the working directory). Violations
 fail configuration loading.
 
-| Key | Default | Used by |
+The template and worker snapshots use the following groups. Leaf names below are relative to their group.
+`Version` remains top-level. Unknown fields survive migration and partial patches.
+
+| Group / keys | Default | Used by |
 |---|---|---|
-| `OutDirectory` | empty; must be configured or overridden | Output root for menu and output-producing CLI operations |
-| `LogLevel` | 1 (0–6, spdlog levels) | Detailed session-log threshold; console remains concise; CLI `--log-level info\|debug\|trace` overrides it |
-| `UseAsyncMetadataReads` | true | Parallel TagLib scan reads; legacy `UseAsyncFFmpegCalls` is accepted as an alias |
-| `Incremental` | true | Reuse scan records when library-relative file path, size and modification time match and the cached tier is the requested tier or higher (`AlbumCollection::ImportMetadata`) |
-| `ScanFlacMetadataArchives` | false | Default for optional byte-exact native FLAC scan archives; menu and CLI can override per run |
-| `RepairCategories` | `metadata: fix`, `integrity: off`, `container: off`, `decode: off` | Option 7 defaults; CLI, menu and worker can override individual categories for one request |
-| `ScanTier` | `catalog` (`catalog`\|`integrity`\|`analysis`) | Default scan tier; CLI `scan --tier` overrides it |
-| `MetadataScanMaxThreads` | 0 (automatic) | Maximum per-album metadata workers; 0 uses hardware concurrency, falling back to 4 |
-| `DecodeWorkers` | 0 (automatic) | Independent full-decode worker cap; 0 uses at most 4 workers and half the available hardware concurrency |
-| `CatalogExtensions` | `[".flac", ".mp3"]` | Accepted scan formats; additional TagLib formats may be enabled explicitly |
-| `UseFFmpegLibraryAPI` | deprecated | Ignored with a warning; metadata re-probes always use linked FFmpeg libraries |
-| `ExtraAudioQualityMetrics` | false | Deprecated; true warns and is ignored; use the `analysis` scan tier |
-| `MinMatchingTracksForDuplicate`, `SizeMatchPercentageThreshold` (duration %), `DuplicateDurationToleranceSeconds` | 1, 1, 2.0 | Duplicate track duration tolerance is the larger of the two |
-| `DuplicateFuzzyNames`, `DuplicateStripEditionText`, `DuplicatePartialMatches`, `DuplicatePartialMinCoverage` | false, false, false, 80 | Opt-in duplicate matching |
-| `RecursionDirectorySearchDepth` | 10 | Discovery: folders deeper than this below the library root (root children are depth 1) are neither cataloged nor traversed |
-| `AlbumsSplitThreshold` | 2000 (>0) | JSON batch size |
-| `JsonBatchTargetBytes` | 0 (disabled) | Hard output JSON byte limit; oversized albums split into track fragments |
-| `FLACSettings.ffmpeg_exe_name` | `bundled` | App-relative encoder; empty, `ffmpeg` and `ffmpeg.exe` are bundled aliases. External overrides must be absolute executable paths and warn; no PATH/working-directory fallback. Other `FLACSettings` strings are not used at runtime |
-| `MetadataSidecars.Format` | `binary` (`binary`\|`json`) | Sidecar encoding for conversions |
-| `MetadataSidecars.ConvertToFlac`, `MetadataSidecars.ConvertToMp3` | `disabled` (`disabled`\|`optional`\|`required`) | Per-target sidecar policy; invalid values fail loading |
-| `TagIssueResolution` | `ask` (`ask`\|`auto`) | MP3 tag issues: `ask` prompts in the menu and fails the CLI before writing; `auto` applies `Mp3TagIssues` recommendations |
+| `Library.OutDirectory`, `Library.MediaDirectoryList` | empty root / list | Output root and named active/inactive sources; runtime output overrides do not save configuration |
+| `Scan.Incremental`, `Scan.ScanTier` | true, `catalog` | Cache reuse; catalog tags/properties, integrity full decode, analysis additional signal measurements |
+| `Scan.CatalogExtensions`, `Scan.ScanFlacMetadataArchives` | `.flac`/`.mp3`, false | Scan formats and optional original FLAC metadata exports; independent of conversion sidecars |
+| `Scan.RecursionDirectorySearchDepth` | 10 | Folders deeper than this (root children = 1) are neither cataloged nor traversed |
+| `Scan.AlbumsSplitThreshold`, `Scan.JsonBatchTargetBytes` | 2000, 0 | Album-count batch limit and optional hard JSON byte limit; oversized albums split into track fragments |
+| `Conversion.MetadataSidecars` | binary; both targets disabled | Sidecar format and per-target disabled/optional/required policy |
+| `Conversion.TagIssueResolution` | `ask` | MP3 tag prompts/fail-closed behavior; `auto` applies recommendations |
+| `Repair.RepairCategories` | metadata fix; other categories off | Independent category defaults; runtime overrides are not persisted |
+| `Duplicates` | existing matching defaults | All seven duration, naming and partial-match settings; legacy size-percentage name still means duration |
+| `Performance.UseAsyncMetadataReads` | true | Parallel TagLib reads; old async alias accepted |
+| `Performance.MetadataScanMaxThreads`, `Performance.DecodeWorkers` | 0, 0 | Automatic metadata cap / independent full-decode cap (at most 4 and half hardware concurrency) |
+| `Logging.LogLevel` | 1 (0-6) | Detailed session-file threshold; CLI overrides, console remains concise |
+| `Tools.FFmpeg.Executable` | `bundled` | App-relative encoder or explicit absolute override; never PATH lookup |
+| `Tools.FFmpeg.Flac`, `Tools.FFmpeg.Mp3` | separate profiles above | Typed format, resampler and allowlisted encoder tuning; output verified against effective profile |
+| `Tools.FFmpeg.Probe` | 10485760 bytes / 5000000 microseconds | Linked-library metadata probe budget; does not relax strict repair decoding |
+| `Tools.FFmpeg.Analysis` | true peak on / -60 dBFS | Optional inter-sample true peak and decoded leading/trailing silence threshold |
+
+Configuration patches recursively merge objects and replace lists/scalars. `ExtraEncoderOptions` is an intentional
+whole-map replacement: `{}` clears prior tuning rather than inheriting old options. Legacy flat patches are routed
+into the existing group. Removed legacy argument strings are not runtime overrides.
 | `MediaDirectoryList[]` | empty | Menu requires at least one active `{ isActive, mediaPath, mediaName }`; `mediaName` must be a single directory name; active entries require a non-empty `mediaPath` |
 
 `DatabaseFileName`, `resultPath` and `dbPath` are not used for output naming.
@@ -913,5 +928,5 @@ rows above. Other CLI options use their owning command's options, not the conver
 
 ## Knowledge links
 
-Conversion safety: K-041, K-048, K-056, K-029, K-030, K-032, K-038. Formats: K-016, K-017. Output layout and compatibility: K-065. Manual menu: K-024, K-072. Catalog/DB: K-051, K-042, K-040, K-050. Platform/build: K-006, K-061, K-069, K-062, K-033.
+Conversion safety: K-041, K-048, K-056, K-029, K-030, K-032, K-038. Format tuning: K-084. Output layout and compatibility: K-065. Manual menu: K-024, K-072. Catalog/DB: K-051, K-042, K-040, K-050. Platform/build: K-006, K-061, K-069, K-062, K-033.
 Only live entries are listed; superseded history is in `docs/knowledge/index.md` under "Closed".

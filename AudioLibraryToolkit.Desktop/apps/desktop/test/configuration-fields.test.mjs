@@ -6,12 +6,22 @@ import { configurationFields, configurationGroups } from "../renderer/src/config
 // The backend's editable settings (config.default.json without Version). A new backend setting must be added
 // here and to the Settings pages with help text, which is what this list guards.
 const backendSettings = [
-  "OutDirectory", "DatabaseFileName", "MediaDirectoryList", "Incremental", "ScanFlacMetadataArchives", "ScanTier",
-  "CatalogExtensions", "FLACSettings", "MetadataSidecars", "TagIssueResolution", "RepairCategories",
+  "OutDirectory", "MediaDirectoryList", "Incremental", "ScanFlacMetadataArchives", "ScanTier",
+  "CatalogExtensions", "MetadataSidecars", "TagIssueResolution", "RepairCategories",
   "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold", "DuplicateDurationToleranceSeconds",
   "DuplicateFuzzyNames", "DuplicateStripEditionText", "DuplicatePartialMatches", "DuplicatePartialMinCoverage",
-  "UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers", "ExtraAudioQualityMetrics",
+  "UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers",
   "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth", "LogLevel",
+  "Tools.FFmpeg.Executable", "Tools.FFmpeg.Flac.SampleRateHz", "Tools.FFmpeg.Flac.BitsPerSample",
+  "Tools.FFmpeg.Flac.CompressionLevel", "Tools.FFmpeg.Flac.ExtraEncoderOptions",
+  "Tools.FFmpeg.Mp3.SampleRateHz", "Tools.FFmpeg.Mp3.FallbackSampleRateHz",
+  "Tools.FFmpeg.Mp3.VbrQuality", "Tools.FFmpeg.Mp3.ExtraEncoderOptions",
+  "Tools.FFmpeg.Analysis.SilenceThresholdDbfs",
+  "Tools.FFmpeg.Analysis.TruePeak", "Tools.FFmpeg.Probe.SizeBytes",
+  "Tools.FFmpeg.Probe.AnalyzeDurationMicroseconds",
+  ...["Flac", "Mp3"].flatMap((format) => [
+    "Engine", "DitherMethod", "FilterSize", "PhaseShift", "LinearInterpolation", "ExactRational", "Cutoff", "Precision",
+  ].map((field) => `Tools.FFmpeg.${format}.Resampler.${field}`)),
 ];
 
 test("every backend setting appears on exactly one Settings tab", () => {

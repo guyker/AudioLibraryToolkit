@@ -3,7 +3,8 @@ id: K-016
 kind: decision
 title: "Use explicit MP3 quality and channel conversion policies"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-084
 created: 2026-10-10
 reviewed: 2026-11-26
 cites:

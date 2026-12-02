@@ -1,4 +1,5 @@
 #include "FFmpeg.h"
+#include "AppSettings.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -174,7 +175,7 @@ namespace FFmpeg {
     }
 
     FFprobeOutput GetFFprobeMetadataAPI(
-        const std::filesystem::path filePath, [[maybe_unused]] const bool bIncludeAudioQualityMetrics,
+        const std::filesystem::path filePath,
         std::string* errorMessage)
     {
         // Initialize FFmpeg (not needed in newer versions, but safe to call)
@@ -203,8 +204,9 @@ namespace FFmpeg {
         }
 
         // Set probesize before opening
-        fmt_ctx->probesize = 10 * 1024 * 1024; // 10 MB
-        fmt_ctx->max_analyze_duration = 5 * AV_TIME_BASE; // 5 seconds
+        const auto settings = AppSettingsJson::AppSetting();
+        fmt_ctx->probesize = settings->FFmpeg.ProbeSizeBytes;
+        fmt_ctx->max_analyze_duration = settings->FFmpeg.ProbeAnalyzeDurationMicroseconds;
 
         int ret = avformat_open_input(&fmt_ctx, utf8Path.c_str(), nullptr, nullptr);
         if (ret < 0) {

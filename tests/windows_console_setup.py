@@ -171,11 +171,11 @@ def main(interrupted=False, progress=False):
             config = json.loads("\n".join(
                 line for line in config_text.splitlines() if not line.lstrip().startswith("//")))
             if interrupted:
-                assert config["OutDirectory"] == "" and config["MediaDirectoryList"] == [], config
+                assert config["Library"]["OutDirectory"] == "" and config["Library"]["MediaDirectoryList"] == [], config
             else:
                 context = (ascii(config), ascii(output.decode("utf-8", "replace")))
-                assert config["OutDirectory"] == str(root / "output \u00e9"), context
-                assert config["MediaDirectoryList"][0]["mediaPath"] == str(root / "input \u97f3\U0001f3b5"), context
+                assert config["Library"]["OutDirectory"] == str(root / "output \u00e9"), context
+                assert config["Library"]["MediaDirectoryList"][0]["mediaPath"] == str(root / "input \u97f3\U0001f3b5"), context
         finally:
             kernel.CloseHandle(input_write)
             kernel.WaitForSingleObject(process.process, 5000)

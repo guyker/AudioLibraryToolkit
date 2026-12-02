@@ -22,9 +22,18 @@ const std::string kConfigurationHelp =
     "  Version (string): configuration template revision, managed by migration; --version reports the executable version.\n"
     "  OutDirectory (path): required output root unless --output-dir is supplied.\n"
     "  DatabaseFileName (string, default all_albums.db): legacy value; db import uses a library-named database.\n"
-    "  FLACSettings.ffmpeg_exe_name (string, default bundled): bundled encoder; an absolute path opts into an external encoder with a warning. No PATH lookup.\n"
-    "  FLACSettings.ffmpeg_convert_24bit_flac (string, default -map 0:a:0 -af aresample=osf=s16:osr=44100:dither_method=triangular -c:a flac -y -v warning -stats): compatibility value only; conversion uses fixed options and determines overwrite behavior separately.\n"
-    "  FLACSettings.ffmpeg_get_metadata_tags (string, default -v quiet -print_format json -show_format -show_streams -show_chapters): compatibility value only; metadata reads use fixed options or the library API.\n"
+    "  Settings are grouped under Library, Scan, Conversion, Repair, Duplicates, Performance, Logging and Tools.\n"
+    "  The property names below belong to their functional group; legacy flat files are still accepted.\n"
+    "  Tools.FFmpeg.Executable (default bundled): bundled encoder or an absolute external executable; no PATH lookup.\n"
+    "  Tools.FFmpeg.Flac: SampleRateHz (44100), BitsPerSample (16 or 24), CompressionLevel (-1 default, or 0-12).\n"
+    "  Tools.FFmpeg.Mp3: SampleRateHz (0 preserves 44100/48000), FallbackSampleRateHz (48000), VbrQuality (0-9).\n"
+    "  Each format has Resampler: Engine (swr|soxr), DitherMethod, FilterSize, PhaseShift,\n"
+    "    LinearInterpolation, ExactRational, Cutoff and Precision. See the commented template for defaults.\n"
+    "  Each format has ExtraEncoderOptions: allowlisted integer encoder settings, never arbitrary command arguments.\n"
+    "  Tools.FFmpeg.Analysis.SilenceThresholdDbfs (-60): sample threshold for leading/trailing silence.\n"
+    "  Tools.FFmpeg.Analysis.TruePeak (true): EBU R128 true-peak measurement in analysis scans.\n"
+    "  Tools.FFmpeg.Probe: SizeBytes (10485760), AnalyzeDurationMicroseconds (5000000) for library metadata probes.\n"
+    "  Paths, mapping, format identity, metadata preservation, safety and progress remain application-owned.\n"
     "  MediaDirectoryList (array): legacy menu libraries; subcommands use positional input paths instead.\n"
     "    isActive (bool, default true), mediaPath (path), mediaName (string, defaults to the path's folder name): legacy menu properties.\n"
     "  MetadataSidecars.Format (binary|json, default binary): original FLAC metadata archive written next to converted audio as .flac-metadata or readable .flac-metadata.json.\n"
@@ -40,7 +49,6 @@ const std::string kConfigurationHelp =
     "  ScanTier (catalog|integrity|analysis, default catalog): default metadata scan depth; scan --tier overrides it.\n"
     "  TagIssueResolution (ask|auto, default ask): FLAC-to-MP3 tag issues with several possible fixes; ask prompts in the menu before RUN and makes CLI convert stop before writing, auto applies the recommended fix.\n"
     "  DecodeWorkers (integer >=0, default 0): separate full-decode worker cap; 0 uses at most 4 workers.\n"
-    "  ExtraAudioQualityMetrics (bool, default false): deprecated compatibility setting; use ScanTier analysis.\n"
     "  MinMatchingTracksForDuplicate (integer, default 1): minimum matched tracks for a duplicate pair.\n"
     "  SizeMatchPercentageThreshold (integer, default 1): duplicate track-duration tolerance, in percent of the longer track.\n"
     "  DuplicateDurationToleranceSeconds (number, default 2): minimum duplicate duration tolerance; the larger tolerance applies.\n"
@@ -95,7 +103,7 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     auto* target = convert->add_option("--to", targetFormat, "Target: flac (default) or mp3.")
         ->check(CLI::IsMember({ "flac", "mp3" }));
     auto* quality = convert->add_option("--mp3-quality", options.conversion.mp3Quality,
-        "LAME VBR quality: 0 (highest, default) through 9 (lowest).")->check(CLI::Range(0, 9));
+        "Override configured LAME VBR quality: 0 (highest) through 9 (lowest).")->check(CLI::Range(0, 9));
     auto* downmix = convert->add_flag("--downmix-to-stereo", options.conversion.downmixToStereo,
         "Allow multichannel FLAC to be downmixed to stereo for MP3; logs the change.");
     quality->needs(target);

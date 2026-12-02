@@ -665,7 +665,7 @@ TagLibReadResult TagLibReader::Read(const std::filesystem::path& filePath,
         std::vector<FFmpeg::FFmpegLogItem> ffmpegLogs;
         {
             FFmpeg::ScopedLogCapture logCapture(filePath, "chapters");
-            probe = FFmpeg::GetFFprobeMetadataAPI(filePath, false, &probeError);
+            probe = FFmpeg::GetFFprobeMetadataAPI(filePath, &probeError);
             ffmpegLogs = logCapture.TakeLogs();
         }
         for (const auto& log : ffmpegLogs) {

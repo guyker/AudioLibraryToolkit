@@ -18,7 +18,8 @@ def main(executable):
         script = executable.with_name("migrate_config.py")
         library = root / "source"
         library.mkdir()
-        original = ('''{
+        original = ('''// Keep the file header.
+{
   // Keep this comment, path and per-library metadata.
   "Version": "1.0.0",
   "MediaDirectoryList": [{"mediaPath": %s, "custom": 9}],
@@ -26,7 +27,10 @@ def main(executable):
   "UseAsyncFFmpegCalls": false,
   "Custom": [null, 8],
   "CatalogExtensions": [".mp3"]
-}''' % json.dumps(str(library))).encode()
+  ,"ExtraAudioQualityMetrics": true
+  ,"FLACSettings": {"ffmpeg_exe_name": "ffmpeg.exe", "customEncoderNote": 5}
+}
+// Keep the file footer.''' % json.dumps(str(library))).encode()
         backup = config.with_suffix(".json.bak")
 
         def run(*args, success=True):
@@ -68,6 +72,7 @@ def main(executable):
         migrated = config.read_bytes()
         assert backup.read_bytes() == original + b"\n"
         assert b"// Keep this comment" in migrated and b"/* user decision */" in migrated
+        assert migrated.startswith(b"// Keep the file header.") and b"// Keep the file footer." in migrated
         # Inspect the on-disk keys, not a settings snapshot overlaid on built-in defaults.
         data = json.loads("\n".join(line for line in migrated.decode().splitlines()
                                     if not line.lstrip().startswith("//")).replace("/* user decision */", ""))
@@ -77,17 +82,21 @@ def main(executable):
         template = json.loads("\n".join(line for line in shipped
                                         .read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("//")))
         assert template.keys() <= data.keys() and data["Version"] == template["Version"]
-        assert data["RepairCategories"] == {**template["RepairCategories"], "integrity": "detect"}
-        assert data["UseAsyncMetadataReads"] is False and data["Custom"] == [None, 8]
-        assert data["MediaDirectoryList"] == [{"mediaPath": str(library), "custom": 9}]
-        assert data["CatalogExtensions"] == [".mp3"]
+        assert data["Repair"]["RepairCategories"] == {**template["Repair"]["RepairCategories"], "integrity": "detect"}
+        assert data["Performance"]["UseAsyncMetadataReads"] is False and data["Custom"] == [None, 8]
+        assert data["Library"]["MediaDirectoryList"] == [{"mediaPath": str(library), "custom": 9}]
+        assert data["Scan"]["CatalogExtensions"] == [".mp3"]
+        assert data["Tools"]["FFmpeg"]["Executable"] == "ffmpeg.exe"
+        assert data["FLACSettings"]["customEncoderNote"] == 5
+        assert "ExtraAudioQualityMetrics" not in data
+        assert "MediaDirectoryList" not in data and "RepairCategories" not in data
         assert "already at" in run() and config.read_bytes() == migrated and backup.read_bytes() == original + b"\n"
 
         explicit = root / "custom settings.json"
         explicit.write_bytes(b'{"LogLevel":3}')
         assert "unversioned" in run("--config", explicit, "--check")
         run("--config", explicit)
-        assert json.loads(explicit.read_bytes())["LogLevel"] == 3 and config.read_bytes() == migrated
+        assert json.loads(explicit.read_bytes())["Logging"]["LogLevel"] == 3 and config.read_bytes() == migrated
         explicit = library / "config.json"
         explicit.write_bytes(original)
         run("--config", explicit, success=False)

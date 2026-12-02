@@ -1,67 +1,125 @@
 {
-  "Version": "1.1.0",
-  "OutDirectory": "",
-  "DatabaseFileName": "all_albums.db",
-  "FLACSettings": {
-    // "bundled" uses the matching encoder beside the application, never PATH.
-    // An absolute external executable path is an explicit, warned compatibility override.
-    "ffmpeg_exe_name": "bundled",
-    "ffmpeg_convert_24bit_flac": "-map 0:a:0 -af aresample=osf=s16:osr=44100:dither_method=triangular -c:a flac -y -v warning -stats",
-    "ffmpeg_get_metadata_tags": "-v quiet -print_format json -show_format -show_streams -show_chapters"
+  "Version": "1.2.0",
+  "Library": {
+    "OutDirectory": "",
+    // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
+    "MediaDirectoryList": []
   },
-  "MediaDirectoryList": [],
-  // Option 7 / repair: metadata and integrity accept off, detect or fix; container and decode accept off or detect.
-  // Detect reports findings without making edits. Integrity fixes require PCM proof even with decode off.
-  "RepairCategories": {
-    "metadata": "fix",
-    "integrity": "off",
-    "container": "off",
-    "decode": "off"
+  "Scan": {
+    "Incremental": true,
+    // catalog: tags/properties; integrity: full decode; analysis: signal measurements as well.
+    "ScanTier": "catalog",
+    "CatalogExtensions": [".flac", ".mp3"],
+    // Export byte-exact native FLAC metadata separately from catalog JSON; per-run flags override this.
+    "ScanFlacMetadataArchives": false,
+    "RecursionDirectorySearchDepth": 10,
+    "AlbumsSplitThreshold": 2000,
+    // Optional hard JSON batch size limit in bytes; 0 disables it.
+    "JsonBatchTargetBytes": 0
   },
-  // MetadataSidecars applies to conversion runs only (menu 1/6 and CLI convert).
-  // Scan metadata archives are controlled independently by ScanFlacMetadataArchives below.
-  "MetadataSidecars": {
-    // "binary" writes .flac-metadata.
-    // "json" writes .flac-metadata.json (readable metadata plus the exact archive as Base64).
-    "Format": "binary",
-    // "disabled" never writes a sidecar; "optional" writes by default; "required" always writes one.
-    // For optional, the menu prompts and CLI --no-metadata-sidecar turns it off; required rejects that flag.
-    // Without a sidecar, conversion fails rather than lose metadata the output format cannot represent.
-    // These defaults disable sidecars for both target formats.
-    "ConvertToFlac": "disabled",
-    "ConvertToMp3": "disabled"
+  "Conversion": {
+    "MetadataSidecars": {
+      // binary: exact .flac-metadata; json: readable metadata plus the exact archive as Base64.
+      "Format": "binary",
+      // disabled, optional (a run may disable), or required (cannot disable).
+      "ConvertToFlac": "disabled",
+      "ConvertToMp3": "disabled"
+    },
+    // ask: require explicit MP3 tag decisions; auto: apply the recommended fixes.
+    "TagIssueResolution": "ask"
   },
-  // FLAC-to-MP3 tag issues with several possible fixes (empty values, numeric genre, NUL characters,
-  // FLAC-only blocks, ReplayGain). "ask": the menu asks once per issue type before RUN and CLI convert
-  // stops before writing; "auto": the recommended fix is applied and recorded in conversion-audit.json.
-  "TagIssueResolution": "ask",
-  "LogLevel": 1,
-  "UseAsyncMetadataReads": true,
-  "Incremental": true,
-  // Option 2/scan: export byte-exact native FLAC metadata archives separately from catalog JSON.
-  // The menu asks per run; scan --archive-flac-metadata/--no-archive-flac-metadata override this value.
-  "ScanFlacMetadataArchives": false,
-  // Default scan depth; CLI scan --tier overrides this for one run.
-  // catalog reads tags/properties; integrity fully decodes; analysis adds signal measurements.
-  "ScanTier": "catalog",
-  "MetadataScanMaxThreads": 0,
-  // Independent cap for full decodes; 0 uses min(4, hardware threads / 2).
-  "DecodeWorkers": 0,
-  // Catalog extensions; FLAC and MP3 have partial native inventory, other formats use TagLib properties.
-  // Additional supported extensions: .m4a, .mp4, .ogg, .oga, .opus, .wv, .ape, .wav, .aif, .aiff.
-  "CatalogExtensions": [".flac", ".mp3"],
-  "ExtraAudioQualityMetrics": false,
-  "MinMatchingTracksForDuplicate": 1,
-  // Duplicate track durations match within max(DuplicateDurationToleranceSeconds,
-  // SizeMatchPercentageThreshold % of the longer track).
-  "SizeMatchPercentageThreshold": 1,
-  "DuplicateDurationToleranceSeconds": 2.0,
-  // Opt-in duplicate matching: similar names (same artists), ignoring edition text, partial track lists.
-  "DuplicateFuzzyNames": false,
-  "DuplicateStripEditionText": false,
-  "DuplicatePartialMatches": false,
-  "DuplicatePartialMinCoverage": 80,
-  "RecursionDirectorySearchDepth": 10,
-  "AlbumsSplitThreshold": 2000,
-  "JsonBatchTargetBytes": 0
+  "Repair": {
+    // metadata/integrity: off, detect, fix; container/decode: off, detect.
+    // Integrity fixes always require PCM proof, even with decode off.
+    "RepairCategories": {
+      "metadata": "fix",
+      "integrity": "off",
+      "container": "off",
+      "decode": "off"
+    }
+  },
+  "Duplicates": {
+    "MinMatchingTracksForDuplicate": 1,
+    // Legacy name: duration tolerance in percent, NOT file size.
+    "SizeMatchPercentageThreshold": 1,
+    // Effective duration tolerance is the larger of the percentage and absolute tolerances.
+    "DuplicateDurationToleranceSeconds": 2.0,
+    "DuplicateFuzzyNames": false,
+    "DuplicateStripEditionText": false,
+    "DuplicatePartialMatches": false,
+    "DuplicatePartialMinCoverage": 80
+  },
+  "Performance": {
+    "UseAsyncMetadataReads": true,
+    // 0 selects hardware concurrency (fallback 4).
+    "MetadataScanMaxThreads": 0,
+    // 0 selects at most 4 full-decode workers, bounded by available hardware.
+    "DecodeWorkers": 0
+  },
+  "Logging": {
+    // Detailed session-file level: 0 trace through 6 off. Console output stays concise.
+    "LogLevel": 1
+  },
+  "Tools": {
+    "FFmpeg": {
+      // bundled or an absolute executable path; never PATH lookup.
+      "Executable": "bundled",
+      "Flac": {
+        "SampleRateHz": 44100,
+        // Supported output depths: 16 or 24. No channel reduction.
+        "BitsPerSample": 16,
+        // -1 leaves FFmpeg's default unchanged; 0-12 selects an explicit compression level.
+        "CompressionLevel": -1,
+        "Resampler": {
+          // swr or soxr; unsupported capabilities fail explicitly.
+          "Engine": "swr",
+          "DitherMethod": "triangular",
+          "FilterSize": 32,
+          "PhaseShift": 10,
+          "LinearInterpolation": true,
+          "ExactRational": true,
+          // 0 selects the resampler default. Precision (15-33) is used by soxr only.
+          "Cutoff": 0.0,
+          "Precision": 20.0
+        },
+        // Allowlisted FFmpeg encoder options, integer values (booleans as 0/1).
+        // lpc_coeff_precision, lpc_type, lpc_passes, min/max_partition_order,
+        // prediction_order_method, ch_mode, exact_rice_parameters, multi_dim_quant,
+        // min/max_prediction_order. No arbitrary flags, filters, paths or additional outputs.
+        "ExtraEncoderOptions": {}
+      },
+      "Mp3": {
+        // 0 keeps 44100/48000 source rates and uses the fallback for other accepted rates.
+        // An explicit rate supports 8000,11025,12000,16000,22050,24000,32000,44100,48000.
+        "SampleRateHz": 0,
+        "FallbackSampleRateHz": 48000,
+        // Runtime --mp3-quality / worker mp3Quality takes precedence.
+        "VbrQuality": 0,
+        "Resampler": {
+          "Engine": "swr",
+          "DitherMethod": "none",
+          "FilterSize": 32,
+          "PhaseShift": 10,
+          "LinearInterpolation": true,
+          "ExactRational": true,
+          "Cutoff": 0.0,
+          "Precision": 20.0
+        },
+        // reservoir, joint_stereo, copyright, original (0/1), cutoff (0-24000 Hz).
+        // VBR remains the rate-control mode. Tags remain ID3v2.4 for preservation auditing.
+        "ExtraEncoderOptions": {}
+      },
+      "Probe": {
+        // FFmpeg-library metadata probes; strict repair decoding retains its own safety policy.
+        "SizeBytes": 10485760,
+        "AnalyzeDurationMicroseconds": 5000000
+      },
+      "Analysis": {
+        // Enable the more expensive EBU R128 inter-sample true-peak measurement.
+        "TruePeak": true,
+        // Decoded sample amplitude threshold for leading/trailing silence (-120 through 0 dBFS).
+        "SilenceThresholdDbfs": -60.0
+      }
+    }
+  }
 }

@@ -398,19 +398,19 @@ def main():
         assert not re.search(r"\n\s*,", nested_raw), nested_raw
         assert nested_raw.endswith("}\n") and not nested_raw.endswith("\n\n"), repr(nested_raw)
         nested_after = read_snapshot(nested_config, "nested-read-after")
-        assert nested_after["configuration"]["MetadataSidecars"] == {
+        assert nested_after["configuration"]["Conversion"]["MetadataSidecars"] == {
             "Format": "json", "ConvertToFlac": "optional", "ConvertToMp3": "disabled"}, nested_after
-        assert nested_after["configuration"]["FLACSettings"]["ffmpeg_exe_name"] == custom_encoder, nested_after
-        assert nested_after["configuration"]["FLACSettings"]["ffmpeg_get_metadata_tags"] == "-hide_banner"
+        assert nested_after["configuration"]["Tools"]["FFmpeg"]["Executable"] == custom_encoder, nested_after
+        assert '"ffmpeg_get_metadata_tags": "-hide_banner"' in nested_raw
         assert "// retain structural checks" in nested_raw
-        assert nested_after["configuration"]["RepairCategories"] == {
+        assert nested_after["configuration"]["Repair"]["RepairCategories"] == {
             "metadata": "off", "integrity": "detect", "container": "off", "decode": "detect"}
 
         _, partial_saved = save_patch(nested_config, nested_after["revision"],
                                       {"MetadataSidecars": {"Format": "binary"}}, "nested-partial")
         assert partial_saved["status"] == "succeeded", partial_saved
         partial_after = read_snapshot(nested_config, "nested-partial-after")
-        assert partial_after["configuration"]["MetadataSidecars"] == {
+        assert partial_after["configuration"]["Conversion"]["MetadataSidecars"] == {
             "Format": "binary", "ConvertToFlac": "optional", "ConvertToMp3": "disabled"}, partial_after
         partial_raw = nested_config.read_text(encoding="utf-8")
         assert "// nested explanation" in partial_raw
@@ -425,6 +425,18 @@ def main():
                                        {"RepairCategories": {"decode": "fix"}}, "bad-category-patch")
         assert bad_categories["status"] == "failed" and nested_config.read_text(encoding="utf-8") == before_invalid
 
+        tuning = {"Tools": {"FFmpeg": {"Mp3": {
+            "VbrQuality": 4, "ExtraEncoderOptions": {"reservoir": 0, "joint_stereo": 1}}}}}
+        _, tuning_saved = save_patch(nested_config, partial_after["revision"], tuning, "tuning-save")
+        assert tuning_saved["status"] == "succeeded", tuning_saved
+        tuning_before = read_snapshot(nested_config, "tuning-read")
+        _, tuning_cleared = save_patch(nested_config, tuning_before["revision"],
+            {"Tools": {"FFmpeg": {"Mp3": {"ExtraEncoderOptions": {}}}}}, "tuning-clear")
+        assert tuning_cleared["status"] == "succeeded", tuning_cleared
+        cleared = read_snapshot(nested_config, "tuning-cleared-read")
+        assert cleared["configuration"]["Tools"]["FFmpeg"]["Mp3"]["ExtraEncoderOptions"] == {}
+        assert cleared["configuration"]["Tools"]["FFmpeg"]["Mp3"]["VbrQuality"] == 4
+
         # Members and objects missing from the file are added with the file's own layout.
         sparse_config = root / "sparse.json"
         sparse_config.write_text('{ "OutDirectory": "old-output" }\n', encoding="utf-8")
@@ -433,8 +445,8 @@ def main():
                                      {"LogLevel": 2, "MetadataSidecars": {"Format": "json"}}, "sparse-save")
         assert sparse_saved["status"] == "succeeded", sparse_saved
         sparse_after = read_snapshot(sparse_config, "sparse-read-after")
-        assert sparse_after["configuration"]["LogLevel"] == 2, sparse_after
-        assert sparse_after["configuration"]["MetadataSidecars"]["Format"] == "json", sparse_after
+        assert sparse_after["configuration"]["Logging"]["LogLevel"] == 2, sparse_after
+        assert sparse_after["configuration"]["Conversion"]["MetadataSidecars"]["Format"] == "json", sparse_after
         assert sparse_config.read_text(encoding="utf-8") == (
             '{ "OutDirectory": "old-output",\n  "LogLevel": 2,\n  "MetadataSidecars": {"Format":"json"}\n}\n')
 
@@ -459,7 +471,7 @@ def main():
         }
         created_events, created_completed = call_config(create_request)
         assert created_completed["status"] == "succeeded", created_events
-        assert json.loads(missing_config.read_text(encoding="utf-8"))["OutDirectory"] == \
+        assert json.loads(missing_config.read_text(encoding="utf-8"))["Library"]["OutDirectory"] == \
             str(root / "created-output")
 
         default_config = root / "default-config" / "config.json"
@@ -472,7 +484,7 @@ def main():
         assert default_completed["status"] == "succeeded", default_events
         default_text = default_config.read_text(encoding="utf-8")
         assert '"MediaDirectoryList"' in default_text, default_text
-        assert "// MetadataSidecars applies to conversion runs only" in default_text, default_text
+        assert "// disabled, optional (a run may disable), or required (cannot disable)." in default_text, default_text
         default_snapshot_request = {
             "protocolVersion": 1, "requestId": "config-default-read", "type": "run",
             "operation": "readConfiguration", "parameters": {"configPath": str(default_config)},
@@ -482,8 +494,8 @@ def main():
         default_snapshot_text = "".join(item.get("text", "") for item in default_snapshot_events
                                         if item.get("type") == "output")
         default_snapshot = json.loads(default_snapshot_text)
-        assert default_snapshot["configuration"]["OutDirectory"] == "", default_snapshot
-        assert default_snapshot["configuration"]["MediaDirectoryList"] == [], default_snapshot
+        assert default_snapshot["configuration"]["Library"]["OutDirectory"] == "", default_snapshot
+        assert default_snapshot["configuration"]["Library"]["MediaDirectoryList"] == [], default_snapshot
         original_default_text = default_config.read_text(encoding="utf-8")
         initialize_default["requestId"] = "config-default-refuse-overwrite"
         _, refused_default = call_config(initialize_default)

@@ -21,8 +21,8 @@ function backendDefaults() {
 test("a fresh snapshot fills every JSON editor, so an untouched state sends nothing", () => {
   const configuration = backendDefaults();
   const { draft, text } = configurationEditorState(configuration);
-  assert.deepEqual(Object.keys(text).sort(), [...complexConfigurationKeys].sort());
-  for (const key of complexConfigurationKeys) assert.deepEqual(JSON.parse(text[key]), configuration[key]);
+  assert.deepEqual(Object.keys(text).sort(), [...complexConfigurationKeys].filter((key) => key in draft).sort());
+  for (const key of Object.keys(text)) assert.deepEqual(JSON.parse(text[key]), configuration[key]);
   assert.deepEqual(buildConfigurationPatch(configuration, draft, text), {});
 });
 
@@ -59,9 +59,31 @@ test("invalid JSON in an editor throws, so nothing is sent", () => {
   const configuration = backendDefaults();
   const { draft, text } = configurationEditorState(configuration);
   assert.throws(
-    () => buildConfigurationPatch(configuration, draft, { ...text, MediaDirectoryList: "[" }),
+    () => buildConfigurationPatch(configuration, draft, { ...text, CatalogExtensions: "[" }),
     SyntaxError,
   );
+});
+
+test("grouped snapshots produce nested patches and keep unknown library fields", () => {
+  const configuration = {
+    Version: "1.2.0",
+    Library: { OutDirectory: "out", MediaDirectoryList: [
+      { mediaPath: "A", mediaName: "First", isActive: true, custom: 7 },
+      { mediaPath: "B", mediaName: "Second", isActive: false },
+    ] },
+    Tools: { FFmpeg: { Flac: { BitsPerSample: 16, ExtraEncoderOptions: { lpc_type: 2 } } } },
+  };
+  const { draft, text } = configurationEditorState(configuration);
+  assert.deepEqual(buildConfigurationPatch(configuration, draft, text), {});
+  const rows = draft.MediaDirectoryList.map((row) => ({ ...row, isActive: true }));
+  const patch = buildConfigurationPatch(configuration, {
+    ...draft, MediaDirectoryList: rows, "Tools.FFmpeg.Flac.BitsPerSample": 24,
+  }, { ...text, "Tools.FFmpeg.Flac.ExtraEncoderOptions": "{}" });
+  assert.deepEqual(patch, {
+    Library: { MediaDirectoryList: rows },
+    Tools: { FFmpeg: { Flac: { BitsPerSample: 24, ExtraEncoderOptions: {} } } },
+  });
+  assert.equal(patch.Library.MediaDirectoryList[0].custom, 7);
 });
 
 test("upgrade writes only after a matching check and confirmation; refreshes from the saved snapshot", async () => {

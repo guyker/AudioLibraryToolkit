@@ -78,6 +78,46 @@ void testRepairCategories(const fs::path& shippedTemplate)
     }
 }
 
+void testFormatSettings()
+{
+    auto settings = AppSettingsJson::GetDefaultSettings();
+    require(settings.loadFromJsonText(R"({
+        "Library":{"OutDirectory":"generated-output","MediaDirectoryList":[]},
+        "Tools":{"FFmpeg":{
+            "Flac":{"SampleRateHz":96000,"BitsPerSample":24,"CompressionLevel":8,
+                "ExtraEncoderOptions":{"lpc_type":2,"max_partition_order":6},
+                "Resampler":{"DitherMethod":"none","Engine":"soxr","Precision":28}},
+            "Mp3":{"SampleRateHz":32000,"VbrQuality":5,"ExtraEncoderOptions":{"reservoir":0}},
+            "Probe":{"SizeBytes":2097152,"AnalyzeDurationMicroseconds":1000000},
+            "Analysis":{"SilenceThresholdDbfs":-70,"TruePeak":false}
+        }}
+    })"), "Grouped format settings were rejected");
+    auto loaded = AppSettingsJson::GetDefaultSettings();
+    require(loaded.loadFromJsonText(settings.toJsonString()) && loaded.OutDirectory == "generated-output" &&
+        loaded.FFmpeg.Flac.SampleRateHz == 96000 && loaded.FFmpeg.Flac.BitsPerSample == 24 &&
+        loaded.FFmpeg.Flac.Resampler.Precision == 28 && loaded.FFmpeg.Mp3.VbrQuality == 5 &&
+        loaded.FFmpeg.Mp3.ExtraEncoderOptions.at("reservoir") == 0 &&
+        loaded.FFmpeg.ProbeSizeBytes == 2097152 && loaded.FFmpeg.ProbeAnalyzeDurationMicroseconds == 1000000 &&
+        !loaded.FFmpeg.AnalysisTruePeak && loaded.FFmpeg.AnalysisSilenceThresholdDbfs == -70,
+        "Configured profiles did not round-trip");
+    for (const auto* text : {
+        R"({"Tools":[]})", R"({"Tools":{"FFmpeg":{"Flac":{"BitsPerSample":20}}}})",
+        R"({"Tools":{"FFmpeg":{"Mp3":{"SampleRateHz":12345}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Resampler":{"Engine":"shell"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Resampler":{"Engine":"swr\u0000"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"ExtraEncoderOptions":{"i":1}}}}})",
+        R"({"Tools":{"FFmpeg":{"Mp3":{"ExtraEncoderOptions":{"reservoir":2}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"ExtraEncoderOptions":{"lpc_type":"2"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"ExtraEncoderOptions":{"min_partition_order":7,"max_partition_order":2}}}}})",
+        R"({"Tools":{"FFmpeg":{"Analysis":{"SilenceThresholdDbfs":1}}}})",
+        R"({"Tools":{"FFmpeg":{"Analysis":{"TruePeak":1}}}})",
+        R"({"Tools":{"FFmpeg":{"Probe":{"SizeBytes":0}}}})",
+        R"({"Tools":{"FFmpeg":{"Probe":{"AnalyzeDurationMicroseconds":-1}}}})" }) {
+        auto invalid = AppSettingsJson::GetDefaultSettings();
+        require(!invalid.loadFromJsonText(text), "Invalid or unsafe format option was accepted");
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -96,6 +136,7 @@ int main(int argc, char** argv)
 #endif
     try {
         testRepairCategories(shippedTemplate);
+        testFormatSettings();
         fs::create_directories(testRoot / "working");
         setConfigEnvironment(testRoot / fs::path(u8"config-\u97f3"));
         fs::current_path(testRoot / "working");

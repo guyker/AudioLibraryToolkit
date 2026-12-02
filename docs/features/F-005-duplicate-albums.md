@@ -97,9 +97,9 @@ catalog JSON and databases are not rewritten, so scan again after a move.
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Duplicates
 - Knowledge: K-083 (source libraries are read-only except confirmed worker duplicate moves; explicit selections and
   direct-match connectivity); K-065 (operation layout and legacy catalog compatibility)
-- Related config: `MinMatchingTracksForDuplicate`, `SizeMatchPercentageThreshold`, `DuplicateDurationToleranceSeconds`,
-  `DuplicateFuzzyNames`, `DuplicateStripEditionText`, `DuplicatePartialMatches`, `DuplicatePartialMinCoverage`; `ExtraAudioQualityMetrics`
-  currently warns and is ignored.
+- Related config under `Duplicates`: `MinMatchingTracksForDuplicate`, `SizeMatchPercentageThreshold`,
+  `DuplicateDurationToleranceSeconds`, `DuplicateFuzzyNames`, `DuplicateStripEditionText`,
+  `DuplicatePartialMatches`, `DuplicatePartialMinCoverage`.
 
 ## Acceptance checks
 - [ ] Two copies of the same album in different folders are reported once; three copies form one group of three pairs.

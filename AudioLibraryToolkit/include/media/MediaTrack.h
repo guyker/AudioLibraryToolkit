@@ -120,7 +120,7 @@ struct MediaTrack
 
 	//returns media information (json string and media objec) from a media file (on file system)
 	static MetadataReadResult ReadMetadataInfoFromFile(
-		std::filesystem::path mediaFilePath, const bool bIncludeAudioQualityMetrics = false);
+		std::filesystem::path mediaFilePath);
 
 	static bool CompareAudioTracks(const std::vector<MediaTrack>& mediaInfoList1, const std::vector<MediaTrack>& mediaInfoList2);
 	static std::string GenerateComparisonReport(const std::vector<MediaTrack>& mediaInfoList1, const std::vector<MediaTrack>& mediaInfoList2);

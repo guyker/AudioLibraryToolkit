@@ -1,4 +1,6 @@
 export const complexConfigurationKeys: ReadonlySet<string>;
+export const configurationPaths: Readonly<Record<string, string>>;
+export function configurationValue(configuration: Record<string, unknown>, key: string): unknown;
 import type { BackendConfigurationSnapshot } from "./bridge";
 export function checkConfigurationUpgrade(
   bridge: Pick<Window["audioLibrary"], "checkConfigurationUpgrade" | "migrateConfiguration">,

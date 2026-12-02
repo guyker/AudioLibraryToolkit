@@ -67,9 +67,14 @@ commented template when valid and built-in defaults otherwise. It also refuses t
 Configuration operations target that same per-user file unless `configPath` selects another path. A read returns
 `schemaVersion`, the resolved absolute path, `exists`, a content `revision`, and the parsed configuration. A missing
 file returns built-in defaults with revision `"missing"` and is not created by reading or validation. A patch is a JSON
-object of top-level setting names. An object value (`FLACSettings`, `MetadataSidecars`, `RepairCategories`) is merged member by member into
-the object in the file, so members the patch omits and unknown members keep their text and comments. Any other value,
-including the lists `MediaDirectoryList` and `CatalogExtensions`, replaces the existing value as a whole, so comments and
+object matching the configuration structure. Version `1.2.0` snapshots group settings under `Library`, `Scan`,
+`Conversion`, `Repair`, `Duplicates`, `Performance`, `Logging` and `Tools`; `Version` remains top-level.
+Legacy flat files are still read, and legacy flat patches are routed into a group already present in the file.
+Objects merge recursively, so members the patch omits and unknown members keep their text and comments.
+The exception is `Tools.FFmpeg.Flac.ExtraEncoderOptions` / `Mp3.ExtraEncoderOptions`: each map replaces as a whole,
+and `{}` clears its options. All entries are validated against a per-format integer allowlist; arbitrary arguments,
+paths, stream mapping and filter strings are not accepted. Any other value,
+including the lists `Library.MediaDirectoryList` and `Scan.CatalogExtensions`, replaces the existing value as a whole, so comments and
 unknown entries inside a replaced list are not kept. Validation applies the patch to the loaded JSONC file and runs backend validation without writing. Saving requires the
 exact revision returned by the latest read; changed files fail with a conflict and must be reloaded. Saving from a
 missing snapshot creates a file from built-in defaults plus the patch and has no prior file to back up. An explicit
@@ -84,7 +89,9 @@ if absent), `targetVersion`, and `needsMigration`. Missing template keys can req
 same version. `migrateConfiguration` recomputes and validates the merge, checks `configRevision`, and returns
 a normal saved configuration snapshot. Preserve the checked target and revision when confirming. Unknown
 versions, invalid inputs or stale revisions fail without replacing the file. The `.bak` is refreshed only
-when the file changes. `Version` is managed by migration; a normal patch may echo but not change it.
+when the file changes. The `1.2.0` migration regroups known flat keys, migrates the encoder alias and removes the
+unused quality-metrics key while preserving effective values and unknown fields/comments.
+`Version` is managed by migration; a normal patch may echo but not change it.
 
 Duplicate review is a two-request flow: run `duplicates` with a new `reportPath`, inspect the schema-v1 report, then
 send selected album paths in `duplicateQuarantinePaths`. The backend recomputes the groups and validates the choices

@@ -4048,6 +4048,42 @@ class ConversionTests(unittest.TestCase):
         data = json.loads(output.read_text(encoding="utf-8"))
         self.assertEqual(len(data[0]["Tracks"]), 1000)
 
+    def test_analysis_settings_invalidate_incremental_measurements(self):
+        self.track.unlink()
+        album = self.source / "album"
+        album.mkdir()
+        track = album / "analysis.flac"
+        original = self.fixture.read_bytes()
+        track.write_bytes(original)
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings["Tools"] = {"FFmpeg": {"Analysis": {"TruePeak": True, "SilenceThresholdDbfs": -60}}}
+
+        def scan():
+            self.config.write_text(json.dumps(settings), encoding="utf-8")
+            result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+                         "--config", self.config, "--tier", "analysis", "--log-level", "debug")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            log_path = Path(next(line.split("Session log: ", 1)[1]
+                                 for line in result.stdout.splitlines() if "Session log: " in line))
+            catalog = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+            data = json.loads(catalog.read_text(encoding="utf-8"))
+            return data[0]["Tracks"][0]["audioAnalysis"]["measurements"], log_path.read_text(encoding="utf-8")
+
+        first, _ = scan()
+        self.assertIn("truePeakDbtp", first)
+        _, reused = scan()
+        self.assertIn("Reused 1 unchanged metadata record(s)", reused)
+        settings["Tools"]["FFmpeg"]["Analysis"] = {"TruePeak": False, "SilenceThresholdDbfs": 0}
+        changed, reread = scan()
+        self.assertNotIn("Reused 1 unchanged metadata record(s)", reread)
+        self.assertNotIn("truePeakDbtp", changed)
+        self.assertEqual(changed["truePeakEnabled"], 0)
+        self.assertEqual(changed["silenceThresholdDbfs"], 0)
+        self.assertGreater(changed["leadingSilenceSeconds"], first["leadingSilenceSeconds"] + 1)
+        _, reused = scan()
+        self.assertIn("Reused 1 unchanged metadata record(s)", reused)
+        self.assertEqual(track.read_bytes(), original)
+
     def test_metadata_scan_rejects_negative_worker_limit(self):
         for name, value in (("negative", -1), ("string", "two")):
             with self.subTest(value=value):
@@ -4410,6 +4446,54 @@ class ConversionTests(unittest.TestCase):
             self.convert("--overwrite", target="flac")
             audio = self.probe(self.destination("flac") / self.name)["streams"][0]
             self.assertEqual((audio["sample_rate"], audio["channels"]), ("44100", channels))
+
+    def test_configured_format_profiles_and_encoder_tuning(self):
+        config = self.work / "profiles.json"
+        settings = {
+            "Library": {"OutDirectory": str(self.output)},
+            "Conversion": {"MetadataSidecars": {"ConvertToFlac": "required", "ConvertToMp3": "required"}},
+            "Tools": {"FFmpeg": {
+                "Executable": str(ARGS.ffmpeg),
+                "Flac": {"SampleRateHz": 48000, "BitsPerSample": 24, "CompressionLevel": 8,
+                         "Resampler": {"DitherMethod": "none"},
+                         "ExtraEncoderOptions": {"lpc_type": 2, "max_partition_order": 6}},
+                "Mp3": {"SampleRateHz": 32000, "VbrQuality": 8,
+                        "ExtraEncoderOptions": {"reservoir": 0, "joint_stereo": 0}},
+            }},
+        }
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        self.convert(target="flac", config=config)
+        target = self.destination("flac") / self.name
+        audio = self.probe(target)["streams"][0]
+        self.assertEqual((audio["sample_rate"], audio["bits_per_raw_sample"], audio["channels"]),
+                         ("48000", "24", 2))
+        def pcm(path):
+            result = subprocess.run([str(ARGS.ffmpeg), "-v", "error", "-i", str(path),
+                                     "-map", "0:a:0", "-f", "s24le", "-"], capture_output=True, check=True)
+            return result.stdout
+        self.assertEqual(pcm(target), pcm(self.track), "Compression-only tuning changed decoded audio")
+        settings["Tools"]["FFmpeg"]["Flac"]["SampleRateHz"] = 96000
+        settings["Tools"]["FFmpeg"]["Flac"]["Resampler"].update({"Engine": "soxr", "Precision": 28})
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        self.convert("--overwrite", target="flac", config=config)
+        audio = self.probe(target)["streams"][0]
+        self.assertEqual((audio["sample_rate"], audio["bits_per_raw_sample"]), ("96000", "24"))
+        self.convert(config=config)
+        audio = self.probe(self.mp3())["streams"][0]
+        self.assertEqual((audio["codec_name"], audio["sample_rate"], audio["channels"]), ("mp3", "32000", 2))
+        self.assertLess(abs(float(self.probe(self.mp3())["format"]["duration"]) - 1.3), 0.15)
+        low_quality_bytes = self.mp3().stat().st_size
+        self.convert("--overwrite", "--mp3-quality", "0", config=config)
+        self.assertGreater(self.mp3().stat().st_size, low_quality_bytes)
+
+    def test_unsafe_encoder_options_fail_before_output_creation(self):
+        for target, option in (("Flac", "i"), ("Mp3", "filter_complex"), ("Flac", "progress")):
+            config = self.work / "unsafe-options.json"
+            config.write_text(json.dumps({"Tools": {"FFmpeg": {
+                target: {"ExtraEncoderOptions": {option: 1}}
+            }}}), encoding="utf-8")
+            self.convert(success=False, target=target.lower(), config=config)
+            self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":

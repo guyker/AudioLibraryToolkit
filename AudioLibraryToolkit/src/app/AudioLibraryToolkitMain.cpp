@@ -1347,10 +1347,13 @@ MenuConfirmation ReadManualSetting(const char* prompt, std::string& response)
 
 MenuConfirmation ConfigureManualMp3(ConversionOptions& options, bool& overwrite)
 {
+    if (options.mp3Quality < 0) options.mp3Quality = AppSettingsJson::AppSetting()->FFmpeg.Mp3.VbrQuality;
     std::cout << "\nMP3 settings: Enter keeps the defaults; BACK returns to the menu; EXIT quits.\n";
     for (;;) {
         std::string response;
-        const auto choice = ReadManualSetting("VBR quality [0] (0 = highest, 9 = smallest): ", response);
+        const auto prompt = "VBR quality [" + std::to_string(options.mp3Quality) +
+            "] (0 = highest, 9 = smallest): ";
+        const auto choice = ReadManualSetting(prompt.c_str(), response);
         if (choice != MenuConfirmation::Run) {
             return choice;
         }
@@ -1634,13 +1637,16 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
         return 1;
     }
     if (mp3) {
-        std::cout << "  Quality: LAME VBR " << options.mp3Quality << "; "
+        const auto& profile = plans.front().options;
+        std::cout << "  Quality: LAME VBR " << profile.mp3Quality << "; "
         << (options.downmixToStereo ? "multichannel stereo downmix enabled" : "mono/stereo only")
-        << "; 44.1/48 kHz retained, other accepted rates -> 48 kHz.\n"
+        << "; configured MP3 sample-rate profile.\n"
         "  Source quality/channel properties are verified during conversion.\n";
     } else {
-        std::cout << "  Quality: 16-bit / 44.1 kHz, triangular dithering; channel count retained.\n"
-            "  Tags and supported pictures mapped; original native FLAC metadata retained in sidecars\n"
+        const auto& profile = plans.front().options.ffmpeg.Flac;
+        std::cout << "  Quality: " << profile.BitsPerSample << "-bit / " << profile.SampleRateHz
+            << " Hz, " << profile.Resampler.DitherMethod << " dithering; channel count retained.\n"
+            << "  Tags and supported pictures mapped; original native FLAC metadata retained in sidecars\n"
             "  when enabled (otherwise any metadata the FLAC cannot carry stops the conversion).\n"
             "  Written folders keep every file; other audio (e.g. MP3) beside conversions is copied unchanged.\n"
             "  Folders with audio but nothing to convert are skipped and listed in conversion-audit.json.\n"
@@ -2896,7 +2902,6 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
     spdlog::info("Found {} duplicate album pair(s) in {} group(s) (exact {}, strong {}, probable {}, partial {}).",
         stats.reportedPairs, stats.groups, stats.exact, stats.strong, stats.probable, stats.partial);
 
-    const bool bIncludeAudioQualityMetrics = settings->ExtraAudioQualityMetrics;
     const auto trackOrder = [](const MediaTrack* left, const MediaTrack* right) {
         const auto leftDuration = left->formatInfo.format.duration.value_or(-1);
         const auto rightDuration = right->formatInfo.format.duration.value_or(-1);
@@ -2971,7 +2976,7 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
         std::vector<MetadataReadResult> results(probeIndices.size());
         BoundedTaskRunner::ForEach(probeIndices.size(), probeWorkers, [&](std::size_t index) {
             results[index] = MediaTrack::ReadMetadataInfoFromFile(
-                album.path.path() / tracks[probeIndices[index]].trackPath, bIncludeAudioQualityMetrics);
+                album.path.path() / tracks[probeIndices[index]].trackPath);
         });
         for (std::size_t index = 0; index < probeIndices.size(); ++index) {
             const auto i = probeIndices[index];
@@ -3008,7 +3013,7 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
             probed.nestedTracks.resize(nestedPaths.size());
             BoundedTaskRunner::ForEach(nestedPaths.size(), probeWorkers, [&](std::size_t index) {
                 const auto path = album.path.path() / nestedPaths[index];
-                auto result = MediaTrack::ReadMetadataInfoFromFile(path, false);
+                auto result = MediaTrack::ReadMetadataInfoFromFile(path);
                 if (result.error || !std::ranges::any_of(result.mediaInfo.streams,
                     [](const Stream& stream) {
                         return stream.codec_type == "audio" && stream.channels.value_or(0) > 0;
@@ -3664,7 +3669,6 @@ int RunLegacyMenu()
     spdlog::debug("Configured detailed log level: {}", appSettingPtr->LogLevel);
     spdlog::debug("Use Async Metadata Reads: {}", appSettingPtr->UseAsyncMetadataReads);
     spdlog::debug("Metadata Scan Max Threads: {}", appSettingPtr->MetadataScanMaxThreads);
-    spdlog::debug("Extra Audio Quality Metrics: {}", appSettingPtr->ExtraAudioQualityMetrics);
     spdlog::debug("Albums Split Threshold: {}", appSettingPtr->AlbumsSplitThreshold);
 
 	for (auto& mediaEntry : appSettingPtr->MediaDirectoryList)

@@ -3,6 +3,11 @@
 Status: active
 
 ## Behaviour
+Version `1.2.0` groups settings under `Library`, `Scan`, `Conversion`, `Repair`, `Duplicates`, `Performance`,
+`Logging` and `Tools`; `Version` alone stays top-level. Leaf names below are relative to their functional group.
+Legacy flat files remain loadable; grouped values win if both layouts specify the same field. The shipped
+commented template and Desktop tabs show the current layout.
+
 Settings come from `config.json` in the per-user configuration directory: `%LOCALAPPDATA%\AudioLibraryToolkit` on
 Windows, `$XDG_CONFIG_HOME/AudioLibraryToolkit` (or `~/.config/AudioLibraryToolkit`) on Linux, and
 `~/Library/Application Support/AudioLibraryToolkit` on macOS, or an explicitly selected CLI `--config <file>`.
@@ -43,28 +48,78 @@ archives independently of conversion `MetadataSidecars`; menu and CLI choices ca
 `JsonBatchTargetBytes` is a non-negative integer, default `0` (disabled); a positive value sets a hard JSON batch
 size limit. Large albums split into track fragments; a track that cannot fit fails the scan.
 
-`FLACSettings.ffmpeg_exe_name` defaults to `"bundled"`. Omitted/empty values and legacy `"ffmpeg"` / `"ffmpeg.exe"`
+`Tools.FFmpeg.Executable` defaults to `"bundled"`. Omitted/empty values and legacy `"ffmpeg"` / `"ffmpeg.exe"`
 values select the app-relative encoder, not PATH. Absolute external paths remain supported with a warning;
-other bare names, relative paths, embedded NUL and non-string values fail validation. `FLACSettings` itself must
-be an object. Loaded aliases normalize in memory; existing configuration files are not automatically rewritten.
+other bare names, relative paths, embedded NUL and non-string values fail validation. The old
+`FLACSettings.ffmpeg_exe_name` alias remains readable. Loaded aliases normalize in memory; existing
+configuration files are not automatically rewritten.
 The same rules apply to worker read/validate/save (F-013).
 
+### FFmpeg tuning
+
+The following settings live under `Tools.FFmpeg`. They tune format behavior, not raw shell commands.
+Preparation captures effective profiles; later encoding and output verification use that snapshot.
+Input/output paths, stream mapping, codec/container identity, tag preservation, overwrite/error handling, progress
+and strict repair proof remain fixed safeguards. MP3 tags stay ID3v2.4 for TagLib writing and auditing.
+
+| Setting | Default / allowed values | When used |
+|---|---|---|
+| `Flac.SampleRateHz` | 44100; 8000-655350 Hz | FLAC output rate, verified after encoding |
+| `Flac.BitsPerSample` | 16; 16 or 24 | FLAC output PCM depth; 24-bit uses a 32-bit storage sample format |
+| `Flac.CompressionLevel` | -1; -1 or 0-12 | -1 leaves FFmpeg's default; explicit levels tune size/encoding work |
+| `Mp3.SampleRateHz` | 0; 0 or a supported MP3 rate | 0 preserves 44100/48000 source rates; otherwise uses fallback; explicit values force resampling as needed |
+| `Mp3.FallbackSampleRateHz` | 48000; supported MP3 rates | Rate used by the automatic policy for other accepted source rates |
+| `Mp3.VbrQuality` | 0; 0-9 | LAME VBR default; larger numbers lower quality/size; runtime quality takes precedence |
+| `Probe.SizeBytes` | 10485760; 32-2147483647 | Linked-library metadata probe byte budget |
+| `Probe.AnalyzeDurationMicroseconds` | 5000000; 0-2147483647 | Metadata stream-analysis time budget; 0 lets FFmpeg choose its default |
+| `Analysis.TruePeak` | true | Analysis-tier EBU R128 inter-sample peak; off retains sample-peak/integrity work |
+| `Analysis.SilenceThresholdDbfs` | -60; -120 to 0 | Analysis-tier leading/trailing decoded-sample silence threshold |
+
+Supported MP3 rates are 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000 Hz.
+FLAC and MP3 each have their own `Resampler` object:
+
+| Member | Default / allowed values | Meaning |
+|---|---|---|
+| `Engine` | `swr`; `swr` or `soxr` | FFmpeg's native resampler or SoX resampler; missing encoder support fails explicitly |
+| `DitherMethod` | FLAC `triangular`, MP3 `none` | Validated FFmpeg dither method; no arbitrary filter string |
+| `FilterSize` | 32; 0-1024 | swr filter length; quality/work tradeoff |
+| `PhaseShift` | 10; 0-24 | swr phase-table size exponent |
+| `LinearInterpolation` | true | swr interpolation between filter phases |
+| `ExactRational` | true | swr uses exact rational phase count when possible |
+| `Cutoff` | 0; 0-1 | Relative filter cutoff; 0 uses the engine default |
+| `Precision` | 20; 15-33 | soxr precision in bits; not passed to swr |
+
+swr-only parameters are not passed to soxr. MP3 resampling runs only when the target rate differs from the source;
+it does not apply the FLAC profile or force an intermediate 16-bit quantization.
+Dither methods are `none`, `rectangular`, `triangular`, `triangular_hp`, `lipshitz`, `shibata`, `low_shibata`,
+`high_shibata`, `f_weighted`, `modified_e_weighted` and `improved_e_weighted`; actual availability depends on FFmpeg.
+
+Each format's `ExtraEncoderOptions` is an integer map (booleans use 0/1), empty by default. The FLAC allowlist is
+`lpc_coeff_precision` (0-15), `lpc_type` (-1-3), `lpc_passes` (1-64), `min_partition_order` /
+`max_partition_order` (-1-8), `prediction_order_method` (-1-5), `ch_mode` (-1-3),
+`exact_rice_parameters` / `multi_dim_quant` (0/1), and `min_prediction_order` /
+`max_prediction_order` (-1-32). MP3 permits `reservoir`, `joint_stereo`, `copyright`, `original` (0/1)
+and `cutoff` (0-24000 Hz). Unknown names, non-integers, out-of-range values and reversed min/max orders fail validation.
+ABR is not exposed: VBR remains the rate-control mode. Arguments are passed as vector elements, never shell text.
+
 The worker configuration API reads the same per-user file or explicit `configPath`. Read and validate operations
-return defaults for a missing file without creating it. A save applies only supplied top-level keys: an object value
-such as `MetadataSidecars` is merged member by member, while any other value, including `MediaDirectoryList` and
+return defaults for a missing file without creating it. A save applies only supplied keys: nested objects
+are merged member by member, while any other value, including `MediaDirectoryList` and
 `CatalogExtensions`, replaces the existing value. It validates the merged JSONC with backend rules, and requires the
 unchanged content revision returned by the last read. A conflict requires reloading rather than overwriting external
 edits. Saving from a missing snapshot creates a config from built-in defaults plus the patch; there is no prior file
 to back up. Replacing an existing file preserves comments and unknown keys (except inside a replaced list), creates
 a `<config>.bak` recovery copy, and atomically replaces the file. Desktop code does not write backend config files
-directly. The explicit worker `initializeDefaultConfig` operation instead creates a blank editable config from the
+directly. `ExtraEncoderOptions` replaces as a whole, so an empty map clears prior encoder tuning.
+The explicit worker `initializeDefaultConfig` operation instead creates a blank editable config from the
 shipped commented template when valid, or built-in defaults otherwise; it never presets library/output paths or
 overwrites an existing file.
 
 After upgrading, run the installed `bin/migrate_config.py` to merge the shipped template into the per-user
 config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
 Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
-value. The version advances only with a successful, revision-checked replacement and backup (K-082).
+value. Version `1.2.0` relocates known flat fields into the groups, migrates the encoder alias and removes the unused
+quality-metrics key. The version advances only with a successful, revision-checked replacement and backup (K-082).
 An invalid or newer file is not downgraded. Normal startup does not migrate files.
 
 ## Entry points
@@ -77,11 +132,16 @@ An invalid or newer file is not downgraded. Normal startup does not migrate file
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Configuration
 - K-061 per-user configuration and explicit required paths
+- K-084 configurable format profiles without configurable safety arguments
 
 ## Acceptance checks
 - [x] A check leaves the config and backup untouched; applying an upgrade adds missing nested settings and
       changes `Version` together. Repeating it on a current file does not replace the backup. A stale revision,
       incompatible type, duplicate key or unsupported version leaves the original intact.
+- [x] Flat configuration migration preserves values, unknown fields and JSONC header/member/footer comments,
+      creates functional groups, and removes the obsolete metric.
+- [x] Format/probe/analysis settings round-trip; unsafe options and invalid ranges are rejected.
+- [x] Worker save of an empty encoder-option map clears earlier tuning without resetting VBR quality.
 - [ ] `--config missing.json` exits non-zero with a clear message.
 - [ ] First interactive setup asks for an output directory and existing input library and saves them.
 - [ ] Unicode and long paths entered on Windows are saved without corruption.
@@ -119,4 +179,5 @@ An invalid or newer file is not downgraded. Normal startup does not migrate file
       `MetadataSidecars`, create a recovery backup when replacing an existing file, and reject stale revisions.
 
 ## Known limitations
-- `DatabaseFileName`, `resultPath`, `dbPath` and most `FLACSettings` strings are read but unused.
+- Old database/output-name and ignored FFmpeg argument-string fields may remain on disk for compatibility;
+  they are not active serialized settings or runtime overrides.

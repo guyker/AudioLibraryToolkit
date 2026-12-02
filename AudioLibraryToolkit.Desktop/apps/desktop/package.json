@@ -14,6 +14,7 @@
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "test": "node --test test/*.test.mjs",
     "test:duplicate-ui": "electron test/duplicate-selection-smoke.mjs",
+    "test:configuration-ui": "electron test/configuration-ui-smoke.mjs",
     "test:duplicate-scale": "node test/run-duplicate-scale.mjs --check",
     "package:dir": "electron-builder --dir",
     "package:win": "electron-builder --win nsis",

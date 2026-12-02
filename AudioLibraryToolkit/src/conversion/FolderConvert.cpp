@@ -506,6 +506,8 @@ int FolderConvert::PrepareConversion(
 {
     plan = {};
     plan.overwrite = overwrite;
+    options.ffmpeg = AppSettingsJson::AppSetting()->FFmpeg;
+    if (options.mp3Quality == -1) options.mp3Quality = options.ffmpeg.Mp3.VbrQuality;
     plan.options = options;
     try {
         if (PlatformUtils::IsLinkOrReparsePoint(inputDirectory)) {
@@ -910,7 +912,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     if (!plan.audio.empty()) {
         const auto settings = AppSettingsJson::AppSetting();
         if (!settings || !FFmpegRuntime::ResolveEncoder(
-                settings->FLACSettings.ffmpeg_exe_name, plan.options.target, ffmpegExecutable)) {
+                plan.options.ffmpeg.Executable, plan.options.target, ffmpegExecutable)) {
             return -1;
         }
     }

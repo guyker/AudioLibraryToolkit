@@ -3,11 +3,14 @@
 Status: active
 
 ## Behaviour
-Converts `.flac` files under a source folder to LAME VBR MP3 (`-q:a 0`–`9`, default 0) in
+Converts `.flac` files under a source folder to LAME VBR MP3 (`-q:a 0`–`9`, configured default 0) in
 `<root>/converted-mp3/<source folder name>/`, preserving mapped tags in ID3v2.4 (no ID3v1), cover art and chapters.
 TagLib replaces the encoded MP3's text properties from the FLAC comments, preventing FFmpeg-generated alias frames
 from duplicating tag values, and reads the saved ID3 properties for preservation verification. 44.1/48 kHz
-sources keep their rate; others are resampled to 48 kHz. Multichannel sources are rejected unless downmix is enabled.
+sources keep their rate by default; others are resampled to 48 kHz. `Tools.FFmpeg.Mp3` can select an explicit supported
+rate, fallback, VBR quality, typed resampler and allowlisted encoder options. CLI/worker/per-run Desktop quality
+overrides the configured default. MP3 does not first apply the FLAC profile or reduce intermediate depth; tags remain
+ID3v2.4 because TagLib rewrites and verifies them. Multichannel sources are rejected unless downmix is enabled.
 A `.flac-metadata` sidecar beside each MP3 preserves the original FLAC metadata byte-for-byte when enabled;
 `MetadataSidecars` can select a readable `.flac-metadata.json` form or make it optional/disabled (disabled by
 default; F-007). Sidecars remain necessary for FLAC metadata that ID3 cannot represent; without a verified sidecar,
@@ -53,8 +56,9 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Conversion; Files and schemas (sidecar)
-- K-038 metadata sidecar policy, K-016 MP3 quality and channel policy, K-017 FLAC-only CD profile, K-065 output layout and retained menu defaults,
-  K-029 preservation audit, K-066 skipped audio folders without FLAC, K-067 TagLib MP3 tag writing and verification
+- K-038 metadata sidecar policy, K-065 output layout and retained menu defaults,
+  K-029 preservation audit, K-066 skipped audio folders without FLAC, K-067 TagLib MP3 tag writing and verification,
+  K-084 independent configurable format profiles
 
 ## Acceptance checks
 - [ ] `ctest --preset windows-debug -R mp3-conversion-integration` (or the matching Linux preset) passes.
@@ -64,7 +68,9 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 - [ ] Intermediate track measurements redraw before the one-second timer; encoder startup does not claim 0%.
 - [ ] Benign tag-key aliases and selected tag fixes stay out of the console, including with file logging disabled;
       aliases remain in the session log at `info` and in `conversion-audit.json`.
-- [ ] Output probes as `mp3`, rate 44100/48000, channels = min(source, 2) only when downmix is set.
+- [ ] Default output probes as `mp3`, rate 44100/48000, channels = min(source, 2) only when downmix is set.
+- [x] A configured 32 kHz profile and encoder tuning produce the requested rate; an explicit runtime quality
+      overrides the configured VBR quality.
 - [ ] Sidecar passes `FlacMetadata::Verify` against the source.
 - [ ] With `MetadataSidecars.Format: "json"` the `.mp3.flac-metadata.json` archive decodes to the original bytes.
 - [ ] With sidecars disabled, a FLAC with application blocks stops for a tag-issue choice (CLI `ask` fails) instead of

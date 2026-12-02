@@ -1,18 +1,62 @@
 #pragma once
 
 #include "Mp3TagIssues.h"
+#include <map>
+#include <string>
 
 enum class AudioTarget { Flac, Mp3 };
 
 // Effective sidecar format for one conversion run, resolved from MetadataSidecars settings.
 enum class MetadataSidecarFormat { None, Binary, Json };
 
+struct ResamplerSettings
+{
+    std::string Engine{ "swr" };
+    std::string DitherMethod{ "triangular" };
+    int FilterSize{ 32 };
+    int PhaseShift{ 10 };
+    bool LinearInterpolation{ true };
+    bool ExactRational{ true };
+    double Cutoff{ 0 };
+    double Precision{ 20 };
+};
+
+struct FlacFormatSettings
+{
+    int SampleRateHz{ 44100 };
+    int BitsPerSample{ 16 };
+    int CompressionLevel{ -1 };
+    ResamplerSettings Resampler{};
+    std::map<std::string, int> ExtraEncoderOptions{};
+};
+
+struct Mp3FormatSettings
+{
+    int SampleRateHz{ 0 }; // Preserve a supported source rate; otherwise use the fallback.
+    int FallbackSampleRateHz{ 48000 };
+    int VbrQuality{ 0 };
+    ResamplerSettings Resampler{ "swr", "none" };
+    std::map<std::string, int> ExtraEncoderOptions{};
+};
+
+struct FFmpegToolSettings
+{
+    std::wstring Executable{ L"bundled" };
+    FlacFormatSettings Flac{};
+    Mp3FormatSettings Mp3{};
+    int ProbeSizeBytes{ 10 * 1024 * 1024 };
+    int ProbeAnalyzeDurationMicroseconds{ 5000000 };
+    bool AnalysisTruePeak{ true };
+    double AnalysisSilenceThresholdDbfs{ -60 };
+};
+
 struct ConversionOptions
 {
     AudioTarget target{ AudioTarget::Flac };
-    int mp3Quality{ 0 };
+    int mp3Quality{ -1 }; // Omitted runtime override: use the configured VBR quality.
     bool downmixToStereo{ false };
     MetadataSidecarFormat sidecarFormat{ MetadataSidecarFormat::Binary };
     // MP3 only; chosen before execution from the plan's detected tag issues.
     Mp3TagIssues::Resolutions tagIssues{};
+    FFmpegToolSettings ffmpeg{};
 };

@@ -52,11 +52,17 @@ added by a newer backend than the one connected) are not shown. Load, create and
 rebuild the editors from the snapshot the backend returned, and a save sends only the settings the user changed. The
 backend preserves comments and unknown keys, merges nested settings objects member by member, replaces an edited list
 as a whole (comments inside that list are lost) and remains responsible for validation and safe file replacement.
+For config `1.2.0`, `configurationEditor.mjs` translates editor leaf names into the functional groups in the
+returned snapshot, retaining compatibility with older flat snapshots. FFmpeg & formats exposes separate typed
+FLAC/MP3 profiles, resamplers, analysis/probe settings and allowlisted integer encoder-option maps; an empty map
+replaces earlier tuning. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
+add/remove/browse, and preserves unknown per-entry members. Removing a row changes configuration only.
 In Backend connection, **Check for configuration update** calls the
 selected worker for the loaded file. A matching path and revision plus explicit confirmation are required
 before migration; the returned snapshot refreshes the editors. An unavailable capability or stale revision
 is an error, not an up-to-date result. The client never invokes Python or edits the file itself.
-Operation forms prefill the configured source path and send the selected input explicitly; catalog JSON inputs remain
+Operation forms list all configured sources with name, folder and on/off state; inactive entries are disabled.
+They prefill the first active source and configured scan tier/archive/MP3 quality, and send the selected input explicitly; catalog JSON inputs remain
 separate from audio-library inputs. An unchanged output root is omitted from ordinary operation requests; a changed
 output override is sent, and the separate move request sends its required output root.
 Duplicate and import forms default their catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching

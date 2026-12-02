@@ -65,7 +65,7 @@ namespace FFmpeg
     void scoped_ffmpeg_log_callback(void* avcl, int level, const char* fmt, va_list vl);
 
     FFprobeOutput GetFFprobeMetadataAPI(const std::filesystem::path filePath,
-        const bool bIncludeAudioQualityMetrics = false, std::string* errorMessage = nullptr);
+        std::string* errorMessage = nullptr);
 
     Format GetFormatInformation(AVFormatContext* fmt_ctx, const std::filesystem::path filePath);
     std::vector<Stream> GetStreamInformation(AVFormatContext* fmt_ctx);

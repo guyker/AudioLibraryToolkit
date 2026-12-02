@@ -685,6 +685,13 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     cached->second.relativePath == CommonUtils::path_to_utf8(track.trackPath) &&
                     scanTierRank(cached->second.scanTier) >=
                         scanTierRank(AppSettingsJson::AppSetting()->ScanTier) &&
+                    (AppSettingsJson::AppSetting()->ScanTier != "analysis" ||
+                        (cached->second.signal.measurements.contains("silenceThresholdDbfs") &&
+                            cached->second.signal.measurements.at("silenceThresholdDbfs") ==
+                                AppSettingsJson::AppSetting()->FFmpeg.AnalysisSilenceThresholdDbfs &&
+                            cached->second.signal.measurements.contains("truePeakEnabled") &&
+                            cached->second.signal.measurements.at("truePeakEnabled") ==
+                                (AppSettingsJson::AppSetting()->FFmpeg.AnalysisTruePeak ? 1.0 : 0.0))) &&
                     cacheRecordMatches(trackPath, cached->second)) {
                     track.catalogRecord = cached->second;
                     track.LastErroString.reset();

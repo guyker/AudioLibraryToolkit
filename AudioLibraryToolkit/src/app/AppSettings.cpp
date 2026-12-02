@@ -222,6 +222,336 @@ std::string serializeJsonValue(const rapidjson::Value& value)
     return std::string(buffer.GetString(), buffer.GetSize());
 }
 
+struct ConfigFieldGroup { const char* field; const char* group; };
+constexpr ConfigFieldGroup configFieldGroups[] {
+    { "OutDirectory", "Library" }, { "MediaDirectoryList", "Library" },
+    { "Incremental", "Scan" }, { "ScanTier", "Scan" }, { "CatalogExtensions", "Scan" },
+    { "ScanFlacMetadataArchives", "Scan" }, { "RecursionDirectorySearchDepth", "Scan" },
+    { "AlbumsSplitThreshold", "Scan" }, { "JsonBatchTargetBytes", "Scan" },
+    { "MetadataSidecars", "Conversion" }, { "TagIssueResolution", "Conversion" },
+    { "RepairCategories", "Repair" },
+    { "MinMatchingTracksForDuplicate", "Duplicates" }, { "SizeMatchPercentageThreshold", "Duplicates" },
+    { "DuplicateDurationToleranceSeconds", "Duplicates" }, { "DuplicateFuzzyNames", "Duplicates" },
+    { "DuplicateStripEditionText", "Duplicates" }, { "DuplicatePartialMatches", "Duplicates" },
+    { "DuplicatePartialMinCoverage", "Duplicates" },
+    { "UseAsyncMetadataReads", "Performance" }, { "MetadataScanMaxThreads", "Performance" },
+    { "DecodeWorkers", "Performance" }, { "LogLevel", "Logging" }, { "FFmpeg", "Tools" }
+};
+
+bool flattenConfiguration(rapidjson::Document& doc)
+{
+    auto& allocator = doc.GetAllocator();
+    std::set<std::string> groups;
+    for (const auto& field : configFieldGroups) groups.emplace(field.group);
+    for (const auto& group : groups) {
+        if (doc.HasMember(group.c_str()) && !doc[group.c_str()].IsObject()) {
+            spdlog::error("Configuration group {} must be an object.", group);
+            return false;
+        }
+    }
+    for (const auto& field : configFieldGroups) {
+        if (!doc.HasMember(field.group) || !doc[field.group].HasMember(field.field)) continue;
+        const auto& value = doc[field.group][field.field];
+        // A grouped edit overrides the corresponding legacy key until explicit migration relocates it.
+        rapidjson::Value copy(value, allocator);
+        if (doc.HasMember(field.field)) doc[field.field] = std::move(copy);
+        else doc.AddMember(rapidjson::Value(field.field, allocator), copy, allocator);
+    }
+    return true;
+}
+
+void groupConfiguration(rapidjson::Document& doc)
+{
+    auto& allocator = doc.GetAllocator();
+    for (const auto& field : configFieldGroups) {
+        if (!doc.HasMember(field.field)) continue;
+        if (!doc.HasMember(field.group)) {
+            doc.AddMember(rapidjson::Value(field.group, allocator),
+                rapidjson::Value(rapidjson::kObjectType), allocator);
+        }
+        rapidjson::Value value(doc[field.field], allocator);
+        doc[field.group].AddMember(rapidjson::Value(field.field, allocator), value, allocator);
+        doc.RemoveMember(field.field);
+    }
+}
+
+struct ConfigTextMember
+{
+    std::string key;
+    std::string text;
+    std::size_t valueStart;
+    std::size_t valueEnd;
+};
+
+bool configTextMembers(const std::string& source, std::vector<ConfigTextMember>& members)
+{
+    std::size_t position = 0;
+    if (!skipJsonTrivia(source, position) || position >= source.size() || source[position++] != '{') return false;
+    for (;;) {
+        const auto start = position;
+        if (!skipJsonTrivia(source, position) || position >= source.size()) return false;
+        if (source[position] == '}') return true;
+        const auto keyStart = position;
+        if (!scanJsonString(source, position)) return false;
+        rapidjson::Document key;
+        key.Parse(source.data() + keyStart, position - keyStart);
+        if (key.HasParseError() || !key.IsString()) return false;
+        if (!skipJsonTrivia(source, position) || source[position++] != ':') return false;
+        if (!skipJsonTrivia(source, position)) return false;
+        const auto valueStart = position;
+        std::size_t valueEnd;
+        if (!scanJsonValue(source, position, valueEnd) || !skipJsonTrivia(source, position)) return false;
+        members.push_back({ key.GetString(), source.substr(start, position - start),
+            valueStart - start, valueEnd - start });
+        if (source[position] == '}') return true;
+        if (source[position++] != ',') return false;
+    }
+}
+
+std::string textObject(const std::vector<std::string>& members)
+{
+    std::string result = "{";
+    for (const auto& member : members) {
+        if (result.size() > 1) result += "\n,";
+        result += member;
+    }
+    return result + "\n}";
+}
+
+// Relocate member text, including its comments and unknown nested keys, instead of serializing user values.
+bool regroupConfigurationText(const std::string& source, std::string& result)
+{
+    std::vector<ConfigTextMember> members;
+    if (!configTextMembers(source, members)) return false;
+    std::map<std::string, std::vector<std::string>> additions;
+    std::set<std::string> groupNames;
+    for (const auto& field : configFieldGroups) groupNames.emplace(field.group);
+    std::vector<ConfigTextMember> retained;
+    rapidjson::Document parsedSource;
+    parsedSource.Parse<rapidjson::kParseCommentsFlag>(source.c_str());
+    const bool hasAsync = parsedSource.HasMember("UseAsyncMetadataReads") ||
+        (parsedSource.HasMember("Performance") && parsedSource["Performance"].IsObject() &&
+            parsedSource["Performance"].HasMember("UseAsyncMetadataReads"));
+    for (auto& member : members) {
+        if (member.key == "ExtraAudioQualityMetrics") continue;
+        if (member.key == "UseAsyncFFmpegCalls" && !hasAsync) {
+            std::size_t keyStart = 0;
+            if (!skipJsonTrivia(member.text, keyStart)) return false;
+            const auto oldLength = std::string("\"UseAsyncFFmpegCalls\"").size();
+            member.text.replace(keyStart, oldLength, "\"UseAsyncMetadataReads\"");
+            member.key = "UseAsyncMetadataReads";
+        }
+        const auto field = std::ranges::find(configFieldGroups, member.key, &ConfigFieldGroup::field);
+        if (field != std::end(configFieldGroups)) additions[field->group].push_back(member.text);
+        else retained.push_back(std::move(member));
+    }
+    std::vector<std::string> output;
+    for (auto& member : retained) {
+        if (groupNames.contains(member.key) && additions.contains(member.key)) {
+            const auto object = member.text.substr(member.valueStart, member.valueEnd - member.valueStart);
+            std::vector<ConfigTextMember> children;
+            if (!configTextMembers(object, children)) return false;
+            std::set<std::string> existing;
+            std::vector<std::string> combined;
+            for (const auto& child : children) {
+                existing.insert(child.key);
+                combined.push_back(child.text);
+            }
+            for (const auto& addition : additions[member.key]) {
+                std::vector<ConfigTextMember> parsed;
+                if (!configTextMembers("{" + addition + "\n}", parsed)) return false;
+                if (!existing.contains(parsed.front().key)) combined.push_back(addition);
+            }
+            member.text.replace(member.valueStart, member.valueEnd - member.valueStart, textObject(combined));
+            additions.erase(member.key);
+        }
+        output.push_back(member.text);
+    }
+    for (const auto& [group, values] : additions) {
+        output.push_back("\n  \"" + group + "\": " + textObject(values));
+    }
+    std::size_t rootStart = 0;
+    if (!skipJsonTrivia(source, rootStart)) return false;
+    auto rootPosition = rootStart;
+    std::size_t rootEnd = 0;
+    if (!scanJsonValue(source, rootPosition, rootEnd)) return false;
+    result = source.substr(0, rootStart) + textObject(output) + source.substr(rootEnd);
+    if (result.empty() || result.back() != '\n') result += '\n';
+    return true;
+}
+
+rapidjson::Value resamplerJson(const ResamplerSettings& settings, rapidjson::Document::AllocatorType& allocator)
+{
+    rapidjson::Value value(rapidjson::kObjectType);
+    value.AddMember("Engine", rapidjson::Value(settings.Engine.c_str(), allocator), allocator);
+    value.AddMember("DitherMethod", rapidjson::Value(settings.DitherMethod.c_str(), allocator), allocator);
+    value.AddMember("FilterSize", settings.FilterSize, allocator);
+    value.AddMember("PhaseShift", settings.PhaseShift, allocator);
+    value.AddMember("LinearInterpolation", settings.LinearInterpolation, allocator);
+    value.AddMember("ExactRational", settings.ExactRational, allocator);
+    value.AddMember("Cutoff", settings.Cutoff, allocator);
+    value.AddMember("Precision", settings.Precision, allocator);
+    return value;
+}
+
+rapidjson::Value encoderOptionsJson(const std::map<std::string, int>& options,
+    rapidjson::Document::AllocatorType& allocator)
+{
+    rapidjson::Value value(rapidjson::kObjectType);
+    for (const auto& [key, setting] : options)
+        value.AddMember(rapidjson::Value(key.c_str(), allocator), rapidjson::Value(setting), allocator);
+    return value;
+}
+
+rapidjson::Value ffmpegJson(const FFmpegToolSettings& settings, rapidjson::Document::AllocatorType& allocator)
+{
+    rapidjson::Value value(rapidjson::kObjectType), flac(rapidjson::kObjectType), mp3(rapidjson::kObjectType);
+    value.AddMember("Executable", rapidjson::Value(PlatformUtils::WideToUTF8(settings.Executable).c_str(), allocator), allocator);
+    flac.AddMember("SampleRateHz", settings.Flac.SampleRateHz, allocator);
+    flac.AddMember("BitsPerSample", settings.Flac.BitsPerSample, allocator);
+    flac.AddMember("CompressionLevel", settings.Flac.CompressionLevel, allocator);
+    flac.AddMember("Resampler", resamplerJson(settings.Flac.Resampler, allocator), allocator);
+    flac.AddMember("ExtraEncoderOptions", encoderOptionsJson(settings.Flac.ExtraEncoderOptions, allocator), allocator);
+    mp3.AddMember("SampleRateHz", settings.Mp3.SampleRateHz, allocator);
+    mp3.AddMember("FallbackSampleRateHz", settings.Mp3.FallbackSampleRateHz, allocator);
+    mp3.AddMember("VbrQuality", settings.Mp3.VbrQuality, allocator);
+    mp3.AddMember("Resampler", resamplerJson(settings.Mp3.Resampler, allocator), allocator);
+    mp3.AddMember("ExtraEncoderOptions", encoderOptionsJson(settings.Mp3.ExtraEncoderOptions, allocator), allocator);
+    value.AddMember("Flac", flac, allocator);
+    value.AddMember("Mp3", mp3, allocator);
+    rapidjson::Value probe(rapidjson::kObjectType);
+    probe.AddMember("SizeBytes", settings.ProbeSizeBytes, allocator);
+    probe.AddMember("AnalyzeDurationMicroseconds", settings.ProbeAnalyzeDurationMicroseconds, allocator);
+    value.AddMember("Probe", probe, allocator);
+    rapidjson::Value analysis(rapidjson::kObjectType);
+    analysis.AddMember("TruePeak", settings.AnalysisTruePeak, allocator);
+    analysis.AddMember("SilenceThresholdDbfs", settings.AnalysisSilenceThresholdDbfs, allocator);
+    value.AddMember("Analysis", analysis, allocator);
+    return value;
+}
+
+bool readFFmpegSettings(const rapidjson::Value& value, FFmpegToolSettings& settings)
+{
+    const auto fail = [](const std::string& error) { spdlog::error("Tools.FFmpeg: {}", error); return false; };
+    const auto integer = [&](const rapidjson::Value& object, const char* key, int& target, int min, int max) {
+        if (!object.HasMember(key)) return true;
+        const auto& v = object[key];
+        if (!v.IsInt() || v.GetInt() < min || v.GetInt() > max)
+            return fail(std::string(key) + " must be an integer in [" + std::to_string(min) + ", " + std::to_string(max) + "].");
+        target = v.GetInt();
+        return true;
+    };
+    const auto number = [&](const rapidjson::Value& object, const char* key, double& target, double min, double max) {
+        if (!object.HasMember(key)) return true;
+        const auto& v = object[key];
+        if (!v.IsNumber() || !(v.GetDouble() >= min && v.GetDouble() <= max))
+            return fail(std::string(key) + " is outside the supported numeric range.");
+        target = v.GetDouble();
+        return true;
+    };
+    const auto boolean = [&](const rapidjson::Value& object, const char* key, bool& target) {
+        if (!object.HasMember(key)) return true;
+        if (!object[key].IsBool()) return fail(std::string(key) + " must be boolean.");
+        target = object[key].GetBool();
+        return true;
+    };
+    const auto choice = [&](const rapidjson::Value& object, const char* key, std::string& target,
+        const std::set<std::string>& choices) {
+        if (!object.HasMember(key)) return true;
+        const auto& v = object[key];
+        if (!v.IsString() || !choices.contains(std::string(v.GetString(), v.GetStringLength())))
+            return fail(std::string(key) + " has an unsupported value.");
+        target.assign(v.GetString(), v.GetStringLength());
+        return true;
+    };
+    const auto resampler = [&](const rapidjson::Value& object, ResamplerSettings& target) {
+        if (!object.HasMember("Resampler")) return true;
+        const auto& r = object["Resampler"];
+        if (!r.IsObject()) return fail("Resampler must be an object.");
+        return choice(r, "Engine", target.Engine, { "swr", "soxr" }) &&
+            choice(r, "DitherMethod", target.DitherMethod, { "none", "rectangular", "triangular", "triangular_hp",
+                "lipshitz", "shibata", "low_shibata", "high_shibata", "f_weighted", "modified_e_weighted", "improved_e_weighted" }) &&
+            integer(r, "FilterSize", target.FilterSize, 0, 1024) &&
+            integer(r, "PhaseShift", target.PhaseShift, 0, 24) &&
+            boolean(r, "LinearInterpolation", target.LinearInterpolation) &&
+            boolean(r, "ExactRational", target.ExactRational) &&
+            number(r, "Cutoff", target.Cutoff, 0, 1) && number(r, "Precision", target.Precision, 15, 33);
+    };
+    const auto extras = [&](const rapidjson::Value& object, std::map<std::string, int>& target, bool flac) {
+        if (!object.HasMember("ExtraEncoderOptions")) return true;
+        const auto& e = object["ExtraEncoderOptions"];
+        if (!e.IsObject()) return fail("ExtraEncoderOptions must be a key/integer-value object.");
+        const std::map<std::string, std::pair<int, int>> allowed = flac
+            ? std::map<std::string, std::pair<int, int>> {
+                { "lpc_coeff_precision", {0, 15} }, { "lpc_type", {-1, 3} }, { "lpc_passes", {1, 64} },
+                { "min_partition_order", {-1, 8} }, { "max_partition_order", {-1, 8} },
+                { "prediction_order_method", {-1, 5} }, { "ch_mode", {-1, 3} },
+                { "exact_rice_parameters", {0, 1} }, { "multi_dim_quant", {0, 1} },
+                { "min_prediction_order", {-1, 32} }, { "max_prediction_order", {-1, 32} } }
+            : std::map<std::string, std::pair<int, int>> {
+                { "reservoir", {0, 1} }, { "joint_stereo", {0, 1} }, { "copyright", {0, 1} },
+                { "original", {0, 1} }, { "cutoff", {0, 24000} } };
+        std::map<std::string, int> parsed;
+        for (auto member = e.MemberBegin(); member != e.MemberEnd(); ++member) {
+            const std::string key(member->name.GetString(), member->name.GetStringLength());
+            const auto range = allowed.find(key);
+            if (range == allowed.end()) return fail("Unsupported encoder option " + key + ".");
+            int setting = 0;
+            if (!integer(e, key.c_str(), setting, range->second.first, range->second.second)) return false;
+            if (!parsed.emplace(key, setting).second) return fail("Duplicate encoder option " + key + ".");
+        }
+        for (const auto* suffix : { "partition_order", "prediction_order" }) {
+            const auto min = parsed.find(std::string("min_") + suffix), max = parsed.find(std::string("max_") + suffix);
+            if (min != parsed.end() && max != parsed.end() && min->second >= 0 && max->second >= 0 &&
+                min->second > max->second) return fail("Minimum encoder order exceeds maximum.");
+        }
+        target = std::move(parsed);
+        return true;
+    };
+    if (!value.IsObject()) return fail("must be an object.");
+    if (value.HasMember("Executable")) {
+        const auto& e = value["Executable"];
+        if (!e.IsString()) return fail("Executable must be a string.");
+        const auto selection = CommonUtils::utf8ToWstring(std::string(e.GetString(), e.GetStringLength()));
+        if (!FFmpegRuntime::IsValidSelection(selection)) return fail("Executable must be bundled or an absolute executable path.");
+        settings.Executable = FFmpegRuntime::IsBundledSelection(selection) ? L"bundled" : selection;
+    }
+    if (value.HasMember("Flac")) {
+        const auto& f = value["Flac"];
+        if (!f.IsObject()) return fail("Flac must be an object.");
+        if (!integer(f, "SampleRateHz", settings.Flac.SampleRateHz, 8000, 655350) ||
+            !integer(f, "BitsPerSample", settings.Flac.BitsPerSample, 16, 24) ||
+            (settings.Flac.BitsPerSample != 16 && settings.Flac.BitsPerSample != 24) ||
+            !integer(f, "CompressionLevel", settings.Flac.CompressionLevel, -1, 12) ||
+            !resampler(f, settings.Flac.Resampler) || !extras(f, settings.Flac.ExtraEncoderOptions, true))
+            return fail("Invalid FLAC profile; BitsPerSample supports 16 or 24.");
+    }
+    if (value.HasMember("Mp3")) {
+        const auto& m = value["Mp3"];
+        if (!m.IsObject()) return fail("Mp3 must be an object.");
+        const std::set<int> rates{ 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000 };
+        if (!integer(m, "SampleRateHz", settings.Mp3.SampleRateHz, 0, 48000) ||
+            !integer(m, "FallbackSampleRateHz", settings.Mp3.FallbackSampleRateHz, 8000, 48000) ||
+            !integer(m, "VbrQuality", settings.Mp3.VbrQuality, 0, 9) ||
+            !resampler(m, settings.Mp3.Resampler) || !extras(m, settings.Mp3.ExtraEncoderOptions, false)) return false;
+        if ((settings.Mp3.SampleRateHz != 0 && !rates.contains(settings.Mp3.SampleRateHz)) ||
+            !rates.contains(settings.Mp3.FallbackSampleRateHz)) return fail("Unsupported MP3 sample rate.");
+    }
+    if (value.HasMember("Analysis")) {
+        const auto& a = value["Analysis"];
+        if (!a.IsObject()) return fail("Analysis must be an object.");
+        if (!boolean(a, "TruePeak", settings.AnalysisTruePeak) ||
+            !number(a, "SilenceThresholdDbfs", settings.AnalysisSilenceThresholdDbfs, -120, 0)) return false;
+    }
+    if (value.HasMember("Probe")) {
+        const auto& p = value["Probe"];
+        if (!p.IsObject()) return fail("Probe must be an object.");
+        if (!integer(p, "SizeBytes", settings.ProbeSizeBytes, 32, 2147483647) ||
+            !integer(p, "AnalyzeDurationMicroseconds", settings.ProbeAnalyzeDurationMicroseconds, 0, 2147483647)) return false;
+    }
+    return true;
+}
+
 // The whitespace that starts the line holding `position`, or `fallback` when other text precedes it on that line.
 std::string lineIndent(const std::string& text, std::size_t position, const std::string& fallback)
 {
@@ -308,7 +638,7 @@ bool patchObjectText(const std::string& source, const rapidjson::Value& patch, c
         }
         const auto& span = members[existing->second];
         std::string replacement;
-        if (member->value.IsObject() && source[span.valueStart] == '{') {
+        if (member->value.IsObject() && source[span.valueStart] == '{' && key != "ExtraEncoderOptions") {
             if (!patchObjectText(source.substr(span.valueStart, span.valueEnd - span.valueStart), member->value,
                     lineIndent(source, span.keyStart, childIndent), lineBreak, replacement)) {
                 return false;
@@ -969,6 +1299,54 @@ bool AppSettingsJson::UpgradeConfiguration(const std::optional<fs::path>& explic
         error = "Unsupported installed configuration version " + version + "; refusing to overwrite or downgrade.";
         return false;
     }
+    bool layoutChanged = installed.HasMember("ExtraAudioQualityMetrics");
+    for (const auto& field : configFieldGroups) layoutChanged |= installed.HasMember(field.field);
+    std::string migrationBase = original;
+    if (layoutChanged) {
+        if (!regroupConfigurationText(original, migrationBase)) {
+            error = "Cannot safely regroup the legacy configuration.";
+            return false;
+        }
+        installed.Parse<rapidjson::kParseCommentsFlag>(migrationBase.data(), migrationBase.size());
+        if (installed.HasParseError() || !installed.IsObject() || !uniqueKeys(installed)) {
+            error = "Regrouped configuration is invalid; nothing was saved.";
+            return false;
+        }
+    }
+    // The legacy executable selection is an effective value, not a new default to overwrite.
+    if (installed.HasMember("FLACSettings") && installed["FLACSettings"].IsObject() &&
+        installed["FLACSettings"].HasMember("ffmpeg_exe_name")) {
+        auto& alloc = installed.GetAllocator();
+        if (!installed.HasMember("Tools"))
+            installed.AddMember("Tools", rapidjson::Value(rapidjson::kObjectType), alloc);
+        if (!installed["Tools"].IsObject()) {
+            error = "Tools must be an object.";
+            return false;
+        }
+        if (!installed["Tools"].HasMember("FFmpeg"))
+            installed["Tools"].AddMember("FFmpeg", rapidjson::Value(rapidjson::kObjectType), alloc);
+        if (!installed["Tools"]["FFmpeg"].IsObject()) {
+            error = "Tools.FFmpeg must be an object.";
+            return false;
+        }
+        if (!installed["Tools"]["FFmpeg"].HasMember("Executable")) {
+            rapidjson::Document aliasPatch(rapidjson::kObjectType);
+            aliasPatch.CopyFrom(installed["Tools"], aliasPatch.GetAllocator());
+            aliasPatch["FFmpeg"].AddMember("Executable",
+                rapidjson::Value(installed["FLACSettings"]["ffmpeg_exe_name"], aliasPatch.GetAllocator()),
+                aliasPatch.GetAllocator());
+            rapidjson::Document rootPatch(rapidjson::kObjectType);
+            rootPatch.AddMember("Tools", rapidjson::Value(aliasPatch, rootPatch.GetAllocator()), rootPatch.GetAllocator());
+            std::string aliased;
+            if (!patchJsonObject(migrationBase, rootPatch, aliased)) {
+                error = "Cannot migrate the legacy encoder selection.";
+                return false;
+            }
+            migrationBase = std::move(aliased);
+            installed.Parse<rapidjson::kParseCommentsFlag>(migrationBase.data(), migrationBase.size());
+            layoutChanged = true;
+        }
+    }
     rapidjson::Document patch(rapidjson::kObjectType);
     auto& allocator = installed.GetAllocator();
     if (!mergeMissingSettings(installed, defaults, patch, allocator, "", error)) return false;
@@ -977,7 +1355,7 @@ bool AppSettingsJson::UpgradeConfiguration(const std::optional<fs::path>& explic
         installed["Version"].SetString(rapidjson::StringRef(ConfigVersion));
     }
     std::string candidate;
-    if (!patchJsonObject(original, patch, candidate)) {
+    if (!patchJsonObject(migrationBase, patch, candidate)) {
         error = "Cannot safely merge the template into this configuration.";
         return false;
     }
@@ -996,11 +1374,11 @@ bool AppSettingsJson::UpgradeConfiguration(const std::optional<fs::path>& explic
         status.AddMember("revision", rapidjson::Value(revision.c_str(), alloc), alloc);
         status.AddMember("installedVersion", rapidjson::Value(version.c_str(), alloc), alloc);
         status.AddMember("targetVersion", rapidjson::StringRef(ConfigVersion), alloc);
-        status.AddMember("needsMigration", !patch.ObjectEmpty(), alloc);
+        status.AddMember("needsMigration", layoutChanged || !patch.ObjectEmpty(), alloc);
         result = serializeJsonValue(status);
         return true;
     }
-    if (!patch.ObjectEmpty()) {
+    if (layoutChanged || !patch.ObjectEmpty()) {
         const auto target = fs::canonical(pathForInspection(path));
         if (PlatformUtils::IsLinkOrReparsePoint(path) || fs::equivalent(target, pathForInspection(*templatePath))) {
             error = "Cannot migrate a linked config or the shipped template itself.";
@@ -1063,6 +1441,26 @@ bool AppSettingsJson::ApplyConfigurationPatch(
         errorMessage = "Configuration patch contains no settings.";
         return false;
     }
+    rapidjson::Document baseDocument;
+    baseDocument.Parse<rapidjson::kParseCommentsFlag>(base.data(), base.size());
+    if (baseDocument.HasParseError() || !baseDocument.IsObject()) {
+        errorMessage = "The existing configuration is invalid; correct it before editing.";
+        return false;
+    }
+    for (const auto& field : configFieldGroups) {
+        if (!baseDocument.HasMember(field.group) || !patchDocument.HasMember(field.field)) continue;
+        auto& allocator = patchDocument.GetAllocator();
+        if (!patchDocument.HasMember(field.group))
+            patchDocument.AddMember(rapidjson::Value(field.group, allocator),
+                rapidjson::Value(rapidjson::kObjectType), allocator);
+        if (!patchDocument[field.group].IsObject() || patchDocument[field.group].HasMember(field.field)) {
+            errorMessage = "A setting patch cannot specify both a grouped and legacy value.";
+            return false;
+        }
+        rapidjson::Value value(patchDocument[field.field], allocator);
+        patchDocument[field.group].AddMember(rapidjson::Value(field.field, allocator), value, allocator);
+        patchDocument.RemoveMember(field.field);
+    }
 
     std::string candidate;
     if (!patchJsonObject(base, patchDocument, candidate)) {
@@ -1095,13 +1493,10 @@ std::string AppSettingsJson::toJsonString() const {
 
     doc.AddMember("Version", rapidjson::Value(Version.c_str(), allocator), allocator);
     doc.AddMember("OutDirectory", rapidjson::Value(OutDirectory.c_str(), allocator), allocator);
-    doc.AddMember("DatabaseFileName", rapidjson::Value(DatabaseFileName.c_str(), allocator), allocator);
-
-    rapidjson::Value flacObj(rapidjson::kObjectType);
-    flacObj.AddMember("ffmpeg_exe_name", rapidjson::Value(PlatformUtils::WideToUTF8(FLACSettings.ffmpeg_exe_name).c_str(), allocator), allocator);
-    flacObj.AddMember("ffmpeg_convert_24bit_flac", rapidjson::Value(PlatformUtils::WideToUTF8(FLACSettings.ffmpeg_convert_24bit_flac).c_str(), allocator), allocator);
-    flacObj.AddMember("ffmpeg_get_metadata_tags", rapidjson::Value(PlatformUtils::WideToUTF8(FLACSettings.ffmpeg_get_metadata_tags).c_str(), allocator), allocator);
-    doc.AddMember("FLACSettings", flacObj, allocator);
+    auto tools = FFmpeg;
+    if (tools.Executable == L"bundled" && FLACSettings.ffmpeg_exe_name != L"bundled")
+        tools.Executable = FLACSettings.ffmpeg_exe_name;
+    doc.AddMember("FFmpeg", ffmpegJson(tools, allocator), allocator);
 
     rapidjson::Value mediaArray(rapidjson::kArrayType);
     for (const auto& media : MediaDirectoryList) {
@@ -1153,7 +1548,6 @@ std::string AppSettingsJson::toJsonString() const {
         catalogExtensions.PushBack(value, allocator);
     }
     doc.AddMember("CatalogExtensions", catalogExtensions, allocator);
-    doc.AddMember("ExtraAudioQualityMetrics", ExtraAudioQualityMetrics, allocator);
     doc.AddMember("MinMatchingTracksForDuplicate", MinMatchingTracksForDuplicate, allocator);
     doc.AddMember("SizeMatchPercentageThreshold", SizeMatchPercentageThreshold, allocator);
     doc.AddMember("RecursionDirectorySearchDepth", RecursionDirectorySearchDepth, allocator);
@@ -1165,6 +1559,7 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("DuplicatePartialMatches", DuplicatePartialMatches, allocator);
     doc.AddMember("DuplicatePartialMinCoverage", DuplicatePartialMinCoverage, allocator);
 
+    groupConfiguration(doc);
     rapidjson::StringBuffer buffer;
     rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
     doc.Accept(writer);
@@ -1207,10 +1602,11 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
     rapidjson::Document doc;
     doc.Parse<rapidjson::kParseCommentsFlag>(text.c_str(), text.size());
 
-    if (doc.HasParseError() || !doc.IsObject()) {
+    if (doc.HasParseError() || !doc.IsObject() || !uniqueKeys(doc)) {
         std::cerr << "Error: Configuration must be a valid JSON object." << std::endl;
         return false;
     }
+    if (!flattenConfiguration(doc)) return false;
     if (doc.HasMember("RepairCategories")) {
         RepairCategoryOptions::Overrides overrides;
         std::string error;
@@ -1365,13 +1761,10 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
             }
             FLACSettings.ffmpeg_exe_name = FFmpegRuntime::IsBundledSelection(selection) ? L"bundled" : selection;
         }
-        if (flacObj.HasMember("ffmpeg_convert_24bit_flac") && flacObj["ffmpeg_convert_24bit_flac"].IsString()) {
-            FLACSettings.ffmpeg_convert_24bit_flac = UTF8ToWide(flacObj["ffmpeg_convert_24bit_flac"].GetString());
-        }
-        if (flacObj.HasMember("ffmpeg_get_metadata_tags") && flacObj["ffmpeg_get_metadata_tags"].IsString()) {
-            FLACSettings.ffmpeg_get_metadata_tags = UTF8ToWide(flacObj["ffmpeg_get_metadata_tags"].GetString());
-        }
+        FFmpeg.Executable = FLACSettings.ffmpeg_exe_name;
     }
+    if (doc.HasMember("FFmpeg") && !readFFmpegSettings(doc["FFmpeg"], FFmpeg)) return false;
+    FLACSettings.ffmpeg_exe_name = FFmpeg.Executable;
 
     if (doc.HasMember("MetadataSidecars")) {
         const auto& sidecarObj = doc["MetadataSidecars"];
@@ -1509,9 +1902,6 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
                     return static_cast<char>(std::tolower(character));
                 });
         }
-    }
-    if (doc.HasMember("ExtraAudioQualityMetrics") && doc["ExtraAudioQualityMetrics"].IsBool()) {
-        ExtraAudioQualityMetrics = doc["ExtraAudioQualityMetrics"].GetBool();
     }
     if (doc.HasMember("MinMatchingTracksForDuplicate") && doc["MinMatchingTracksForDuplicate"].IsInt()) {
         MinMatchingTracksForDuplicate = doc["MinMatchingTracksForDuplicate"].GetInt();

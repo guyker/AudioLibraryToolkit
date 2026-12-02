@@ -7,9 +7,10 @@ const detect = { value: "detect", label: "Detect only - report findings" };
 const fix = { value: "fix", label: "Detect and fix" };
 
 export const configurationGroups = {
-  "Library & paths": ["OutDirectory", "DatabaseFileName", "MediaDirectoryList"],
-  Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions"],
-  Conversion: ["FLACSettings", "MetadataSidecars", "TagIssueResolution"],
+  "Library & paths": ["OutDirectory", "MediaDirectoryList"],
+  Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
+    "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
+  Conversion: ["MetadataSidecars", "TagIssueResolution"],
   Repair: ["RepairCategories"],
   Duplicates: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
@@ -18,10 +19,21 @@ export const configurationGroups = {
   ],
   Performance: [
     "UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers",
-    "ExtraAudioQualityMetrics", "AlbumsSplitThreshold", "JsonBatchTargetBytes",
-    "RecursionDirectorySearchDepth",
   ],
-  Advanced: ["LogLevel"],
+  Logging: ["LogLevel"],
+  "FFmpeg & formats": [
+    "Tools.FFmpeg.Executable", "Tools.FFmpeg.Flac.SampleRateHz", "Tools.FFmpeg.Flac.BitsPerSample",
+    "Tools.FFmpeg.Flac.CompressionLevel", "Tools.FFmpeg.Flac.ExtraEncoderOptions",
+    "Tools.FFmpeg.Mp3.SampleRateHz", "Tools.FFmpeg.Mp3.FallbackSampleRateHz",
+    "Tools.FFmpeg.Mp3.VbrQuality", "Tools.FFmpeg.Mp3.ExtraEncoderOptions",
+    ...["Flac", "Mp3"].flatMap((format) => [
+      "Engine", "DitherMethod", "FilterSize", "PhaseShift", "LinearInterpolation",
+      "ExactRational", "Cutoff", "Precision",
+    ].map((key) => `Tools.FFmpeg.${format}.Resampler.${key}`)),
+    "Tools.FFmpeg.Analysis.SilenceThresholdDbfs",
+    "Tools.FFmpeg.Analysis.TruePeak", "Tools.FFmpeg.Probe.SizeBytes",
+    "Tools.FFmpeg.Probe.AnalyzeDurationMicroseconds",
+  ],
 };
 
 export const configurationFields = {
@@ -31,17 +43,11 @@ export const configurationFields = {
       "repair output and catalog databases. Required before any operation that produces output. Source libraries " +
       "are never written to, so choose a folder outside every library.",
   },
-  DatabaseFileName: {
-    control: "text",
-    help: "Legacy value kept for compatibility. Catalog databases are named after the library they come from, " +
-      "so changing this has no effect on any output.",
-  },
   MediaDirectoryList: {
-    control: "json",
-    help: "Libraries offered by the toolkit's interactive menu, and the first active one is pre-filled as the " +
-      "input folder here. A JSON array of objects: isActive (true or false), mediaPath (folder) and mediaName " +
-      "(optional; defaults to the folder name). An active entry needs a non-empty mediaPath. Libraries are " +
-      "read-only sources. Saving replaces the whole list, and comments inside it are lost.",
+    control: "libraries",
+    help: "Edit every configured source library: name, folder and active state. The source selector lists all " +
+      "entries; inactive entries are unavailable until enabled here. Blank names use the folder name. " +
+      "Saving changes configuration only, never the source folders. List comments are lost on replacement.",
   },
 
   Incremental: {
@@ -75,13 +81,6 @@ export const configurationFields = {
       "Saving replaces the whole list.",
   },
 
-  FLACSettings: {
-    control: "json",
-    help: "Encoder settings (JSON object). Only ffmpeg_exe_name is used: \"bundled\" (default) uses the FFmpeg that " +
-      "ships with the toolkit, while an absolute path to another ffmpeg executable switches to that program and " +
-      "logs a warning. There is no PATH lookup. The two argument strings are compatibility values that are " +
-      "ignored; conversion always uses fixed options.",
-  },
   MetadataSidecars: {
     control: "json",
     help: "Keeps the original FLAC metadata next to converted files (JSON object). Format: \"binary\" (exact " +
@@ -198,10 +197,6 @@ export const configurationFields = {
       "automatic: one worker on a single-core computer, otherwise up to 4 and at most half the hardware threads. " +
       "Decoding is CPU and disk heavy; raise it only on strong hardware.",
   },
-  ExtraAudioQualityMetrics: {
-    control: "boolean",
-    help: "Deprecated and ignored. Turning it on only logs a warning. Use the analysis scan depth instead.",
-  },
   AlbumsSplitThreshold: {
     control: "number", min: 1, step: 1,
     help: "Maximum number of albums in one metadata JSON batch (greater than 0, default 2000). Large libraries are " +
@@ -225,3 +220,103 @@ export const configurationFields = {
       "command-line log level overrides this.",
   },
 };
+
+const select = (values, help) => ({
+  control: "select", options: values.map((value) => ({ value, label: value })), help,
+});
+Object.assign(configurationFields, {
+  "Tools.FFmpeg.Analysis.TruePeak": {
+    control: "boolean",
+    help: "Enable EBU R128 inter-sample true-peak analysis (default on). Turning it off avoids that expensive " +
+      "measurement, without skipping integrity checks or per-channel sample peaks. Cached analysis is refreshed.",
+  },
+  "Tools.FFmpeg.Probe.SizeBytes": {
+    control: "number", min: 32, max: 2147483647, step: 1,
+    help: "Maximum bytes examined by FFmpeg-library metadata probes (default 10 MiB). Too small a value can " +
+      "make technical properties unavailable and block conversion. Strict repair proof uses its own policy.",
+  },
+  "Tools.FFmpeg.Probe.AnalyzeDurationMicroseconds": {
+    control: "number", min: 0, max: 2147483647, step: 1,
+    help: "Metadata-probe analysis budget in microseconds (default 5000000, five seconds). 0 lets FFmpeg " +
+      "choose its default. This does not disable full decoding or integrity verification.",
+  },
+  "Tools.FFmpeg.Executable": {
+    control: "text",
+    help: "Use bundled, or an absolute FFmpeg executable path. No PATH lookup. An external override is warned " +
+      "and checked for encoder/progress capabilities before any conversion output is created.",
+  },
+  "Tools.FFmpeg.Flac.SampleRateHz": {
+    control: "number", min: 8000, max: 655350, step: 1,
+    help: "FLAC output sample rate in Hz (default 44100). Changing it resamples the signal; verification checks " +
+      "this exact rate before installation. Channel count is preserved.",
+  },
+  "Tools.FFmpeg.Flac.BitsPerSample": select(["16", "24"],
+    "FLAC output depth: 16 (default) or 24 bits. Bit-depth reduction uses the selected dithering. " +
+    "Increasing depth cannot recover precision absent in the source."),
+  "Tools.FFmpeg.Flac.CompressionLevel": {
+    control: "number", min: -1, max: 12, step: 1,
+    help: "FLAC compression level: -1 leaves FFmpeg's default unchanged; 0-12 selects an explicit level. " +
+      "Higher levels usually take longer to encode, without changing decoded audio.",
+  },
+  "Tools.FFmpeg.Flac.ExtraEncoderOptions": {
+    control: "json",
+    help: "Integer-valued FFmpeg FLAC tuning: lpc_coeff_precision (0-15), lpc_type (-1-3), lpc_passes (1-64), " +
+      "min/max_partition_order (-1-8), prediction_order_method (-1-5), ch_mode (-1-3), " +
+      "exact_rice_parameters/multi_dim_quant (0/1), min/max_prediction_order (-1-32). Unknown options fail.",
+  },
+  "Tools.FFmpeg.Mp3.SampleRateHz": {
+    control: "number", min: 0, max: 48000, step: 1,
+    help: "0 preserves 44100/48000 source rates and uses the fallback otherwise. Explicit supported MP3 rates: " +
+      "8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000 Hz. Verification checks the selected rate.",
+  },
+  "Tools.FFmpeg.Mp3.FallbackSampleRateHz": {
+    control: "number", min: 8000, max: 48000, step: 1,
+    help: "When MP3 SampleRateHz is 0 and the source is not 44100/48000 Hz, use this supported MP3 rate " +
+      "(default 48000). No intermediate FLAC bit-depth reduction is performed.",
+  },
+  "Tools.FFmpeg.Mp3.VbrQuality": {
+    control: "number", min: 0, max: 9, step: 1,
+    help: "Default LAME VBR quality: 0 (highest) through 9 (lowest). A CLI or Desktop per-run quality choice " +
+      "overrides this value. VBR remains the rate-control mode.",
+  },
+  "Tools.FFmpeg.Mp3.ExtraEncoderOptions": {
+    control: "json",
+    help: "Integer-valued MP3 tuning: reservoir, joint_stereo, copyright, original (0/1), cutoff (0-24000 Hz). " +
+      "No arbitrary flags, input/output paths or filter graphs. ID3v2.4 metadata preservation remains mandatory.",
+  },
+  "Tools.FFmpeg.Analysis.SilenceThresholdDbfs": {
+    control: "number", min: -120, max: 0, step: "any",
+    help: "Decoded sample threshold used by analysis scans to measure leading/trailing silence (-60 dBFS default). " +
+      "Changing it invalidates cached analysis measurements, so affected files are decoded again.",
+  },
+});
+for (const format of ["Flac", "Mp3"]) {
+  const prefix = `Tools.FFmpeg.${format}.Resampler.`;
+  Object.assign(configurationFields, {
+    [prefix + "Engine"]: select(["swr", "soxr"],
+      "Resampling engine: swr (default) or soxr. The selected FFmpeg must support it; missing capabilities " +
+      "fail explicitly. MP3 resampling is used only when its output rate differs from the source."),
+    [prefix + "DitherMethod"]: select(["none", "rectangular", "triangular", "triangular_hp", "lipshitz",
+      "shibata", "low_shibata", "high_shibata", "f_weighted", "modified_e_weighted", "improved_e_weighted"],
+    "Dithering method for sample conversion. FLAC defaults to triangular, MP3 to none. Noise-shaped methods " +
+      "may require supported sample rates; unsupported combinations fail in FFmpeg."),
+    [prefix + "FilterSize"]: { control: "number", min: 0, max: 1024, step: 1,
+      help: "swr resampling filter size (default 32). Larger filters trade CPU work for filtering quality. " +
+        "This option is not passed when the selected engine is soxr." },
+    [prefix + "PhaseShift"]: { control: "number", min: 0, max: 24, step: 1,
+      help: "swr phase-table size exponent (default 10). Larger values use more resources. " +
+        "This option is not passed when the selected engine is soxr." },
+    [prefix + "LinearInterpolation"]: { control: "boolean",
+      help: "Enable swr linear interpolation between filter phases (default on). Only applies to swr; " +
+        "soxr uses its own precision setting instead." },
+    [prefix + "ExactRational"]: { control: "boolean",
+      help: "Enable exact rational phase calculation for swr when possible (default on). Only applies to swr " +
+        "and is bounded by the phase-table setting." },
+    [prefix + "Cutoff"]: { control: "number", min: 0, max: 1, step: "any",
+      help: "Resampling filter cutoff ratio (0-1). 0 uses the engine's default. swr and soxr interpret cutoff " +
+        "according to their own filter definitions; changes can affect high-frequency audio." },
+    [prefix + "Precision"]: { control: "number", min: 15, max: 33, step: "any",
+      help: "soxr resampling precision in bits (15-33, default 20). Higher precision costs CPU time. " +
+        "This option is not passed when the selected engine is swr." },
+  });
+}

@@ -45,8 +45,6 @@ using namespace rapidjson;
 struct FLACEncodingSettings
 {
 	std::wstring ffmpeg_exe_name{ L"bundled" };
-	std::wstring ffmpeg_convert_24bit_flac;
-	std::wstring ffmpeg_get_metadata_tags;
 };
 
 // disabled: never write sidecars; optional: write by default, the run may turn them off;
@@ -135,7 +133,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.1.0";
+	static constexpr const char* ConfigVersion = "1.2.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -143,7 +141,7 @@ struct AppSettingsJson
 	std::string Version{ ConfigVersion };
 	
 	std::string OutDirectory{};
-	std::string DatabaseFileName{};
+	std::string DatabaseFileName{ DefaultDatabaseFileName };
 
 	int LogLevel { 1 };
 	bool UseAsyncMetadataReads { true };
@@ -152,7 +150,6 @@ struct AppSettingsJson
 	std::string ScanTier{ "catalog" };
 	int MetadataScanMaxThreads{ 0 };
 	int DecodeWorkers{ 0 };
-	bool ExtraAudioQualityMetrics{ false };
 	int MinMatchingTracksForDuplicate{ 1 };
 	int SizeMatchPercentageThreshold{ 1 }; // legacy name; duplicate track-duration tolerance in percent of the longer track
 	int RecursionDirectorySearchDepth{ 10 }; // max depth for recursive search
@@ -171,6 +168,7 @@ struct AppSettingsJson
 	bool DuplicatePartialMatches{ false };
 	int DuplicatePartialMinCoverage{ 80 }; // percent of the larger album's tracks
 	RepairIntegrity::Categories RepairCategories{};
+	FFmpegToolSettings FFmpeg{};
 
 	//APP Setting properties - END
 
@@ -214,35 +212,7 @@ struct AppSettingsJson
 
 	static AppSettingsJson GetDefaultSettings()
 	{
-		AppSettingsJson appSettingsJson
-		{	
-			ConfigVersion,
-			"",
-			AppSettingsJson::DefaultDatabaseFileName,
-			1,
-			true, //UseAsyncMetadataReads
-			true, //Incremental catalog scans
-			false, //ScanFlacMetadataArchives
-			"catalog", //ScanTier
-			0, //MetadataScanMaxThreads (automatic)
-			0, //DecodeWorkers (automatic)
-			false, //ExtraAudioQualityMetrics
-			1, //MinMatchingTracksForDuplicate
-			1, //SizeMatchPercentageThreshold
-			10, //RecursionDirectorySearchDepth
-			2000, //AlbumsSplitThreshold
-			0, //JsonBatchTargetBytes (disabled)
-			{
-				 L"bundled",
-				 L"-map 0:a:0 -af aresample=osf=s16:osr=44100:dither_method=triangular -c:a flac -y -v warning -stats",
-				 L"-v quiet -print_format json -show_format -show_streams -show_chapters",
-			},
-			{},
-			{}, // MetadataSidecars: binary, disabled for both targets
-			"ask", // TagIssueResolution
-		};
-
-		return appSettingsJson;
+		return {};
 	}
 
 private:

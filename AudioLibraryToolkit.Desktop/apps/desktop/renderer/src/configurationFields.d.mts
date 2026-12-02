@@ -11,7 +11,7 @@ export interface ConfigurationMember {
 }
 
 export interface ConfigurationFieldDescriptor {
-  control: "text" | "number" | "boolean" | "select" | "json" | "modes";
+  control: "text" | "number" | "boolean" | "select" | "json" | "modes" | "libraries";
   help: string;
   options?: readonly ConfigurationOption[];
   members?: readonly ConfigurationMember[];

@@ -18,7 +18,10 @@ import {
   checkConfigurationUpgrade,
   complexConfigurationKeys,
   configurationEditorState,
+  configurationValue,
 } from "./configurationEditor.mjs";
+import { LibraryEditor } from "./LibraryEditor";
+import { configuredLibraries, libraryLabel } from "./libraries.mjs";
 import {
   configurationFields,
   configurationGroups,
@@ -135,11 +138,11 @@ const buttonHelp = {
 };
 
 function mediaLibraryPath(configuration: Record<string, unknown>): string {
-  const entries = configuration.MediaDirectoryList;
+  const entries = configurationValue(configuration, "MediaDirectoryList");
   if (!Array.isArray(entries)) return "";
   const firstActive = entries.find((entry) =>
-    typeof entry === "object" && entry !== null && "isActive" in entry &&
-    entry.isActive === true && "mediaPath" in entry && typeof entry.mediaPath === "string");
+    typeof entry === "object" && entry !== null &&
+    entry.isActive !== false && "mediaPath" in entry && typeof entry.mediaPath === "string");
   return firstActive && typeof firstActive === "object" && "mediaPath" in firstActive
     ? String(firstActive.mediaPath) : "";
 }
@@ -580,6 +583,20 @@ export function App() {
   function showConfigurationSnapshot(snapshot: BackendConfigurationSnapshot) {
     const editor = configurationEditorState(snapshot.configuration);
     setConfigurationSnapshot(snapshot);
+    const configuration = snapshot.configuration;
+    const output = configurationValue(configuration, "OutDirectory");
+    setConfiguredOutputDirectory(typeof output === "string" ? output : "");
+    setOutputDirectory(typeof output === "string" ? output : "");
+    const source = mediaLibraryPath(configuration);
+    if (source) setAudioInputPath(source);
+    const tier = configurationValue(configuration, "ScanTier");
+    const archive = configurationValue(configuration, "ScanFlacMetadataArchives");
+    const quality = configurationValue(configuration, "Tools.FFmpeg.Mp3.VbrQuality");
+    setOptions((current) => ({ ...current,
+      ...(typeof tier === "string" ? { tier } : {}),
+      ...(typeof archive === "boolean" ? { archiveFlacMetadata: archive } : {}),
+      ...(typeof quality === "number" ? { mp3Quality: quality } : {}),
+    }));
     setConfigurationDraft(editor.draft);
     setConfigurationText(editor.text);
   }
@@ -601,8 +618,8 @@ export function App() {
       }
       const snapshot = await window.audioLibrary.readBackendConfiguration();
       showConfigurationSnapshot(snapshot);
-      const configuredOutput = typeof snapshot.configuration.OutDirectory === "string"
-        ? snapshot.configuration.OutDirectory : "";
+      const configuredOutputValue = configurationValue(snapshot.configuration, "OutDirectory");
+      const configuredOutput = typeof configuredOutputValue === "string" ? configuredOutputValue : "";
       setConfiguredOutputDirectory(configuredOutput);
       setOutputDirectory(configuredOutput);
       const configuredLibrary = mediaLibraryPath(snapshot.configuration);
@@ -653,8 +670,8 @@ export function App() {
       setSettingsDraft(saved);
       const created = await window.audioLibrary.createDefaultBackendConfiguration();
       showConfigurationSnapshot(created);
-      const output = typeof created.configuration.OutDirectory === "string"
-        ? created.configuration.OutDirectory : "";
+      const outputValue = configurationValue(created.configuration, "OutDirectory");
+      const output = typeof outputValue === "string" ? outputValue : "";
       setConfiguredOutputDirectory(output);
       setOutputDirectory(output);
       setConfigurationMessage(`Created backend configuration at ${created.path}.`);
@@ -678,8 +695,8 @@ export function App() {
       const saved = await window.audioLibrary.saveBackendConfiguration(configurationSnapshot.revision, patch);
       showConfigurationSnapshot(saved);
       setConfigurationMessage(`Saved backend configuration to ${saved.path}.`);
-      const output = typeof saved.configuration.OutDirectory === "string"
-        ? saved.configuration.OutDirectory : "";
+      const outputValue = configurationValue(saved.configuration, "OutDirectory");
+      const output = typeof outputValue === "string" ? outputValue : "";
       setConfiguredOutputDirectory(output);
       setOutputDirectory(output);
       const library = mediaLibraryPath(saved.configuration);
@@ -1290,7 +1307,7 @@ export function App() {
                 </div>
                 {configurationSnapshot ? (
                   <>
-                    {configurationGroups[configurationTab].map((key) => (
+                    {configurationGroups[configurationTab].filter((key) => key in configurationDraft).map((key) => (
                       <ConfigurationField
                         key={key}
                         name={key}
@@ -1330,6 +1347,24 @@ export function App() {
                 {selectedOperation !== "duplicates" &&
                   <p>Choose the paths and settings for this run. The backend checks them again before writing.</p>}
               </div>
+              {selectedOperation !== "duplicates" && selectedOperation !== "databaseImport" &&
+                configurationSnapshot && configuredLibraries(configurationValue(
+                  configurationSnapshot.configuration, "MediaDirectoryList")).length > 0 && (
+                <label className="field">
+                  <span>Configured source libraries</span>
+                  <select value={configuredLibraries(configurationValue(configurationSnapshot.configuration,
+                    "MediaDirectoryList")).some((library) => library.mediaPath === inputPath) ? inputPath : ""}
+                    onChange={(event) => { if (event.target.value) setInputPath(event.target.value); }}>
+                    <option value="">Choose a configured source, or browse below</option>
+                    {configuredLibraries(configurationValue(configurationSnapshot.configuration, "MediaDirectoryList"))
+                      .map((library, index) => (
+                        <option key={index} value={library.mediaPath ?? ""} disabled={library.isActive === false}>
+                          {libraryLabel(library)}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
               <PathField
                 label={inputLabel}
                 help={selectedOperation === "duplicates"
@@ -1587,6 +1622,14 @@ function ConfigurationField({
   if (descriptor?.control === "modes") {
     return <ModeGroup id={id} name={name} descriptor={descriptor} value={value} onValueChange={onValueChange} />;
   }
+  if (descriptor?.control === "libraries") {
+    return (
+      <div className="configuration-field">
+        <FieldHeading id={id} label={name} help={help} />
+        <LibraryEditor value={value} onChange={onValueChange} />
+      </div>
+    );
+  }
   if (descriptor?.control === "json" || complexConfigurationKeys.has(name)) {
     return (
       <div className="field configuration-field">
@@ -1610,11 +1653,12 @@ function ConfigurationField({
     );
   }
   if (descriptor?.control === "select" && descriptor.options) {
-    const current = typeof value === "string" ? value : "";
+    const current = typeof value === "string" || typeof value === "number" ? String(value) : "";
     return (
       <div className="field configuration-field">
         <FieldHeading id={id} htmlFor={id} label={name} help={help} />
-        <select id={id} aria-describedby={describedBy} value={current} onChange={(event) => onValueChange(event.target.value)}>
+        <select id={id} aria-describedby={describedBy} value={current}
+          onChange={(event) => onValueChange(typeof value === "number" ? Number(event.target.value) : event.target.value)}>
           <OptionList options={descriptor.options} current={current} />
         </select>
       </div>

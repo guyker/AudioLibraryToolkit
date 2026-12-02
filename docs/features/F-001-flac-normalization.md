@@ -1,4 +1,4 @@
-# F-001: Convert a library to 16-bit / 44.1 kHz FLAC
+# F-001: Convert a library to configurable FLAC
 
 Status: active
 
@@ -6,7 +6,11 @@ Status: active
 Conversions use the bundled FFmpeg runtime by default, with explicit absolute encoder overrides only (F-013).
 Encoder preflight runs before conversion-output creation; failure never falls back to PATH.
 Converts every supported audio file (`.flac .ape .dsf .dff .dsd .wv .wav .m2ts .m4a`) under a source folder to
-16-bit / 44.1 kHz FLAC with triangular dither, in a separate tree `<root>/normalized-flac/<source folder name>/`. Every written
+FLAC using `Tools.FFmpeg.Flac` (default 16-bit / 44.1 kHz with triangular dither), in a separate tree
+`<root>/normalized-flac/<source folder name>/`. Rate, 16/24-bit depth, compression, typed swr/soxr resampling and
+allowlisted encoder options are configurable; input/output mapping, codecs and preservation safeguards are not.
+The effective profile is captured during preparation and output properties are verified before installation.
+Every written
 folder is complete: other regular files there are copied unchanged, including unsupported audio such as MP3/AAC/Ogg
 beside converted tracks, and folders without audio (artwork, scans, empty folders) are retained. A folder subtree
 containing audio but nothing to convert is skipped entirely and listed in `conversion-audit.json`; a library without
@@ -55,12 +59,16 @@ check (F-003).
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Key flows / Conversion; Contracts and invariants
 - K-041 install after success, K-048 codec-aware AAC quality gate, K-056 FFmpeg argument vector, K-038 sidecar policy,
-  K-032 configured vs canonical paths, K-065 operation-based output layout, K-066 complete folders, K-058 source link rejection
+  K-032 configured vs canonical paths, K-065 operation-based output layout, K-066 complete folders, K-058 source link rejection,
+  K-084 configurable profiles with protected safety arguments
 
 ## Acceptance checks
 - [ ] Source tree byte-identical before and after (hash all files).
 - [ ] Menu and CLI use `normalized-flac/<library-name>`; previous `FLAC` output remains untouched.
-- [ ] Every output FLAC probes as 16-bit, 44100 Hz, same channel count, duration within 0.15 s.
+- [ ] Default output FLAC probes as 16-bit, 44100 Hz, same channel count, duration within 0.15 s.
+- [x] A configured 24-bit/48 kHz no-dither profile preserves source PCM at matching rate/depth, and soxr produces
+      requested 24-bit/96 kHz output; unsafe encoder
+      options fail before output creation.
 - [ ] A 24-bit/96 kHz source converts; an 8-bit or 22.05 kHz source is rejected with a non-zero exit.
 - [ ] AAC `.m4a` at 44.1 kHz converts with a lossy-quality warning; AAC below 44.1 kHz is rejected.
 - [ ] Re-running without `--overwrite` on an existing output fails without changing it.

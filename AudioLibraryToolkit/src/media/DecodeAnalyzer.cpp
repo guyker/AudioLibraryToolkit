@@ -26,6 +26,7 @@ extern "C" {
 #include "FFmpegWrapper.h"
 #include "PlatformUtils.h"
 #include "FFmpeg.h"
+#include "AppSettings.h"
 
 namespace {
 
@@ -216,9 +217,11 @@ public:
             return false;
         }
         AVFilterContext* ebur128 = nullptr;
+        const auto peakMode = AppSettingsJson::AppSetting()->FFmpeg.AnalysisTruePeak
+            ? "peak=true:metadata=1:framelog=quiet" : "peak=sample:metadata=1:framelog=quiet";
         result = avfilter_graph_create_filter(&ebur128,
             avfilter_get_by_name("ebur128"), "ebur128",
-            "peak=true:metadata=1:framelog=quiet", nullptr, _graph);
+            peakMode, nullptr, _graph);
         if (result < 0) {
             error = "Cannot initialize the EBU R128 filter: " + ffmpegError(result);
             return false;
@@ -381,7 +384,7 @@ bool appendFrameSamples(const AVFrame& frame, AVSampleFormat format,
     std::vector<ChannelStats>& stats, std::uint64_t& sampleCount,
     std::uint64_t& integerOrMask, int& integerSampleBits,
     std::uint64_t& firstAudibleSample, std::uint64_t& lastAudibleSample,
-    long double& stereoProductSum, bool analyzeSignal,
+    long double& stereoProductSum, bool analyzeSignal, double silenceThreshold,
     std::string& error)
 {
     const int channels = frame.ch_layout.nb_channels;
@@ -422,7 +425,7 @@ bool appendFrameSamples(const AVFrame& frame, AVSampleFormat format,
                 if (channel < static_cast<int>(stereoValues.size())) {
                     stereoValues[static_cast<std::size_t>(channel)] = value;
                 }
-                audible = audible || std::abs(value) >= 0.001;
+                audible = audible || std::abs(value) >= silenceThreshold;
                 channelStats.sum += value;
                 channelStats.sumSquares += static_cast<long double>(value) * value;
                 channelStats.peak = std::max(channelStats.peak, std::abs(value));
@@ -926,6 +929,8 @@ static void analyzeAudio(const std::filesystem::path& filePath,
     bool signalFilterStarted = false;
     bool signalFilterAvailable = includeSignalAnalysis;
     std::string signalFilterError;
+    const double silenceThresholdDbfs = AppSettingsJson::AppSetting()->FFmpeg.AnalysisSilenceThresholdDbfs;
+    const double silenceThreshold = std::pow(10.0, silenceThresholdDbfs / 20.0);
 
     auto decodeError = decodePackets(*format, *codec, streamIndex, *packet, *frame, false,
         rejected, [](const AVPacket&) { return true; }, [&](const AVFrame& decoded, std::string& error) {
@@ -941,7 +946,7 @@ static void analyzeAudio(const std::filesystem::path& filePath,
         appendFrameSamples(decoded, static_cast<AVSampleFormat>(decoded.format),
             pcmHash.get(), isFlac ? flacHash.get() : nullptr, md5Bits, stats,
             sampleCount, integerOrMask, integerSampleBits, firstAudibleSample,
-            lastAudibleSample, stereoProductSum, includeSignalAnalysis, error);
+            lastAudibleSample, stereoProductSum, includeSignalAnalysis, silenceThreshold, error);
     });
     if (!decodeError.empty()) {
         fail(integrity, record, std::move(decodeError), rejected.position >= 0
@@ -1025,7 +1030,7 @@ static void analyzeAudio(const std::filesystem::path& filePath,
             static_cast<double>(sampleCount - std::min(sampleCount, lastEnd)) / rate;
         signal.measurements["leadingSilenceSeconds"] = *signal.leadingSilenceSeconds;
         signal.measurements["trailingSilenceSeconds"] = *signal.trailingSilenceSeconds;
-        signal.measurements["silenceThresholdDbfs"] = -60.0;
+        signal.measurements["silenceThresholdDbfs"] = silenceThresholdDbfs;
     }
     if (stats.size() == 2) {
         const long double count = static_cast<long double>(sampleCount);
@@ -1053,6 +1058,7 @@ static void analyzeAudio(const std::filesystem::path& filePath,
         }
     }
     signal.clippedSamples = totalClipped;
+    signal.measurements["truePeakEnabled"] = AppSettingsJson::AppSetting()->FFmpeg.AnalysisTruePeak ? 1.0 : 0.0;
     if (!isFlac) {
         signal.usedBitsStatus = "unsupported";
     }
