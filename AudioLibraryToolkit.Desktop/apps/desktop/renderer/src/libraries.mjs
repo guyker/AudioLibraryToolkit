@@ -7,6 +7,13 @@ export function configuredLibraries(value) {
   return value;
 }
 
+export function configuredLibraryPath(libraries, preferredPath = "") {
+  const active = libraries.filter((library) => library.isActive !== false &&
+    typeof library.mediaPath === "string" && library.mediaPath.trim().length > 0);
+  return active.find((library) => library.mediaPath === preferredPath)?.mediaPath ??
+    active[0]?.mediaPath ?? "";
+}
+
 export function libraryLabel(library) {
   const path = library.mediaPath ?? "";
   const name = library.mediaName || path.split(/[\\/]/).filter(Boolean).at(-1) || "Unnamed library";

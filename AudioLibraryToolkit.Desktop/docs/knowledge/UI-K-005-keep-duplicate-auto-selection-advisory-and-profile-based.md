@@ -6,7 +6,7 @@ area: [Desktop]
 status: active
 supersedes: [UI-K-004]
 created: 2026-12-01
-reviewed: 2026-12-01
+reviewed: 2026-12-02
 cites:
   - path: apps/desktop/renderer/src/App.tsx
     symbol: moveSelectedAlbums

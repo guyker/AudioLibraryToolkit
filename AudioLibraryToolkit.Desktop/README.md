@@ -27,7 +27,11 @@ from the backend's shipped template, without overwriting an existing file. After
 **Settings > Backend connection**, load the existing configuration, and choose **Check for configuration update**.
 The check shows whether an update is needed; confirm to migrate or cancel to leave the file alone. Every backend
 setting is listed on a Settings tab; select or point at the "?" beside it for what it does and what changes when you
-edit it. Conversion and repair show non-mutating
+edit it. **Restore defaults** resets only the selected page after confirmation; review and Save to apply.
+On Library & paths this clears the output root/source list, never the folders themselves.
+Add, name and enable source folders in **Settings > Library & paths**. Convert audio and Build a catalog use
+that configured list rather than a second manual source field; at least one enabled source is required.
+Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
 lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to
 `<output root>/removed-duplicates` (verified copy first; at least one album per group is always kept).

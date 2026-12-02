@@ -13,6 +13,12 @@ export function configurationEditorState(configuration: Record<string, unknown>)
   text: Record<string, string>;
 };
 
+export function restoreConfigurationGroup(
+  group: string,
+  state: { draft: Record<string, unknown>; text: Record<string, string> },
+  defaults: Record<string, unknown>,
+): { draft: Record<string, unknown>; text: Record<string, string> };
+
 export function buildConfigurationPatch(
   snapshotConfiguration: Record<string, unknown>,
   draft: Record<string, unknown>,

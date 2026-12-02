@@ -11,15 +11,23 @@ revision-checked worker operations; a save sends only the settings the user chan
 comments/unknown keys (also inside nested objects; an edited list is replaced whole) and atomically saves validated
 changes. Every backend setting appears on a tab (Library & paths, Scanning, Conversion, Repair, Duplicates,
 Performance, Logging, FFmpeg & formats) with a "?" tooltip describing its usage and impact; enumerated settings are dropdowns and the
-repair categories are four dropdowns where container and decode offer only off/detect. Operation forms prefill and send the selected input path, including a configured default; catalog inputs
+repair categories are four dropdowns where container and decode offer only off/detect. Restore defaults confirms and
+resets only the current page's draft, keeping other pages' edits; saving remains explicit. Backend values come from
+the selected executable's built-in defaults without creating a query file or changing the actual config.
+Library & paths resets the output root/source list without deleting folders; Backend connection clears its draft
+paths, and Duplicate selection resets profiles/tuning/protected roots without changing existing report selections.
+Operation forms prefill and send the selected input path, including a configured default; catalog inputs
 remain distinct from audio-library paths. An unchanged output root is omitted from ordinary requests, while a changed
 output override is sent. Duplicate review and SQLite import prefill the catalog directory produced
 by a worker scan of the selected source.
 Duplicate review also suggests a fresh report filename under the output root for each run. Manual path edits are
 preserved; suggesting paths writes nothing.
-Library & paths lists and edits every source's media name, folder and active state, with add/remove/browse controls.
+Library & paths lists and edits every source's media name, folder and active state, with add/remove/browse controls,
+compact responsive rows, a minimum-width path field and visible Enabled/Disabled switches.
 Unknown entry members survive edits, and removing an entry never removes its source folder. The operation selector
-shows all names/paths/on-off states and disables inactive sources. Scan tier/archive and MP3 quality defaults follow
+shows all names/paths/on-off states and disables inactive sources. Convert audio and Build a catalog use only this
+selector, with no separate manual source input. Add new sources in Settings; no active saved source disables
+preview/start instead of falling back to a remembered path. Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
 the backend snapshot. FFmpeg & formats exposes separate FLAC/MP3 profiles, resamplers and validated encoder maps,
 plus analysis/probe settings. Edits save grouped patches; clearing a map replaces prior tuning.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
@@ -100,7 +108,17 @@ rather than an invented cause.
 
 ## Acceptance checks
 - [x] Hidden Electron configuration smoke exercises full library edits, names/paths/on-off display, disabled inactive
-      sources, grouped saves, numeric FLAC depth, map clearing and configured scan/MP3 defaults.
+      sources, grouped saves, numeric FLAC depth, map clearing and configured scan/MP3 defaults; compact rows align
+      at wide widths and wrap without overflow at the minimum supported window width.
+- [x] Settings groups fill the available page width, staying on one row when space permits and wrapping without
+      horizontal scrolling or clipped labels on narrower windows. Settings fields retain their readable maximum width.
+- [x] Long Library & paths pages have one content scrollbar, with no outer-document overflow; Save remains reachable
+      in short desktop and narrow windows.
+- [x] Restore cancellation and backend-read errors preserve drafts; successful restoration keeps other pages'
+      edits and writes nothing until Save. Library reset clears configured paths, and profile/connection resets
+      remain draft-only.
+- [x] Convert/Scan have only configured sources; empty or all-disabled lists block preview/start and direct users
+      to Library & paths.
 - [ ] Opening reported Windows folders normalizes slash/namespace forms for the shell without widening report authorization; failures include the path and recovery advice.
 - [ ] Recursive reports show nested CD/bonus metadata and hash-based artwork/companion differences; old reports never imply recursive coverage.
 - [ ] Failed conversion/configuration shows actual backend error details without opening logs. Known interrupted-output

@@ -41,7 +41,9 @@ builds also check the repository's `out/build` candidate, so packaged discovery 
 Reading or validating a missing config creates nothing. Saving edits from a missing snapshot creates a config from
 built-in defaults without a backup; explicit Create uses the shipped commented template when available and refuses
 to overwrite an existing file. Replacing an existing config retains a `.bak` recovery copy, and revision conflicts
-require a reload. Grouped tabs expose all backend-serialized settings. Each setting has a descriptor in
+require a reload. Grouped tabs expose all backend-serialized settings across the full available page width and wrap
+only when needed, keeping every full group label visible without horizontal scrolling. Settings fields retain a
+900px maximum width independently of the tabs. Each setting has a descriptor in
 `configurationFields.mjs` that picks its control (checkbox, number with bounds, dropdown for enumerated values such as
 `ScanTier` and `TagIssueResolution`, JSON for lists/objects) and a "?" tooltip explaining its usage and impact; the
 Backend connection buttons carry the same kind of title text. `RepairCategories` is edited as four dropdowns
@@ -56,13 +58,26 @@ For config `1.2.0`, `configurationEditor.mjs` translates editor leaf names into 
 returned snapshot, retaining compatibility with older flat snapshots. FFmpeg & formats exposes separate typed
 FLAC/MP3 profiles, resamplers, analysis/probe settings and allowlisted integer encoder-option maps; an empty map
 replaces earlier tuning. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
-add/remove/browse, and preserves unknown per-entry members. Removing a row changes configuration only.
+add/remove/browse, and preserves unknown per-entry members. Compact rows keep the name and a minimum-width folder
+field on one line when space permits, wrap on narrower windows, and show a labelled Enabled/Disabled switch.
+Long source lists scroll within the workbench, not the outer document; the Save action remains reachable.
+Removing a row changes configuration only.
+**Restore defaults** confirms and resets only the current Settings page's draft; it never saves automatically.
+Backend pages read the selected executable's built-in defaults using the public missing-config read contract with a
+unique nonexistent system-temp path; neither the real configuration nor the query file is created or changed.
+Other pages' unsaved edits are retained. Library & paths clears the output root and all source entries, without
+deleting folders. Backend connection clears only the executable/config-file draft paths. Duplicate selection
+restores the Desktop's default profiles, including tuning and protected roots, without changing report selections.
+Each reset still requires the corresponding explicit Save action.
 In Backend connection, **Check for configuration update** calls the
 selected worker for the loaded file. A matching path and revision plus explicit confirmation are required
 before migration; the returned snapshot refreshes the editors. An unavailable capability or stale revision
 is an error, not an up-to-date result. The client never invokes Python or edits the file itself.
-Operation forms list all configured sources with name, folder and on/off state; inactive entries are disabled.
-They prefill the first active source and configured scan tier/archive/MP3 quality, and send the selected input explicitly; catalog JSON inputs remain
+Convert audio and Build a catalog use a single configured-source selector with name, folder and on/off state;
+inactive entries are disabled. Only active, nonempty saved source paths qualify, including when a remembered input
+no longer belongs to that list. With no qualifying source, preview/start is disabled and Settings provides
+add/enable guidance. Ad-hoc sources must be added in Library & paths; Repair retains its manual path field.
+Forms prefill the first active source and configured scan tier/archive/MP3 quality, and send the selected input explicitly; catalog JSON inputs remain
 separate from audio-library inputs. An unchanged output root is omitted from ordinary operation requests; a changed
 output override is sent, and the separate move request sends its required output root.
 Duplicate and import forms default their catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching

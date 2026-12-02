@@ -5,7 +5,9 @@ import {
   checkConfigurationUpgrade,
   complexConfigurationKeys,
   configurationEditorState,
+  restoreConfigurationGroup,
 } from "../renderer/src/configurationEditor.mjs";
+import { configuredLibraries, configuredLibraryPath } from "../renderer/src/libraries.mjs";
 
 function backendDefaults() {
   return {
@@ -84,6 +86,50 @@ test("grouped snapshots produce nested patches and keep unknown library fields",
     Tools: { FFmpeg: { Flac: { BitsPerSample: 24, ExtraEncoderOptions: {} } } },
   });
   assert.equal(patch.Library.MediaDirectoryList[0].custom, 7);
+});
+
+test("restoring one page resets its values and JSON drafts but preserves other unsaved pages", () => {
+  const configuration = {
+    Library: { OutDirectory: "out", MediaDirectoryList: [{ mediaPath: "A", isActive: true }] },
+    Scan: { ScanTier: "analysis", CatalogExtensions: [".flac"] },
+    Tools: { FFmpeg: { Flac: { BitsPerSample: 24, ExtraEncoderOptions: { lpc_type: 2 } } } },
+  };
+  const state = configurationEditorState(configuration);
+  state.draft.OutDirectory = "unsaved-output";
+  state.text.CatalogExtensions = "["; // An invalid draft on another page must not block this reset.
+  const restored = restoreConfigurationGroup("FFmpeg & formats", state, {
+    Tools: { FFmpeg: { Flac: { BitsPerSample: 16, ExtraEncoderOptions: {} } } },
+  });
+  assert.equal(restored.draft["Tools.FFmpeg.Flac.BitsPerSample"], 16);
+  assert.deepEqual(JSON.parse(restored.text["Tools.FFmpeg.Flac.ExtraEncoderOptions"]), {});
+  assert.equal(restored.draft.OutDirectory, "unsaved-output");
+  assert.equal(restored.text.CatalogExtensions, "[");
+  assert.equal(state.draft["Tools.FFmpeg.Flac.BitsPerSample"], 24);
+  assert.throws(() => restoreConfigurationGroup("FFmpeg & formats", state, {}), /did not provide a default/);
+  assert.throws(() => restoreConfigurationGroup("missing", state, {}), /Unknown settings page/);
+});
+
+test("restoring libraries clears only draft paths and produces an explicit empty-list patch", () => {
+  const configuration = { Library: { OutDirectory: "out", MediaDirectoryList: [{ mediaPath: "A" }] } };
+  const defaults = { Library: { OutDirectory: "", MediaDirectoryList: [] } };
+  const restored = restoreConfigurationGroup("Library & paths", configurationEditorState(configuration), defaults);
+  assert.deepEqual(buildConfigurationPatch(configuration, restored.draft, restored.text),
+    { Library: { OutDirectory: "", MediaDirectoryList: [] } });
+  restored.draft.MediaDirectoryList.push({ mediaPath: "B" });
+  assert.deepEqual(defaults.Library.MediaDirectoryList, []);
+  assert.equal(configuration.Library.MediaDirectoryList[0].mediaPath, "A");
+});
+
+test("configured source selection rejects inactive or ad-hoc paths and handles empty libraries", () => {
+  const libraries = configuredLibraries([
+    { mediaPath: "A", isActive: false }, { mediaPath: "B" }, { mediaPath: "C", isActive: true },
+  ]);
+  assert.equal(configuredLibraryPath(libraries, "C"), "C");
+  assert.equal(configuredLibraryPath(libraries, "A"), "B");
+  assert.equal(configuredLibraryPath(libraries, "unconfigured"), "B");
+  assert.equal(configuredLibraryPath([{ mediaPath: "A", isActive: false }], "A"), "");
+  assert.equal(configuredLibraryPath([{ mediaPath: "" }]), "");
+  assert.equal(configuredLibraryPath([]), "");
 });
 
 test("upgrade writes only after a matching check and confirmation; refreshes from the saved snapshot", async () => {

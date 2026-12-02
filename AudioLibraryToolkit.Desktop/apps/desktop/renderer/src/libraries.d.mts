@@ -5,4 +5,5 @@ export interface ConfiguredLibrary {
   [key: string]: unknown;
 }
 export function configuredLibraries(value: unknown): ConfiguredLibrary[];
+export function configuredLibraryPath(libraries: ConfiguredLibrary[], preferredPath?: string): string;
 export function libraryLabel(library: ConfiguredLibrary): string;

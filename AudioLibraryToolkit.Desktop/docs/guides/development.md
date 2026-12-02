@@ -33,7 +33,9 @@ Use generated fixtures and a separately staged backend for integration; never po
 After `npm run build`, `npm run test:duplicate-ui --workspace @audio-library/desktop` exercises Find in a hidden
 Electron window. It uses generated reports and a mock worker bridge, not an installed toolkit or a media library.
 `npm run test:configuration-ui --workspace @audio-library/desktop` similarly exercises the full library editor,
-grouped format patches, clearing encoder options and configured operation defaults with generated settings.
+grouped format patches, clearing encoder options and configured operation defaults with generated settings. It also
+checks compact wide/narrow row geometry, visible source switches, configured-only Convert/Scan inputs, empty/all-off
+source blocking, and confirmed page-scoped draft restoration, including cancellation/errors and explicit-save rules.
 `npm run test:duplicate-scale --workspace @audio-library/desktop` checks the same review with generated reports of
 25, 100, 300 and 500 groups (2-4 editions per group, 11 tracks per edition, full tag/scan evidence). The benchmark
 uses the real background reader, IPC/context bridge and built renderer; only the backend Find completion is mocked.
@@ -49,7 +51,8 @@ For other sizes, run `node test\run-duplicate-scale.mjs "--groups=100,500" --che
 The parent runner removes generated reports and the isolated Chromium profile from system temp after Electron exits.
 
 The optional client integration check accepts executable paths, not backend source. It creates and removes its own
-short FLAC fixture, checks setup/handshake and non-mutating repair requests, and verifies launch errors:
+short FLAC fixture, checks missing-file default reads create no configuration, setup/handshake and non-mutating
+repair requests, and verifies launch errors:
 
 ```text
 npm run test:integration --workspace @audio-library/worker-client -- "C:\Toolkit\AudioLibraryToolkit.exe" "C:\FFmpeg\ffmpeg.exe"

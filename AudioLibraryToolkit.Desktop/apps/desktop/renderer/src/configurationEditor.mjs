@@ -44,6 +44,20 @@ export function configurationEditorState(configuration) {
   return { draft, text };
 }
 
+export function restoreConfigurationGroup(group, state, defaults) {
+  if (!Object.hasOwn(configurationGroups, group)) throw new Error(`Unknown settings page: ${group}`);
+  const draft = { ...state.draft };
+  const text = { ...state.text };
+  for (const key of configurationGroups[group]) {
+    if (!(key in draft)) continue;
+    const value = configurationValue(defaults, key);
+    if (value === undefined) throw new Error(`The selected backend did not provide a default for ${key}.`);
+    draft[key] = structuredClone(value);
+    if (complexConfigurationKeys.has(key)) text[key] = JSON.stringify(value, null, 2);
+  }
+  return { draft, text };
+}
+
 // Only keys that differ from the snapshot are sent, so the backend keeps everything else byte for byte.
 // Invalid JSON in a text editor throws and nothing is sent.
 export function buildConfigurationPatch(snapshotConfiguration, draft, text) {

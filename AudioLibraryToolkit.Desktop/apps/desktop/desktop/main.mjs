@@ -1,5 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { readFile, mkdir, writeFile, copyFile, rename } from "node:fs/promises";
 import path from "node:path";
@@ -180,7 +182,7 @@ async function discoverBackend() {
   return null;
 }
 
-async function runConfigurationOperation(operation, revision, patch) {
+async function runConfigurationOperation(operation, revision, patch, defaults = false) {
   const settings = await getSettings();
   if (!settings.backendPath) throw new Error("Choose or discover the AudioLibraryToolkit executable first.");
   if (!["readConfiguration", "validateConfiguration", "saveConfiguration",
@@ -190,6 +192,11 @@ async function runConfigurationOperation(operation, revision, patch) {
   const parameters = {
     ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
   };
+  if (defaults) {
+    // The public read operation returns built-in defaults for a missing path without creating a file.
+    parameters.configPath = path.join(tmpdir(), `AudioLibraryToolkit-defaults-${randomUUID()}.json`);
+    if (existsSync(parameters.configPath)) throw new Error("The defaults query path already exists.");
+  }
   if (["migrateConfiguration", "validateConfiguration", "saveConfiguration"].includes(operation)) {
     if (typeof revision !== "string" || !revision) throw new TypeError("A configuration revision is required.");
     parameters.configRevision = revision;
@@ -204,6 +211,10 @@ async function runConfigurationOperation(operation, revision, patch) {
     throw new Error(result.stderr.trim() || "Backend configuration operation failed.");
   }
   const snapshot = JSON.parse(result.stdout);
+  if (defaults && (snapshot.exists !== false || !snapshot.configuration ||
+      typeof snapshot.configuration !== "object" || Array.isArray(snapshot.configuration))) {
+    throw new Error("The selected backend did not return its built-in configuration defaults.");
+  }
   return snapshot;
 }
 
@@ -293,11 +304,14 @@ function createWindow() {
 ipcMain.handle("settings:get", getSettings);
 ipcMain.handle("settings:save", (_event, value) => saveSettings(value));
 ipcMain.handle("duplicates:selection-profiles:get", getDuplicateSelectionProfiles);
+ipcMain.handle("duplicates:selection-profiles:defaults", defaultDuplicateSelectionProfiles);
 ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDuplicateSelectionProfiles(value));
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("backend:discover", discoverBackend);
 ipcMain.handle("backend:configuration:read", () => runConfigurationOperation("readConfiguration"));
+ipcMain.handle("backend:configuration:defaults", async () =>
+  (await runConfigurationOperation("readConfiguration", undefined, undefined, true)).configuration);
 ipcMain.handle("backend:configuration:check-upgrade", () => runConfigurationOperation("checkConfigurationUpgrade"));
 ipcMain.handle("backend:configuration:migrate", (_event, revision) =>
   runConfigurationOperation("migrateConfiguration", revision));

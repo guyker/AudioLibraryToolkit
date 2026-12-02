@@ -19,9 +19,10 @@ import {
   complexConfigurationKeys,
   configurationEditorState,
   configurationValue,
+  restoreConfigurationGroup,
 } from "./configurationEditor.mjs";
 import { LibraryEditor } from "./LibraryEditor";
-import { configuredLibraries, libraryLabel } from "./libraries.mjs";
+import { configuredLibraries, configuredLibraryPath, libraryLabel } from "./libraries.mjs";
 import {
   configurationFields,
   configurationGroups,
@@ -138,13 +139,7 @@ const buttonHelp = {
 };
 
 function mediaLibraryPath(configuration: Record<string, unknown>): string {
-  const entries = configurationValue(configuration, "MediaDirectoryList");
-  if (!Array.isArray(entries)) return "";
-  const firstActive = entries.find((entry) =>
-    typeof entry === "object" && entry !== null &&
-    entry.isActive !== false && "mediaPath" in entry && typeof entry.mediaPath === "string");
-  return firstActive && typeof firstActive === "object" && "mediaPath" in firstActive
-    ? String(firstActive.mediaPath) : "";
+  return configuredLibraryPath(configuredLibraries(configurationValue(configuration, "MediaDirectoryList")));
 }
 
 function isMutating(screen: WorkerOperation, parameters: WorkerOperationParameters): boolean {
@@ -240,6 +235,7 @@ export function App() {
   const [configurationTab, setConfigurationTab] = useState("Library & paths");
   const [configurationMessage, setConfigurationMessage] = useState("");
   const [checkingUpgrade, setCheckingUpgrade] = useState(false);
+  const [restoringDefaults, setRestoringDefaults] = useState(false);
   const [discoveringBackend, setDiscoveringBackend] = useState(false);
   const [options, setOptions] = useState<Record<string, string | boolean | number>>({
     target: "flac",
@@ -303,7 +299,12 @@ export function App() {
 
   const selectedOperation = screen === "settings" ? null : screen;
   const usesCatalogInput = selectedOperation === "duplicates" || selectedOperation === "databaseImport";
-  const inputPath = usesCatalogInput ? catalogInputPath ?? operationPaths.catalogDirectory : audioInputPath;
+  const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "scan";
+  const sourceLibraries = configuredLibraries(configurationValue(
+    configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
+  const selectedSource = configuredLibraryPath(sourceLibraries, audioInputPath);
+  const operationSourcePath = usesConfiguredSources ? selectedSource : audioInputPath;
+  const inputPath = usesCatalogInput ? catalogInputPath ?? operationPaths.catalogDirectory : operationSourcePath;
   const reportPath = typeof options.reportPath === "string" ? options.reportPath : operationPaths.reportPath;
   const metadata = selectedOperation ? operationInfo[selectedOperation] : null;
   const inputLabel = usesCatalogInput
@@ -356,7 +357,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void window.audioLibrary.getOperationPaths(audioInputPath, outputDirectory)
+    void window.audioLibrary.getOperationPaths(operationSourcePath, outputDirectory)
       .then((paths) => {
         if (active) setOperationPaths(paths);
       })
@@ -367,7 +368,7 @@ export function App() {
         }
       });
     return () => { active = false; };
-  }, [audioInputPath, outputDirectory, reportRevision]);
+  }, [operationSourcePath, outputDirectory, reportRevision]);
 
   useEffect(() => {
     const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event }) => {
@@ -709,6 +710,50 @@ export function App() {
     }
   }
 
+  async function restorePageDefaults() {
+    const page = configurationTab;
+    const detail = page === "Library & paths"
+      ? "This clears the output root and removes every source entry from the draft. No folders or files are deleted."
+      : page === "Backend connection"
+        ? "This clears the selected executable and optional configuration file from the draft."
+        : page === "Duplicate selection"
+          ? "This resets all duplicate-selection profiles, including custom tuning and protected-root lists. " +
+            "Existing report selections are not changed."
+          : "Only this page's draft values are reset. Changes on other pages are kept.";
+    if (!window.confirm(`Restore defaults for ${page}?\n\n${detail}\n\nReview the changes, then Save to apply them.`)) return;
+    setConfigurationMessage("");
+    setSettingsMessage("");
+    setDuplicateProfileMessage("");
+    if (page === "Backend connection") {
+      setSettingsDraft((current) => ({ ...current,
+        backendPath: emptySettings.backendPath, configPath: emptySettings.configPath }));
+      setSettingsMessage("Connection defaults restored in the draft. Save desktop settings to apply.");
+      return;
+    }
+    setRestoringDefaults(true);
+    try {
+      if (page === "Duplicate selection") {
+        const defaults = await window.audioLibrary.getDefaultDuplicateSelectionProfiles();
+        setDuplicateSelectionProfiles(defaults);
+        setEditingDuplicateProfileId(defaults.profiles[0].id);
+        setDuplicateProfileMessage("Profile defaults restored in the draft. Save profiles to apply.");
+      } else {
+        const defaults = await window.audioLibrary.readBackendConfigurationDefaults();
+        const restored = restoreConfigurationGroup(page,
+          { draft: configurationDraft, text: configurationText }, defaults);
+        setConfigurationDraft(restored.draft);
+        setConfigurationText(restored.text);
+        setConfigurationMessage(`${page} defaults restored in the draft. Validate and save to apply.`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (page === "Duplicate selection") setDuplicateProfileMessage(message);
+      else setConfigurationMessage(message);
+    } finally {
+      setRestoringDefaults(false);
+    }
+  }
+
   function setConfigurationValue(key: string, value: unknown) {
     setConfigurationDraft((current) => ({ ...current, [key]: value }));
   }
@@ -737,7 +782,9 @@ export function App() {
 
   async function startOperation() {
     if (!selectedOperation || !inputPath.trim()) {
-      setErrorMessage("Choose an input directory before starting.");
+      setErrorMessage(usesConfiguredSources
+        ? "Add and enable a source in Settings > Library & paths before starting."
+        : "Choose an input directory before starting.");
       return;
     }
     const outputOverride = outputDirectory.trim() === configuredOutputDirectory.trim()
@@ -1127,10 +1174,20 @@ export function App() {
           onDismiss={() => setOperationFailure(null)} />}
 
         {screen === "settings" ? (
-          <section className="settings-page" inert={checkingUpgrade}>
-            <div className="section-heading">
-              <h2>Application settings</h2>
-              <p>The desktop keeps its connection preferences separately. Backend settings are read and edited in place.</p>
+          <section className="settings-page" inert={checkingUpgrade || restoringDefaults}>
+            <div className="section-heading settings-page-heading">
+              <div>
+                <h2>Application settings</h2>
+                <p>The desktop keeps its connection preferences separately. Backend settings are read and edited in place.</p>
+              </div>
+              <button type="button" className="quiet-button compact-button"
+                onClick={() => void restorePageDefaults()}
+                title={`Restore defaults for ${configurationTab}, without saving`}
+                disabled={restoringDefaults || (configurationTab === "Duplicate selection"
+                  ? !duplicateSelectionProfiles
+                  : configurationTab !== "Backend connection" && !configurationSnapshot)}>
+                {restoringDefaults ? "Reading defaults..." : "Restore defaults"}
+              </button>
             </div>
             <div className="settings-tabs" role="tablist" aria-label="Settings groups">
               {["Backend connection", "Duplicate selection", ...Object.keys(configurationGroups)].map((tab) => (
@@ -1347,25 +1404,36 @@ export function App() {
                 {selectedOperation !== "duplicates" &&
                   <p>Choose the paths and settings for this run. The backend checks them again before writing.</p>}
               </div>
-              {selectedOperation !== "duplicates" && selectedOperation !== "databaseImport" &&
-                configurationSnapshot && configuredLibraries(configurationValue(
-                  configurationSnapshot.configuration, "MediaDirectoryList")).length > 0 && (
-                <label className="field">
-                  <span>Configured source libraries</span>
-                  <select value={configuredLibraries(configurationValue(configurationSnapshot.configuration,
-                    "MediaDirectoryList")).some((library) => library.mediaPath === inputPath) ? inputPath : ""}
-                    onChange={(event) => { if (event.target.value) setInputPath(event.target.value); }}>
-                    <option value="">Choose a configured source, or browse below</option>
-                    {configuredLibraries(configurationValue(configurationSnapshot.configuration, "MediaDirectoryList"))
-                      .map((library, index) => (
+              {(usesConfiguredSources || (!usesCatalogInput && sourceLibraries.length > 0)) && (
+                <div className="configured-source-field">
+                  <label className="field">
+                    <span>Configured source libraries</span>
+                    <select aria-label="Configured source libraries"
+                      disabled={usesConfiguredSources && !selectedSource}
+                      value={sourceLibraries.some((library) => library.mediaPath === inputPath) ? inputPath : ""}
+                      onChange={(event) => setInputPath(event.target.value)}>
+                      <option value="">{usesConfiguredSources
+                        ? selectedSource ? "Select a configured source" : "No enabled source libraries"
+                        : "Choose a configured source, or browse below"}</option>
+                      {sourceLibraries.map((library, index) => (
                         <option key={index} value={library.mediaPath ?? ""} disabled={library.isActive === false}>
                           {libraryLabel(library)}
                         </option>
                       ))}
-                  </select>
-                </label>
+                    </select>
+                  </label>
+                  {usesConfiguredSources && (
+                    <>
+                      {!selectedSource && <p>Add a source or enable one in Library &amp; paths before starting.</p>}
+                      <button type="button" className="quiet-button compact-button"
+                        onClick={() => { setScreen("settings"); setConfigurationTab("Library & paths"); }}>
+                        Manage source libraries
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
-              <PathField
+              {!usesConfiguredSources && <PathField
                 label={inputLabel}
                 help={selectedOperation === "duplicates"
                   ? "Use the folder created by Build a catalog, not the folder containing your music." : undefined}
@@ -1375,7 +1443,7 @@ export function App() {
                 onChange={setInputPath}
                 onBrowse={() => pickDirectory(setInputPath)}
                 browseLabel="Browse"
-              />
+              />}
               {selectedOperation !== "duplicates" && (
                 <PathField
                   label="Output root"
@@ -1488,6 +1556,7 @@ export function App() {
               )}
               <div className="form-actions">
                 <button className="primary-button" disabled={isRunning || !!duplicatePreparation ||
+                  (usesConfiguredSources && !selectedSource) ||
                   (selectedOperation === "duplicates" && !!reportPath.trim() && savedDuplicateProfile === undefined)}
                   onClick={() => void startOperation()} type="button">
                   {selectedOperation === "duplicates" && <DuplicateIcon name="search" />}

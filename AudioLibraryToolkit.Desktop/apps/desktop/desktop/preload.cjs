@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   getSettings: () => ipcRenderer.invoke("settings:get"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
   getDuplicateSelectionProfiles: () => ipcRenderer.invoke("duplicates:selection-profiles:get"),
+  getDefaultDuplicateSelectionProfiles: () => ipcRenderer.invoke("duplicates:selection-profiles:defaults"),
   saveDuplicateSelectionProfiles: (profiles) =>
     ipcRenderer.invoke("duplicates:selection-profiles:save", profiles),
   getOperationPaths: (libraryPath, outputDirectory) =>
@@ -12,6 +13,7 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),
   discoverBackend: () => ipcRenderer.invoke("backend:discover"),
   readBackendConfiguration: () => ipcRenderer.invoke("backend:configuration:read"),
+  readBackendConfigurationDefaults: () => ipcRenderer.invoke("backend:configuration:defaults"),
   checkConfigurationUpgrade: () => ipcRenderer.invoke("backend:configuration:check-upgrade"),
   migrateConfiguration: (revision) => ipcRenderer.invoke("backend:configuration:migrate", revision),
   validateBackendConfiguration: (revision, patch) =>

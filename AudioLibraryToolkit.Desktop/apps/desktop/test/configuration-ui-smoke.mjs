@@ -7,6 +7,7 @@ import { app, BrowserWindow } from "electron";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
 function installBridge(profiles) {
+  let operationResult;
   let snapshot = { path: "generated-config.json", revision: "fixture", exists: true, configuration: {
     Version: "1.2.0",
     Library: { OutDirectory: "C:\\generated-output", MediaDirectoryList: [
@@ -25,17 +26,46 @@ function installBridge(profiles) {
       else target[key] = structuredClone(value);
     }
   };
-  window.confirm = () => true;
+  window.defaultReads = 0;
+  window.saveCount = 0;
+  window.restorePrompts = [];
+  window.confirm = (message) => {
+    if (message.startsWith("Restore defaults")) {
+      window.restorePrompts.push(message);
+      return !window.rejectRestore;
+    }
+    return true;
+  };
   window.audioLibrary = {
     getSettings: async () => ({ backendPath: "fixture-backend", configPath: "generated-config.json",
       outputDirectory: "", libraryPath: "" }),
-    getDuplicateSelectionProfiles: async () => profiles,
+    getDuplicateSelectionProfiles: async () => {
+      const edited = structuredClone(profiles);
+      edited.profiles[0].scoreMargin = 15;
+      edited.profiles[0].protectedRoots = ["C:\\fixture\\Protected"];
+      return edited;
+    },
+    getDefaultDuplicateSelectionProfiles: async () => structuredClone(profiles),
+    saveDuplicateSelectionProfiles: async (value) => {
+      window.savedProfiles = value;
+      return value;
+    },
     readBackendConfiguration: async () => copy(),
+    readBackendConfigurationDefaults: async () => {
+      window.defaultReads++;
+      if (window.failDefaults) throw Error("Fixture backend defaults unavailable");
+      return {
+        Library: { OutDirectory: "", MediaDirectoryList: [] },
+        Scan: { ScanTier: "catalog", ScanFlacMetadataArchives: false },
+        Tools: { FFmpeg: { Flac: { BitsPerSample: 16, ExtraEncoderOptions: {} }, Mp3: { VbrQuality: 0 } } },
+      };
+    },
     validateBackendConfiguration: async () => copy(),
     saveBackendConfiguration: async (revision, patch) => {
       if (revision !== snapshot.revision) throw Error("Stale fixture revision");
       merge(snapshot.configuration, patch);
       snapshot.revision += "-saved";
+      window.saveCount++;
       window.savedPatch = structuredClone(patch);
       return copy();
     },
@@ -43,9 +73,83 @@ function installBridge(profiles) {
     getOperationPaths: async () => ({ catalogDirectory: "C:\\generated-output\\catalog", reportPath: "report.json" }),
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: () => () => {}, onOperationEvent: () => () => {},
-    onOperationError: () => () => {}, onOperationResult: () => () => {},
-    startOperation: async (request) => { window.operation = request; return request.requestId; },
+    onOperationError: () => () => {},
+    onOperationResult: (handler) => { operationResult = handler; return () => {}; },
+    startOperation: async (request) => {
+      window.operation = request;
+      queueMicrotask(() => operationResult({ requestId: request.requestId, status: "succeeded", exitCode: 0 }));
+      return request.requestId;
+    },
   };
+}
+
+async function libraryLayout() {
+  const start = performance.now();
+  while (!document.querySelector(".library-row")) {
+    if (performance.now() - start > 5000) throw Error("Library rows did not load");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await document.fonts.ready;
+  return [...document.querySelectorAll(".library-row")].map((row) => {
+    const name = row.querySelector(".library-name input").getBoundingClientRect();
+    const path = row.querySelector(".library-path input").getBoundingClientRect();
+    const toggle = row.querySelector(".library-switch-track").getBoundingClientRect();
+    const remove = row.querySelector(".library-remove-button");
+    return { nameTop: name.top, pathTop: path.top, pathWidth: path.width, toggleWidth: toggle.width,
+      removeIcon: !!remove?.querySelector("svg"), removeLabel: remove?.getAttribute("aria-label"),
+      removeWidth: remove?.getBoundingClientRect().width, removeHeight: remove?.getBoundingClientRect().height,
+      height: row.getBoundingClientRect().height, scrollWidth: row.scrollWidth, clientWidth: row.clientWidth };
+  });
+}
+
+async function settingsTabsLayout(expectedWidth) {
+  const start = performance.now();
+  while (expectedWidth && innerWidth !== expectedWidth) {
+    if (performance.now() - start > 5000) throw Error("Settings viewport did not resize");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await document.fonts.ready;
+  const tabs = document.querySelector(".settings-tabs");
+  const bounds = tabs.getBoundingClientRect();
+  const workbench = document.querySelector(".workbench");
+  const style = getComputedStyle(workbench);
+  return {
+    scrollWidth: tabs.scrollWidth, clientWidth: tabs.clientWidth,
+    tabWidth: bounds.width,
+    availableWidth: workbench.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+    panelWidth: document.querySelector(".configuration-panel").getBoundingClientRect().width,
+    groups: [...tabs.querySelectorAll('[role="tab"]')].map((button) => {
+      const rect = button.getBoundingClientRect();
+      return { label: button.textContent, top: rect.top,
+        visible: rect.left >= bounds.left && rect.right <= bounds.right + 1 &&
+          rect.top >= bounds.top && rect.bottom <= bounds.bottom + 1 &&
+          button.scrollWidth <= button.clientWidth };
+    }),
+  };
+}
+
+function assertSettingsTabsFit(layout) {
+  assert.equal(layout.groups.length, 10);
+  assert.ok(layout.scrollWidth <= layout.clientWidth, JSON.stringify(layout));
+  assert.ok(layout.groups.every((group) => group.visible), JSON.stringify(layout));
+  assert.ok(Math.abs(layout.tabWidth - layout.availableWidth) < 1, "Settings tabs do not fill the page width");
+  assert.ok(layout.panelWidth <= 900, "Settings fields exceeded their readable width");
+}
+
+async function settingsScrollLayout() {
+  await document.fonts.ready;
+  const root = document.scrollingElement;
+  const workbench = document.querySelector(".workbench");
+  const viewport = workbench.getBoundingClientRect();
+  const dimensions = {
+    rootHeight: root.clientHeight, rootScrollHeight: root.scrollHeight,
+    workbenchHeight: workbench.clientHeight, workbenchScrollHeight: workbench.scrollHeight,
+  };
+  workbench.scrollTop = workbench.scrollHeight;
+  const save = [...document.querySelectorAll("button")]
+    .find((button) => button.textContent === "Validate and save backend settings").getBoundingClientRect();
+  workbench.scrollTop = 0;
+  return { ...dimensions, saveReachable: save.top >= viewport.top && save.bottom <= viewport.bottom };
 }
 
 async function exercise() {
@@ -74,11 +178,13 @@ async function exercise() {
   const quality = await until(() => [...document.querySelectorAll(".operation-form select")]
     .find((select) => select.textContent.includes("highest")));
   const defaultQuality = quality.value;
+  const convertHasManualSource = [...document.querySelectorAll(".operation-form .path-field")]
+    .some((field) => field.textContent.includes("Source library"));
   document.querySelector(".settings-link").click();
   await until(() => document.querySelectorAll(".library-editor fieldset").length === 2);
   let rows = document.querySelectorAll(".library-editor fieldset");
   rows[1].querySelector('[type="checkbox"]').click();
-  change(rows[1].querySelectorAll("input")[1], "Renamed");
+  change(rows[1].querySelector(".library-name input"), "Renamed");
   await until(() => document.querySelector('input[value="Renamed"]'));
   button("Add source library").click();
   await until(() => document.querySelectorAll(".library-editor fieldset").length === 3);
@@ -86,7 +192,7 @@ async function exercise() {
   rows[2].querySelector(".browse-button").click();
   await until(() => [...document.querySelectorAll(".library-editor input")]
     .some((input) => input.value === "C:\\fixture\\Third"));
-  rows[0].querySelector(".quiet-button").click();
+  rows[0].querySelector('[aria-label="Remove library 1"]').click();
   await until(() => document.querySelectorAll(".library-editor fieldset").length === 2);
   button("Validate and save backend settings").click();
   await until(() => window.savedPatch?.Library);
@@ -99,6 +205,36 @@ async function exercise() {
   button("Validate and save backend settings").click();
   await until(() => window.savedPatch?.Tools?.FFmpeg?.Flac?.BitsPerSample === 24);
   const formatPatch = structuredClone(window.savedPatch);
+  const savesBeforeRestore = window.saveCount;
+  button("Scanning").click();
+  const scanTier = await until(() => document.getElementById("config-ScanTier"));
+  scanTier.value = "integrity";
+  scanTier.dispatchEvent(new Event("change", { bubbles: true }));
+  button("FFmpeg & formats").click();
+  await until(() => document.getElementById("config-Tools.FFmpeg.Flac.BitsPerSample"));
+  window.rejectRestore = true;
+  button("Restore defaults").click();
+  const cancelled = window.defaultReads === 0 &&
+    document.getElementById("config-Tools.FFmpeg.Flac.BitsPerSample").value === "24";
+  window.rejectRestore = false;
+  window.failDefaults = true;
+  button("Restore defaults").click();
+  await until(() => document.querySelector(".inline-message")?.textContent.includes("defaults unavailable"));
+  const failedRestorePreservesDraft = document.getElementById("config-Tools.FFmpeg.Flac.BitsPerSample").value === "24";
+  window.failDefaults = false;
+  button("Restore defaults").click();
+  await until(() => document.getElementById("config-Tools.FFmpeg.Flac.BitsPerSample").value === "16");
+  const restoreDidNotSave = window.saveCount === savesBeforeRestore;
+  button("Scanning").click();
+  const otherPagePreserved = (await until(() => document.getElementById("config-ScanTier"))).value === "integrity";
+  button("Validate and save backend settings").click();
+  await until(() => window.saveCount > savesBeforeRestore);
+  const restoredFormatPatch = structuredClone(window.savedPatch);
+  button("Restore defaults").click();
+  await until(() => document.getElementById("config-ScanTier").value === "catalog");
+  const savedBeforeScan = window.saveCount;
+  button("Validate and save backend settings").click();
+  await until(() => window.saveCount > savedBeforeScan);
   button("Build a catalog").click();
   await until(() => button("Start scan"));
   const selectors = [...document.querySelectorAll(".operation-form select")];
@@ -107,13 +243,65 @@ async function exercise() {
   const archive = [...document.querySelectorAll(".operation-form label")]
     .find((label) => label.textContent.includes("Archive original FLAC metadata")).querySelector("input").checked;
   const sources = [...source.options].slice(1).map((option) => ({ text: option.textContent, disabled: option.disabled }));
+  const scanHasManualSource = [...document.querySelectorAll(".operation-form .path-field")]
+    .some((field) => field.textContent.includes("Source library"));
+  const restoredTier = tier.value;
   button("Start scan").click();
   await until(() => window.operation);
+  document.querySelector(".settings-link").click();
+  await until(() => document.querySelector(".settings-page"));
+  button("Library & paths").click();
+  await until(() => document.querySelectorAll(".library-row").length === 2);
+  for (let index = 0; index < 2; index++) {
+    document.querySelectorAll(".library-row")[index].querySelector('[role="switch"]').click();
+    await until(() => !document.querySelectorAll(".library-row")[index].querySelector('[role="switch"]').checked);
+  }
+  const savesBeforeDisabling = window.saveCount;
+  button("Validate and save backend settings").click();
+  await until(() => window.saveCount > savesBeforeDisabling);
+  button("Convert audio").click();
+  await until(() => button("Preview operation"));
+  const allDisabledBlocked = button("Preview operation").disabled &&
+    document.querySelector('[aria-label="Configured source libraries"]').disabled;
+  button("Manage source libraries").click();
+  await until(() => document.querySelectorAll(".library-row").length === 2);
+  const savesBeforeLibraryReset = window.saveCount;
+  button("Restore defaults").click();
+  await until(() => document.querySelectorAll(".library-row").length === 0 &&
+    document.getElementById("config-OutDirectory").value === "");
+  const libraryResetDraftOnly = window.saveCount === savesBeforeLibraryReset;
+  button("Validate and save backend settings").click();
+  await until(() => window.saveCount > savesBeforeLibraryReset);
+  const emptyLibraryPatch = structuredClone(window.savedPatch);
+  button("Convert audio").click();
+  await until(() => button("Preview operation"));
+  const emptyConvertBlocked = button("Preview operation").disabled &&
+    document.querySelector('[aria-label="Configured source libraries"]').disabled;
+  button("Build a catalog").click();
+  const emptyScanBlocked = (await until(() => button("Start scan"))).disabled;
+  button("Manage source libraries").click();
+  await until(() => document.querySelector(".settings-page"));
+  button("Duplicate selection").click();
+  await until(() => document.querySelector(".duplicate-profile-editor"));
+  button("Restore defaults").click();
+  await until(() => document.querySelector(".inline-message")?.textContent.includes("Profile defaults restored"));
+  const profileResetDraftOnly = window.savedProfiles === undefined;
+  button("Save duplicate-selection profiles").click();
+  await until(() => window.savedProfiles);
+  button("Backend connection").click();
+  await until(() => document.querySelector('.configuration-panel input[placeholder="Select AudioLibraryToolkit.exe or the Linux executable"]'));
+  button("Restore defaults").click();
+  await until(() => [...document.querySelectorAll(".configuration-panel input")].every((input) => input.value === ""));
+  const connectionCleared = [...document.querySelectorAll(".configuration-panel input")]
+    .every((input) => input.value === "");
   return { libraryPatch, formatPatch, initialSources, defaultQuality, sources, tier: tier.value,
-    archive, operation: window.operation };
+    archive, operation: window.operation, cancelled, failedRestorePreservesDraft, restoreDidNotSave,
+    otherPagePreserved, restoredFormatPatch, restoredTier, convertHasManualSource, scanHasManualSource,
+    libraryResetDraftOnly, emptyLibraryPatch, emptyConvertBlocked, emptyScanBlocked, connectionCleared,
+    savedProfiles: window.savedProfiles, restorePrompts: window.restorePrompts, allDisabledBlocked, profileResetDraftOnly };
 }
 
-const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 20000);
+const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 30000);
 app.whenReady().then(async () => {
   const directory = mkdtempSync(join(tmpdir(), "configuration-ui-"));
   const preload = join(directory, "fixture.cjs");
@@ -121,9 +309,47 @@ app.whenReady().then(async () => {
     func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
   });`);
   process.on("exit", () => { unlinkSync(preload); rmdirSync(directory); });
-  const window = new BrowserWindow({ show: false,
+  const window = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "configuration-smoke", backgroundThrottling: false } });
   await window.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  await window.webContents.executeJavaScript(`(async () => {
+    const start = performance.now();
+    while (!document.querySelector(".configured-source-field")) {
+      if (performance.now() - start > 5000) throw Error("Configuration did not load");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    document.querySelector(".settings-link").click();
+  })()`);
+  const wide = await window.webContents.executeJavaScript(`(${libraryLayout})()`);
+  assert.ok(wide.every((row) => row.pathWidth >= 352 && row.toggleWidth >= 32 &&
+    row.removeIcon && row.removeLabel && row.removeWidth >= 36 && row.removeHeight >= 36 &&
+    Math.abs(row.nameTop - row.pathTop) < 1 && row.height <= 105), JSON.stringify(wide));
+  assertSettingsTabsFit(await window.webContents.executeJavaScript(`(${settingsTabsLayout})()`));
+  window.setContentSize(1920, 900);
+  const expanded = await window.webContents.executeJavaScript(`(${settingsTabsLayout})(1920)`);
+  assertSettingsTabsFit(expanded);
+  assert.equal(new Set(expanded.groups.map((group) => group.top)).size, 1,
+    "Settings groups wrapped despite sufficient page width");
+  assert.equal(expanded.panelWidth, 900);
+  for (const width of [900, 760]) {
+    window.setContentSize(width, 900);
+    const tabs = await window.webContents.executeJavaScript(`(${settingsTabsLayout})(${width})`);
+    assertSettingsTabsFit(tabs);
+    assert.ok(new Set(tabs.groups.map((group) => group.top)).size > 1, "Settings groups did not wrap on a narrow page");
+    const narrow = await window.webContents.executeJavaScript(`(${libraryLayout})()`);
+    assert.ok(narrow.every((row) => row.pathWidth >= 352 && row.scrollWidth <= row.clientWidth + 1),
+      JSON.stringify(narrow));
+  }
+  for (const width of [1280, 760]) {
+    window.setContentSize(width, 600);
+    await window.webContents.executeJavaScript(`(${settingsTabsLayout})(${width})`);
+    const scrolling = await window.webContents.executeJavaScript(`(${settingsScrollLayout})()`);
+    assert.ok(scrolling.rootScrollHeight <= scrolling.rootHeight, JSON.stringify(scrolling));
+    assert.ok(scrolling.workbenchScrollHeight > scrolling.workbenchHeight, "Long settings page is not scrollable");
+    assert.ok(scrolling.saveReachable, "Save is unreachable at the bottom of the settings scroller");
+  }
+  window.setContentSize(1360, 900);
+  await window.webContents.executeJavaScript('document.querySelector(".glyph-convert").parentElement.click()');
   const result = await window.webContents.executeJavaScript(`(${exercise})()`);
   assert.deepEqual(result.libraryPatch.Library.MediaDirectoryList, [
     { mediaPath: "C:\\fixture\\Second", mediaName: "Renamed", isActive: true, custom: 7 },
@@ -135,11 +361,24 @@ app.whenReady().then(async () => {
   assert.equal(result.defaultQuality, "6");
   assert.equal(result.sources.length, 2);
   assert.ok(result.sources.every((source) => !source.disabled));
-  assert.equal(result.tier, "analysis");
-  assert.equal(result.archive, true);
+  assert.equal(result.restoredTier, "catalog");
+  assert.equal(result.archive, false);
   assert.equal(result.operation.parameters.inputPath, "C:\\fixture\\Second");
   assert.equal(result.operation.parameters.outputDirectory, undefined);
-  console.log("Configuration UI: full library edits, grouped format patches and configured scan defaults passed.");
+  assert.equal(result.convertHasManualSource, false);
+  assert.equal(result.scanHasManualSource, false);
+  assert.ok(result.cancelled && result.failedRestorePreservesDraft && result.restoreDidNotSave && result.otherPagePreserved);
+  assert.deepEqual(result.restoredFormatPatch, {
+    Scan: { ScanTier: "integrity" },
+    Tools: { FFmpeg: { Flac: { BitsPerSample: 16 }, Mp3: { VbrQuality: 0 } } },
+  });
+  assert.ok(result.libraryResetDraftOnly && result.emptyConvertBlocked && result.emptyScanBlocked && result.connectionCleared);
+  assert.ok(result.allDisabledBlocked && result.profileResetDraftOnly);
+  assert.deepEqual(result.emptyLibraryPatch, { Library: { OutDirectory: "", MediaDirectoryList: [] } });
+  assert.equal(result.savedProfiles.profiles[0].scoreMargin, 8);
+  assert.deepEqual(result.savedProfiles.profiles[0].protectedRoots, []);
+  assert.ok(result.restorePrompts.some((prompt) => prompt.includes("No folders or files are deleted")));
+  console.log("Configuration UI: wrapping settings tabs, compact library rows, page defaults and configured-only sources passed.");
   clearTimeout(timeout);
   app.exit(0);
 }).catch((error) => { console.error(error); app.exit(1); });

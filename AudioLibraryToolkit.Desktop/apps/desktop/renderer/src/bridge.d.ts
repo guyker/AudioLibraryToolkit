@@ -38,6 +38,7 @@ interface AudioLibraryBridge {
   getSettings(): Promise<DesktopSettings>;
   saveSettings(settings: DesktopSettings): Promise<DesktopSettings>;
   getDuplicateSelectionProfiles(): Promise<DuplicateSelectionProfiles>;
+  getDefaultDuplicateSelectionProfiles(): Promise<DuplicateSelectionProfiles>;
   saveDuplicateSelectionProfiles(profiles: DuplicateSelectionProfiles): Promise<DuplicateSelectionProfiles>;
   getOperationPaths(libraryPath: string, outputDirectory: string): Promise<{
     catalogDirectory: string;
@@ -47,6 +48,7 @@ interface AudioLibraryBridge {
   pickFile(kind: "backend" | "config"): Promise<string | null>;
   discoverBackend(): Promise<string | null>;
   readBackendConfiguration(): Promise<BackendConfigurationSnapshot>;
+  readBackendConfigurationDefaults(): Promise<Record<string, unknown>>;
   checkConfigurationUpgrade(): Promise<{
     path: string; revision: string; installedVersion: string; targetVersion: string; needsMigration: boolean;
   }>;

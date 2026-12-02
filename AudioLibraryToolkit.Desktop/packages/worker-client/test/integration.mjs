@@ -23,6 +23,17 @@ try {
   const configPath = path.join(root, "config.json");
   const outputDirectory = path.join(root, "output");
   const client = new WorkerClient(executable);
+  const defaultsPath = path.join(root, "missing-defaults.json");
+  const defaults = await client.run({
+    operation: "readConfiguration", parameters: { configPath: defaultsPath },
+  });
+  assert.equal(defaults.status, "succeeded", defaults.stderr);
+  const snapshot = JSON.parse(defaults.stdout);
+  assert.equal(snapshot.exists, false);
+  assert.equal(snapshot.revision, "missing");
+  assert.equal(typeof snapshot.configuration, "object");
+  assert.ok(snapshot.configuration && !Array.isArray(snapshot.configuration));
+  assert.ok(!existsSync(defaultsPath), "Reading built-in defaults created the query file.");
   let ready = false;
   const initialized = await client.run({
     operation: "initializeConfig", parameters: { libraryPath, outputDirectory, configPath },
@@ -50,7 +61,7 @@ try {
     }),
     /Could not start backend/,
   );
-  console.log("Installed-backend handshake, setup, preview/dry-run and launch failure passed; source unchanged.");
+  console.log("Installed-backend default read, handshake, setup, preview/dry-run and launch failure passed; source unchanged.");
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

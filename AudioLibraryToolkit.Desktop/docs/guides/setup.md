@@ -15,13 +15,20 @@ commented template when available and refuses to overwrite an existing file. Rep
 conversion, duplicate, performance and advanced settings. Save validates through the backend, writes only the settings
 you changed, preserves comments and unknown keys, and rejects stale edits. Nested settings objects are merged; an edited
 list, such as the media directories, is replaced as a whole, so comments inside that list are lost. Reads never create
-missing files. FFmpeg/native runtime prerequisites belong
+missing files. **Restore defaults** confirms and resets only the selected page's draft; review and Save to apply.
+Other pages' edits stay intact. Library & paths clears the output root and all sources without deleting files;
+Backend connection clears its executable/config-file draft paths; Duplicate selection restores its default profiles,
+including tuning and protected roots, but keeps current report selections.
+FFmpeg/native runtime prerequisites belong
 to the toolkit installation; they are not included in the desktop installer.
 
-Operation forms prefill and send the selected input path, including a configured default. Catalog JSON inputs for
+In **Settings > Library & paths**, add and name source folders, turn on their Enabled switches, set the output root
+and save. Convert audio and Build a catalog use only the configured-source selector; disabled entries are unavailable.
+With no enabled source, the app directs you back to Settings and blocks preview/start. Repair still allows a manual
+source path. Operation forms prefill and send the selected input path. Catalog JSON inputs for
 duplicate detection and database import are separate from audio-library paths. An unchanged output root is omitted
 from ordinary requests; a changed output override is sent, and the separate Move action sends its required root.
-Choose an operation and its input directory. Conversion/repair require a preview followed by execution confirmation.
+Choose an operation and its configured source or operation-specific input. Conversion/repair require a preview followed by execution confirmation.
 For MP3 tag issues, choose resolutions or keep the configured backend policy. **Find duplicate albums** only writes a
 report (set an output root or choose a report file, otherwise matches appear only in the logs); it never copies or
 deletes albums. In the report, **Open folder** shows one matching album in the file manager and **Open remaining folders** shows
