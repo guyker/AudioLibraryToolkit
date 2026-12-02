@@ -7,7 +7,7 @@ export function sourceBatchPaths(request) {
         typeof input !== "string" || !input.trim() || !path.isAbsolute(input))) {
     throw new TypeError("Source batches require conversion or scan and absolute source paths.");
   }
-  return [...new Set(request.inputPaths)];
+  return [...request.inputPaths];
 }
 
 export async function runSourceBatch(request, paths, run, { signal, onSource, onEvent }) {

@@ -28,6 +28,8 @@ Unknown entry members survive edits, and removing an entry never removes its sou
 Build a catalog show **Sources for this run** checkboxes with each name followed by its path on one line.
 Checks initially match saved enabled states, but session-only choices can temporarily include disabled libraries
 without changing Settings. Pathless entries cannot be selected; no checked sources disables preview/start.
+Entries sharing a source path stay independently selectable. Selecting both shows a repeated-work/output-conflict
+warning and processes both in order; no selected entry is silently dropped.
 There is no separate manual source input. Add new sources in Settings. Selected sources run sequentially with
 common options; conversion previews them all before confirmation, and changed choices invalidate that preview.
 Failure/cancellation stops the batch without starting remaining sources or rolling back completed outputs.
@@ -129,6 +131,9 @@ rather than an invented cause.
       saved states but allow private temporary overrides, including libraries disabled in Settings.
 - [x] Multiple checked sources appear in conversion preview and execution batches and scan batches without saving
       configuration. Changing selection invalidates previews. Source names/paths share a line.
+- [x] Same-path source entries can be independently checked/unchecked, retain individual configured defaults and both
+      appear in preview/execution/scan batches. Repeated selections show an inline/confirmation warning; progress
+      resets by batch index even when adjacent entries share a path.
 - [x] Background estimates refresh after path edits while controls stay responsive, ignore stale results and display
       read errors. Generated filesystem tests cover audio-folder counts, empty/missing sources, links and cancellation.
 - [x] Batch tests preserve sequential order/options, stop on failure/cancellation and retain diagnostics. Generated

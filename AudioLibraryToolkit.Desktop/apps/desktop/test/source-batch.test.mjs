@@ -11,12 +11,28 @@ const options = (controller = new AbortController()) => ({
   signal: controller.signal, onSource() {}, onEvent() {},
 });
 
-test("source batches validate, deduplicate and never accept other operations", () => {
-  assert.deepEqual(sourceBatchPaths({ ...request, inputPaths: [...paths, paths[0]] }), paths);
+test("source batches validate, preserve repeated paths and never accept other operations", () => {
+  assert.deepEqual(sourceBatchPaths({ ...request, inputPaths: [...paths, paths[0]] }), [...paths, paths[0]]);
   assert.equal(sourceBatchPaths({ operation: "repair" }), null);
   for (const inputPaths of [[], ["relative"], [null], "not-an-array"])
     assert.throws(() => sourceBatchPaths({ ...request, inputPaths }), /Source batches require/);
   assert.throws(() => sourceBatchPaths({ ...request, operation: "duplicates" }), /Source batches require/);
+});
+
+test("repeated source entries are both previewed and executed in their selected order", async () => {
+  const inputPaths = [paths[0], paths[0]];
+  for (const mode of ["preview", "run"]) {
+    const calls = [];
+    const sources = [];
+    const batch = { ...request, mode, inputPaths };
+    const result = await runSourceBatch(batch, sourceBatchPaths(batch), async (value) => {
+      calls.push(value.parameters.inputPath);
+      return success;
+    }, { ...options(), onSource: (source) => sources.push(source.index) });
+    assert.deepEqual(calls, inputPaths);
+    assert.deepEqual(sources, [1, 2]);
+    assert.deepEqual(result.sourceBatch, { completed: 2, total: 2 });
+  }
 });
 
 test("previews and runs process each selected source sequentially with the same options", async () => {

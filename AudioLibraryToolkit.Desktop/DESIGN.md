@@ -78,6 +78,9 @@ Convert audio and Build a catalog show configured libraries as **Sources for thi
 by path on one line (long paths ellipsize with full text on hover). Initial checks follow saved enabled states.
 Checkbox changes are private to the session, survive navigation and do not write configuration; even a library
 disabled in Settings can be checked temporarily. Missing paths cannot be selected, and removed paths never run.
+Repeated paths have independent per-entry choices. Selecting multiple entries with the same path warns about
+repeated work/existing-output conflicts, both inline and in the execution confirmation; it does not block the run
+or silently deduplicate selected entries. Background album estimates can still be shared for the same path.
 With no selected source, preview/start is disabled. Ad-hoc sources must be added in Library & paths; Repair retains
 its manual path field.
 Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinary explicit-input request per selected

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow } from "electron";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
-function installBridge(profiles) {
+function installBridge(profiles, repeatedSources = false) {
   let operationResult;
   let operationEvent;
   let snapshot = { path: "generated-config.json", revision: "fixture", exists: true, configuration: {
@@ -19,6 +19,8 @@ function installBridge(profiles) {
     Tools: { FFmpeg: { Flac: { BitsPerSample: 16, ExtraEncoderOptions: { lpc_type: 2 } },
       Mp3: { VbrQuality: 6 } } },
   } };
+  if (repeatedSources)
+    snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First";
   const copy = () => structuredClone(snapshot);
   const merge = (target, patch) => {
     for (const [key, value] of Object.entries(patch)) {
@@ -394,6 +396,56 @@ async function exercise() {
     temporaryOverrideAvailable, runPrompts: window.runPrompts, sourceSelectionNotSaved };
 }
 
+async function exerciseRepeatedSources() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Repeated-source UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
+  const inputs = () => [...document.querySelectorAll(".run-source-list input")];
+  await until(() => inputs().length === 2);
+  const initialChecks = inputs().map((input) => input.checked);
+  inputs()[0].click();
+  await until(() => inputs().every((input) => !input.checked));
+  inputs()[1].click();
+  await until(() => !inputs()[0].checked && inputs()[1].checked);
+  const secondOnly = !document.querySelector(".source-repeat-warning");
+  inputs()[0].click();
+  await until(() => inputs().every((input) => input.checked) && document.querySelector(".source-repeat-warning"));
+  const warning = document.querySelector(".source-repeat-warning").textContent;
+  window.holdOperation = true;
+  button("Preview operation").click();
+  await until(() => window.operations.length === 1);
+  const preview = structuredClone(window.operation);
+  window.emitSourceProgress(1, 50, 0.8);
+  await until(() => document.querySelector(".progress-estimate")?.textContent.includes("40%"));
+  window.emitSourceProgress(2, 1, 0.2);
+  await until(() => document.querySelector(".progress-estimate")?.textContent.includes("60%") &&
+    document.querySelector(".progress-operation")?.textContent.includes("(2/2)"));
+  window.completeOperation();
+  window.holdOperation = false;
+  await until(() => button("Start conversion"));
+  button("Start conversion").click();
+  await until(() => window.operations.length === 2 && button("Preview operation"));
+  const execution = structuredClone(window.operation);
+  button("Build a catalog").click();
+  await until(() => button("Start scan"));
+  window.holdOperation = true;
+  button("Start scan").click();
+  await until(() => window.operations.length === 3 && document.querySelector(".run-source-list").disabled);
+  const scan = structuredClone(window.operation);
+  window.completeOperation();
+  await until(() => !document.querySelector(".run-source-list").disabled);
+  inputs()[1].click();
+  await until(() => inputs()[0].checked && !inputs()[1].checked && !document.querySelector(".source-repeat-warning"));
+  return { initialChecks, secondOnly, warning, preview, execution, scan,
+    saved: window.saveCount, confirmations: window.runPrompts };
+}
+
 const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 30000);
 app.whenReady().then(async () => {
   const directory = mkdtempSync(join(tmpdir(), "configuration-ui-"));
@@ -482,6 +534,19 @@ app.whenReady().then(async () => {
   assert.equal(result.savedProfiles.profiles[0].scoreMargin, 8);
   assert.deepEqual(result.savedProfiles.profiles[0].protectedRoots, []);
   assert.ok(result.restorePrompts.some((prompt) => prompt.includes("No folders or files are deleted")));
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), true])}
+  });`);
+  const repeatedWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "repeated-source-smoke", backgroundThrottling: false } });
+  await repeatedWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const repeated = await repeatedWindow.webContents.executeJavaScript(`(${exerciseRepeatedSources})()`);
+  assert.deepEqual(repeated.initialChecks, [true, false]);
+  assert.ok(repeated.secondOnly && repeated.warning.includes("may repeat work"));
+  for (const request of [repeated.preview, repeated.execution, repeated.scan])
+    assert.deepEqual(request.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\First"]);
+  assert.equal(repeated.saved, 0);
+  assert.ok(repeated.confirmations.some((prompt) => prompt.includes("Each entry will run separately")));
   console.log("Configuration UI: wrapping settings tabs, compact library rows, page defaults and configured-only sources passed.");
   clearTimeout(timeout);
   app.exit(0);

@@ -14,6 +14,16 @@ export function configuredLibraryPath(libraries, preferredPath = "") {
     active[0]?.mediaPath ?? "";
 }
 
+export function configuredLibraryRows(libraries) {
+  // Repeated paths need separate session choices without tying other paths to their list positions.
+  const occurrences = new Map();
+  return libraries.map((library) => {
+    const occurrence = occurrences.get(library.mediaPath) ?? 0;
+    occurrences.set(library.mediaPath, occurrence + 1);
+    return { key: JSON.stringify([library.mediaPath, occurrence]), library };
+  });
+}
+
 export function libraryLabel(library) {
   const path = library.mediaPath ?? "";
   const name = library.mediaName || path.split(/[\\/]/).filter(Boolean).at(-1) || "Unnamed library";

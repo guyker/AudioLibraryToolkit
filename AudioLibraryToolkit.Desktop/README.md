@@ -33,6 +33,7 @@ Add and name source folders in **Settings > Library & paths**. Convert audio and
 list rather than a second manual source field. Check one or more **Sources for this run**; initial checks follow
 Settings, but changes (including temporarily checking a disabled source) stay private to this session.
 Selected sources run sequentially, stopping on failure or cancellation. Conversion previews them all before confirmation.
+Same-path entries can be selected independently; selecting both warns about repeated work and processes both.
 Each selected source shows an approximate album-folder count, calculated in the background without reading audio.
 Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report

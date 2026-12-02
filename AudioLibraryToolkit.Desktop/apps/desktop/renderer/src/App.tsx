@@ -22,7 +22,7 @@ import {
   restoreConfigurationGroup,
 } from "./configurationEditor.mjs";
 import { LibraryEditor } from "./LibraryEditor";
-import { configuredLibraries, configuredLibraryPath, libraryLabel } from "./libraries.mjs";
+import { configuredLibraries, configuredLibraryPath, configuredLibraryRows, libraryLabel } from "./libraries.mjs";
 import {
   configurationFields,
   configurationGroups,
@@ -289,7 +289,7 @@ export function App() {
   const [activeRequest, setActiveRequest] = useState("");
   const activeRequestRef = useRef("");
   const activeModeRef = useRef<"preview" | "run">("run");
-  const activeSourceRef = useRef("");
+  const activeSourceRef = useRef(0);
   const previewVersionRef = useRef(0);
   const activePreviewVersionRef = useRef(0);
   const activeOperationRef = useRef<WorkerOperation | "initializeConfig" | null>(null);
@@ -307,9 +307,16 @@ export function App() {
   const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "scan";
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
-  const selectedSources = [...new Set(sourceLibraries.filter((library) => library.mediaPath?.trim() &&
-    (sourceOverrides[library.mediaPath] ?? library.isActive !== false)).map((library) => library.mediaPath!))];
-  const selectedSourcesKey = JSON.stringify(selectedSources);
+  const sourceRows = configuredLibraryRows(sourceLibraries);
+  const selectedRows = sourceRows.filter(({ key, library }) => library.mediaPath?.trim() &&
+    (sourceOverrides[key] ?? library.isActive !== false));
+  const selectedSources = selectedRows.map(({ library }) => library.mediaPath!);
+  const selectedSourcesKey = JSON.stringify(selectedRows.map(({ key }) => key));
+  const repeatedPaths = [...new Set(selectedSources.filter((path, index) => selectedSources.indexOf(path) !== index))];
+  const repeatedSourceWarning = repeatedPaths.length
+    ? `Multiple selected entries use the same path: ${repeatedPaths.join(", ")}. ` +
+      "Each entry will run separately, which may repeat work or encounter existing outputs."
+    : "";
   const estimatePathsKey = JSON.stringify([...new Set([
     ...sourceLibraries,
     ...configuredLibraries(configurationDraft.MediaDirectoryList),
@@ -403,8 +410,8 @@ export function App() {
   useEffect(() => {
     const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event, source }) => {
       if (requestId !== activeRequestRef.current) return;
-      if (source && source.inputPath !== activeSourceRef.current) {
-        activeSourceRef.current = source.inputPath;
+      if (source && source.index !== activeSourceRef.current) {
+        activeSourceRef.current = source.index;
         setRunProgress(null);
         setStructuredAvailable(null);
         const operation = activeOperationRef.current;
@@ -856,6 +863,7 @@ export function App() {
         : `${metadata?.title}\n\n${usesConfiguredSources
           ? `Selected sources (${selectedSources.length}), processed one at a time:\n${selectedSources.join("\n")}`
           : `Input: ${inputPath.trim()}`}\nOutput root: ${target}\n\n` +
+          (usesConfiguredSources && repeatedSourceWarning ? `${repeatedSourceWarning}\n\n` : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
       if (!accepted) return;
     }
@@ -872,7 +880,7 @@ export function App() {
     const requestId = crypto.randomUUID();
     cancelDuplicatePreparation();
     activeRequestRef.current = requestId;
-    activeSourceRef.current = "";
+    activeSourceRef.current = 0;
     activePreviewVersionRef.current = previewVersionRef.current;
     activeModeRef.current = mode;
     activeOperationRef.current = selectedOperation;
@@ -1468,19 +1476,19 @@ export function App() {
                     <fieldset className="run-source-list" aria-describedby="run-source-help" disabled={isRunning}>
                       <legend>Sources for this run</legend>
                       <p id="run-source-help">Selected sources run one at a time. Checkboxes apply only to this session and never change Settings.</p>
-                      {sourceLibraries.map((library, index) => {
+                      {sourceRows.map(({ library, key }) => {
                         const unavailable = !library.mediaPath?.trim();
-                        const checked = !unavailable && selectedSources.includes(library.mediaPath!);
+                        const checked = !unavailable && (sourceOverrides[key] ?? library.isActive !== false);
                         const estimate = albumEstimates[library.mediaPath ?? ""];
                         const name = library.mediaName || library.mediaPath?.split(/[\\/]/).filter(Boolean).at(-1) || "Unnamed library";
                         return (
-                          <label className="run-source-option" key={index}>
+                          <label className="run-source-option" key={key}>
                             <input type="checkbox" name="operation-source" value={library.mediaPath ?? ""}
                               checked={checked}
                               disabled={unavailable}
                               onChange={(event) => {
-                                const { value, checked } = event.target;
-                                setSourceOverrides((current) => ({ ...current, [value]: checked }));
+                                const { checked } = event.target;
+                                setSourceOverrides((current) => ({ ...current, [key]: checked }));
                               }} />
                             <span className="run-source-details">
                               <strong title={name}>{name}</strong>
@@ -1495,6 +1503,9 @@ export function App() {
                           </label>
                         );
                       })}
+                      {repeatedSourceWarning && <p className="source-repeat-warning" role="status">
+                        {repeatedSourceWarning}
+                      </p>}
                     </fieldset>
                   ) : (
                   <label className="field">
