@@ -223,6 +223,8 @@ export function App() {
   const [settingsDraft, setSettingsDraft] = useState<Settings>(emptySettings);
   const [settingsMessage, setSettingsMessage] = useState("");
   const [audioInputPath, setAudioInputPath] = useState("");
+  const [sourceOverrides, setSourceOverrides] = useState<Record<string, boolean>>({});
+  const [albumEstimates, setAlbumEstimates] = useState<Record<string, { count?: number; error?: string }>>({});
   const [catalogInputPath, setCatalogInputPath] = useState<string | null>(null);
   const [operationPaths, setOperationPaths] = useState({ catalogDirectory: "", reportPath: "" });
   const [reportRevision, setReportRevision] = useState(0);
@@ -287,6 +289,9 @@ export function App() {
   const [activeRequest, setActiveRequest] = useState("");
   const activeRequestRef = useRef("");
   const activeModeRef = useRef<"preview" | "run">("run");
+  const activeSourceRef = useRef("");
+  const previewVersionRef = useRef(0);
+  const activePreviewVersionRef = useRef(0);
   const activeOperationRef = useRef<WorkerOperation | "initializeConfig" | null>(null);
   const activeReportPathRef = useRef("");
   const pendingFind = useRef<{ profile: DuplicateSelectionProfile | null } | null>(null);
@@ -302,8 +307,14 @@ export function App() {
   const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "scan";
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
-  const selectedSource = configuredLibraryPath(sourceLibraries, audioInputPath);
-  const operationSourcePath = usesConfiguredSources ? selectedSource : audioInputPath;
+  const selectedSources = [...new Set(sourceLibraries.filter((library) => library.mediaPath?.trim() &&
+    (sourceOverrides[library.mediaPath] ?? library.isActive !== false)).map((library) => library.mediaPath!))];
+  const selectedSourcesKey = JSON.stringify(selectedSources);
+  const estimatePathsKey = JSON.stringify([...new Set([
+    ...sourceLibraries,
+    ...configuredLibraries(configurationDraft.MediaDirectoryList),
+  ].flatMap((library) => library.mediaPath?.trim() ? [library.mediaPath] : []))]);
+  const operationSourcePath = usesConfiguredSources ? selectedSources[0] ?? "" : audioInputPath;
   const inputPath = usesCatalogInput ? catalogInputPath ?? operationPaths.catalogDirectory : operationSourcePath;
   const reportPath = typeof options.reportPath === "string" ? options.reportPath : operationPaths.reportPath;
   const metadata = selectedOperation ? operationInfo[selectedOperation] : null;
@@ -314,6 +325,25 @@ export function App() {
     if (usesCatalogInput) setCatalogInputPath(value);
     else setAudioInputPath(value);
   }
+
+  useEffect(() => {
+    if (usesConfiguredSources && operationSourcePath) setAudioInputPath(operationSourcePath);
+  }, [usesConfiguredSources, operationSourcePath]);
+
+  useEffect(() => {
+    let active = true;
+    setAlbumEstimates({});
+    const timer = window.setTimeout(() => {
+      const paths: string[] = JSON.parse(estimatePathsKey);
+      void window.audioLibrary.estimateSourceAlbums(paths).then((estimates) => {
+        if (active) setAlbumEstimates(Object.fromEntries(estimates.map((value) => [value.path, value])));
+      }).catch((error: unknown) => {
+        if (active) setAlbumEstimates(Object.fromEntries(paths.map((path) =>
+          [path, { error: error instanceof Error ? error.message : String(error) }])));
+      });
+    }, 300);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [estimatePathsKey]);
 
   useEffect(() => {
     void window.audioLibrary.getSettings().then((value) => {
@@ -371,14 +401,26 @@ export function App() {
   }, [operationSourcePath, outputDirectory, reportRevision]);
 
   useEffect(() => {
-    const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event }) => {
+    const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event, source }) => {
       if (requestId !== activeRequestRef.current) return;
+      if (source && source.inputPath !== activeSourceRef.current) {
+        activeSourceRef.current = source.inputPath;
+        setRunProgress(null);
+        setStructuredAvailable(null);
+        const operation = activeOperationRef.current;
+        const label = activeModeRef.current === "preview" ? "Preview" :
+          operation && operation !== "initializeConfig" ? operationInfo[operation].title : "Operation";
+        setRunOperationLabel(`${label} (${source.index}/${source.total})`);
+        setRunMessage(`Source ${source.index}/${source.total}: ${source.inputPath}`);
+      }
       if (event.type === "ready") {
         activeFeaturesRef.current = event.features ?? [];
         setStructuredAvailable(event.features?.includes("progress.structured.v1") ?? false);
       }
       if (event.type === "progress" && event.progress) {
-        const progress = event.progress;
+        const progress = source ? { ...event.progress,
+          overallFraction: (source.index - 1 + event.progress.overallFraction) / source.total,
+        } : event.progress;
         setRunProgress((current) => !current || progress.sequence > current.sequence ? progress : current);
       }
       if (event.type !== "output" && event.type !== "ready") {
@@ -387,7 +429,8 @@ export function App() {
     });
     const unsubscribeResult = window.audioLibrary.onOperationResult((result) => {
       if (result.requestId !== activeRequestRef.current) return;
-      if (activeModeRef.current === "preview" && result.status === "succeeded") {
+      if (activeModeRef.current === "preview" && result.status === "succeeded" &&
+          activePreviewVersionRef.current === previewVersionRef.current) {
         setPreviewReady(true);
       }
       const moved = activeMovePathsRef.current;
@@ -427,7 +470,9 @@ export function App() {
           message: activeOperationRef.current === "duplicates" && moved.length > 0
             ? "Moving duplicates stopped. Albums moved before the failure stay in the removed-duplicates folder; " +
               "the others are unchanged in the library. Scan the library and run Find duplicates again."
-            : `The backend returned exit code ${result.exitCode}. Completed outputs may remain; no rollback is implied.`,
+            : `${result.sourceBatch ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed. ` +
+                "The batch stopped at the first failure; remaining sources were not started. " : ""}` +
+              `The backend returned exit code ${result.exitCode}. Completed outputs may remain; no rollback is implied.`,
           diagnostics: result.diagnostics ?? [],
           rawDiagnostics: result.diagnostics?.length ? "" : [result.stderr, result.stdout].filter(Boolean).join("\n"),
           canChooseOutput: activeOperationRef.current === "convert" &&
@@ -436,11 +481,17 @@ export function App() {
       }
       setRunState(result.status);
       setRunMessage(result.status === "cancelled"
-        ? "Stopped. Completed outputs are retained; inspect the destination for partial work."
+        ? `Stopped. ${result.sourceBatch ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed. ` : ""}` +
+          "Completed outputs are retained; inspect the destination for partial work."
         : result.status === "failed" ? result.diagnostics?.[0]?.message || "Operation failed. See the failure details below."
           : activeModeRef.current === "preview"
-            ? "Preview complete. Review the planned changes in the logs, then run the operation."
-            : duplicateNote || "Operation completed.");
+            ? activePreviewVersionRef.current === previewVersionRef.current
+              ? `Preview complete${result.sourceBatch ? " for all selected sources" : ""}. ` +
+                "Review the planned changes in the logs, then run the operation."
+              : "Preview finished, but the settings changed. Run a fresh preview before starting."
+            : duplicateNote || (result.sourceBatch
+              ? `Completed ${result.sourceBatch.completed}/${result.sourceBatch.total} sources.`
+              : "Operation completed."));
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
@@ -475,8 +526,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    previewVersionRef.current++;
     setPreviewReady(false);
-  }, [screen, inputPath, outputDirectory, options, tagIssueResolutions]);
+  }, [screen, inputPath, selectedSourcesKey, outputDirectory, options, tagIssueResolutions, configurationSnapshot]);
 
   useEffect(() => {
     cancelDuplicatePreparation();
@@ -783,7 +835,7 @@ export function App() {
   async function startOperation() {
     if (!selectedOperation || !inputPath.trim()) {
       setErrorMessage(usesConfiguredSources
-        ? "Add and enable a source in Settings > Library & paths before starting."
+        ? "Select at least one source for this run, or add a source in Settings > Library & paths."
         : "Choose an input directory before starting.");
       return;
     }
@@ -801,11 +853,14 @@ export function App() {
           "No album is copied, moved or deleted." +
           (parameters.openFolders ? "\nEvery matching album folder will also be opened during the search." : "") +
           "\n\nContinue?"
-        : `${metadata?.title}\n\nInput: ${inputPath.trim()}\nOutput root: ${target}\n\n` +
+        : `${metadata?.title}\n\n${usesConfiguredSources
+          ? `Selected sources (${selectedSources.length}), processed one at a time:\n${selectedSources.join("\n")}`
+          : `Input: ${inputPath.trim()}`}\nOutput root: ${target}\n\n` +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
       if (!accepted) return;
     }
     setErrorMessage("");
+    setPreviewReady(false);
     setOperationFailure(null);
     setRunState("running");
     setRunProgress(null);
@@ -817,6 +872,8 @@ export function App() {
     const requestId = crypto.randomUUID();
     cancelDuplicatePreparation();
     activeRequestRef.current = requestId;
+    activeSourceRef.current = "";
+    activePreviewVersionRef.current = previewVersionRef.current;
     activeModeRef.current = mode;
     activeOperationRef.current = selectedOperation;
     pendingFind.current = selectedOperation === "duplicates" ? { profile: savedDuplicateProfile ?? null } : null;
@@ -830,6 +887,7 @@ export function App() {
         operation: selectedOperation,
         mode,
         parameters,
+        ...(usesConfiguredSources ? { inputPaths: selectedSources } : {}),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1406,15 +1464,45 @@ export function App() {
               </div>
               {(usesConfiguredSources || (!usesCatalogInput && sourceLibraries.length > 0)) && (
                 <div className="configured-source-field">
+                  {usesConfiguredSources ? (
+                    <fieldset className="run-source-list" aria-describedby="run-source-help" disabled={isRunning}>
+                      <legend>Sources for this run</legend>
+                      <p id="run-source-help">Selected sources run one at a time. Checkboxes apply only to this session and never change Settings.</p>
+                      {sourceLibraries.map((library, index) => {
+                        const unavailable = !library.mediaPath?.trim();
+                        const checked = !unavailable && selectedSources.includes(library.mediaPath!);
+                        const estimate = albumEstimates[library.mediaPath ?? ""];
+                        const name = library.mediaName || library.mediaPath?.split(/[\\/]/).filter(Boolean).at(-1) || "Unnamed library";
+                        return (
+                          <label className="run-source-option" key={index}>
+                            <input type="checkbox" name="operation-source" value={library.mediaPath ?? ""}
+                              checked={checked}
+                              disabled={unavailable}
+                              onChange={(event) => {
+                                const { value, checked } = event.target;
+                                setSourceOverrides((current) => ({ ...current, [value]: checked }));
+                              }} />
+                            <span className="run-source-details">
+                              <strong title={name}>{name}</strong>
+                              <span title={library.mediaPath}>{library.mediaPath || "No source folder configured"}</span>
+                            </span>
+                            {checked && <span className="run-source-estimate"
+                              title={estimate?.error || "Approximate audio-containing folder count, not a catalog scan. Multi-disc albums may count separately."}>
+                              {estimate?.error ? "Estimate unavailable" : estimate?.count !== undefined
+                                ? `~${estimate.count.toLocaleString()} albums` : "Estimating..."}
+                            </span>}
+                            {unavailable && <span className="run-source-unavailable">Folder required</span>}
+                          </label>
+                        );
+                      })}
+                    </fieldset>
+                  ) : (
                   <label className="field">
                     <span>Configured source libraries</span>
                     <select aria-label="Configured source libraries"
-                      disabled={usesConfiguredSources && !selectedSource}
                       value={sourceLibraries.some((library) => library.mediaPath === inputPath) ? inputPath : ""}
                       onChange={(event) => setInputPath(event.target.value)}>
-                      <option value="">{usesConfiguredSources
-                        ? selectedSource ? "Select a configured source" : "No enabled source libraries"
-                        : "Choose a configured source, or browse below"}</option>
+                      <option value="">Choose a configured source, or browse below</option>
                       {sourceLibraries.map((library, index) => (
                         <option key={index} value={library.mediaPath ?? ""} disabled={library.isActive === false}>
                           {libraryLabel(library)}
@@ -1422,9 +1510,10 @@ export function App() {
                       ))}
                     </select>
                   </label>
+                  )}
                   {usesConfiguredSources && (
                     <>
-                      {!selectedSource && <p>Add a source or enable one in Library &amp; paths before starting.</p>}
+                      {selectedSources.length === 0 && <p>Select at least one source above, or add a source in Library &amp; paths.</p>}
                       <button type="button" className="quiet-button compact-button"
                         onClick={() => { setScreen("settings"); setConfigurationTab("Library & paths"); }}>
                         Manage source libraries
@@ -1556,7 +1645,7 @@ export function App() {
               )}
               <div className="form-actions">
                 <button className="primary-button" disabled={isRunning || !!duplicatePreparation ||
-                  (usesConfiguredSources && !selectedSource) ||
+                  (usesConfiguredSources && selectedSources.length === 0) ||
                   (selectedOperation === "duplicates" && !!reportPath.trim() && savedDuplicateProfile === undefined)}
                   onClick={() => void startOperation()} type="button">
                   {selectedOperation === "duplicates" && <DuplicateIcon name="search" />}

@@ -44,6 +44,7 @@ interface AudioLibraryBridge {
     catalogDirectory: string;
     reportPath: string;
   }>;
+  estimateSourceAlbums(paths: string[]): Promise<{ path: string; count?: number; error?: string }[]>;
   pickDirectory(): Promise<string | null>;
   pickFile(kind: "backend" | "config"): Promise<string | null>;
   discoverBackend(): Promise<string | null>;
@@ -78,13 +79,17 @@ interface AudioLibraryBridge {
     operation: WorkerOperation | "initializeConfig";
     mode?: "preview" | "run";
     parameters: WorkerOperationParameters;
+    inputPaths?: string[];
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
   getLogs(): Promise<{ revision: number; text: string }>;
   openLogWindow(): Promise<void>;
   onLogUpdate(handler: (update: { revision: number; reset: boolean; text: string }) => void): () => void;
-  onOperationEvent(handler: (payload: { requestId: string; event: WorkerEvent }) => void): () => void;
-  onOperationResult(handler: (result: WorkerResult) => void): () => void;
+  onOperationEvent(handler: (payload: { requestId: string; event: WorkerEvent;
+    source?: { index: number; total: number; inputPath: string } }) => void): () => void;
+  onOperationResult(handler: (result: WorkerResult & {
+    sourceBatch?: { completed: number; total: number };
+  }) => void): () => void;
   onOperationError(handler: (error: OperationError) => void): () => void;
 }
 

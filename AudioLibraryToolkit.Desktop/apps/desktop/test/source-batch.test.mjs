@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import path from "node:path";
+import { sourceBatchPaths, runSourceBatch } from "../desktop/source-batch.mjs";
+
+const paths = ["first", "second", "third"].map((name) => path.resolve(name));
+const request = { requestId: "batch", operation: "convert", mode: "preview",
+  inputPaths: paths, parameters: { inputPath: paths[0], target: "flac", configPath: "settings.json" } };
+const success = { status: "succeeded", exitCode: 0, stdout: "preview", stderr: "" };
+const options = (controller = new AbortController()) => ({
+  signal: controller.signal, onSource() {}, onEvent() {},
+});
+
+test("source batches validate, deduplicate and never accept other operations", () => {
+  assert.deepEqual(sourceBatchPaths({ ...request, inputPaths: [...paths, paths[0]] }), paths);
+  assert.equal(sourceBatchPaths({ operation: "repair" }), null);
+  for (const inputPaths of [[], ["relative"], [null], "not-an-array"])
+    assert.throws(() => sourceBatchPaths({ ...request, inputPaths }), /Source batches require/);
+  assert.throws(() => sourceBatchPaths({ ...request, operation: "duplicates" }), /Source batches require/);
+});
+
+test("previews and runs process each selected source sequentially with the same options", async () => {
+  for (const mode of ["preview", "run"]) {
+    const calls = [];
+    const sources = [];
+    const events = [];
+    let active = false;
+    const result = await runSourceBatch({ ...request, mode }, paths, async (value, onEvent) => {
+      assert.equal(active, false);
+      active = true;
+      calls.push(value);
+      await new Promise((resolve) => setImmediate(resolve));
+      onEvent({ type: "progress" });
+      active = false;
+      return success;
+    }, { ...options(), onSource: (source) => sources.push(source), onEvent: (event, source) => events.push(source) });
+    assert.deepEqual(calls.map((value) => value.parameters.inputPath), paths);
+    assert.ok(calls.every((value) => value.mode === mode && value.parameters.target === "flac" &&
+      value.parameters.configPath === "settings.json" && value.inputPaths === undefined));
+    assert.deepEqual(events, sources);
+    assert.deepEqual(result.sourceBatch, { completed: 3, total: 3 });
+    assert.equal(result.status, "succeeded");
+    for (const input of paths) assert.ok(result.stdout.includes(input));
+  }
+});
+
+test("a failed source stops the batch and retains its diagnostics and previous logs", async () => {
+  let calls = 0;
+  const diagnostics = [{ code: "output", message: "Output exists" }];
+  const result = await runSourceBatch(request, paths, async () => {
+    return ++calls === 1 ? success : { ...success, status: "failed", exitCode: 3, diagnostics, stderr: "failure" };
+  }, options());
+  assert.equal(calls, 2);
+  assert.equal(result.status, "failed");
+  assert.equal(result.exitCode, 3);
+  assert.deepEqual(result.diagnostics, diagnostics);
+  assert.ok(result.stdout.includes(paths[0]) && result.stdout.includes(paths[1]));
+  assert.equal(result.stderr, "failure");
+  assert.deepEqual(result.sourceBatch, { completed: 1, total: 3 });
+});
+
+test("cancellation prevents subsequent sources even when the current source finished successfully", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const result = await runSourceBatch(request, paths, async () => {
+    calls++;
+    controller.abort();
+    return success;
+  }, options(controller));
+  assert.equal(calls, 1);
+  assert.equal(result.status, "cancelled");
+  const beforeStart = await runSourceBatch(request, paths, () => assert.fail("Cancelled work started"), options(controller));
+  assert.equal(beforeStart.status, "cancelled");
+  assert.equal(beforeStart.sourceBatch.completed, 0);
+});
+
+test("launch/protocol failures name the failed source and retain raw diagnostics", async () => {
+  const failure = new Error("Missing backend");
+  failure.diagnostics = "raw protocol diagnostic";
+  await assert.rejects(runSourceBatch(request, paths, async () => { throw failure; }, options()),
+    (error) => error.message.includes(paths[0]) && error.diagnostics === failure.diagnostics);
+});

@@ -10,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createAlbumFolderGate, openReportedAlbumFolder } from "./album-folders.mjs";
 import { createDuplicateReportReader } from "./duplicate-report-reader.mjs";
 import { getOperationPaths } from "./operation-paths.mjs";
+import { sourceBatchPaths, runSourceBatch } from "./source-batch.mjs";
+import { estimateSourceAlbums } from "./album-estimates.mjs";
 import {
   defaultDuplicateSelectionProfiles,
   validateDuplicateSelectionProfiles,
@@ -28,6 +30,7 @@ let operationLog = "";
 let operationLogRevision = 0;
 let mainWindow = null;
 let logWindow = null;
+let albumEstimateController;
 
 function publishLog(text, reset = false) {
   operationLog = (reset ? text : operationLog + text).slice(-logLimit);
@@ -295,6 +298,7 @@ function createWindow() {
   // The log window is auxiliary; it must not keep the application alive.
   mainWindow.on("closed", () => {
     mainWindow = null;
+    albumEstimateController?.abort();
     duplicateReports.clear();
     if (logWindow && !logWindow.isDestroyed()) logWindow.close();
   });
@@ -308,6 +312,16 @@ ipcMain.handle("duplicates:selection-profiles:defaults", defaultDuplicateSelecti
 ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDuplicateSelectionProfiles(value));
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
+ipcMain.handle("sources:estimate-albums", async (_event, paths) => {
+  albumEstimateController?.abort();
+  const controller = new AbortController();
+  albumEstimateController = controller;
+  try {
+    return await estimateSourceAlbums(paths, controller.signal);
+  } finally {
+    if (albumEstimateController === controller) albumEstimateController = undefined;
+  }
+});
 ipcMain.handle("backend:discover", discoverBackend);
 ipcMain.handle("backend:configuration:read", () => runConfigurationOperation("readConfiguration"));
 ipcMain.handle("backend:configuration:defaults", async () =>
@@ -354,6 +368,7 @@ ipcMain.handle("operation:start", async (event, request) => {
   if (operationStarting || runningOperations.size > 0) {
     throw new Error("Another backend operation is already running.");
   }
+  const inputPaths = sourceBatchPaths(request);
   operationStarting = true;
   const requestId = request.requestId;
   publishLog("", true);
@@ -377,19 +392,28 @@ ipcMain.handle("operation:start", async (event, request) => {
           ...request.parameters,
           ...(settings.configPath ? { configPath: settings.configPath } : {}),
         };
-        const result = await client.run(
-          { operation: request.operation, parameters, mode: request.mode },
-          {
-            requestId,
+        const run = (workerRequest, onEvent) => client.run(workerRequest, {
+          requestId,
+          signal: controller.signal,
+          onEvent,
+        });
+        const forwardEvent = (workerEvent, source) => {
+          if (workerEvent.type === "output") publishLog(workerEvent.text);
+          if (!event.sender.isDestroyed()) {
+            event.sender.send("operation:event", { requestId, event: workerEvent, source });
+          }
+        };
+        const result = inputPaths
+          ? await runSourceBatch({ ...request, parameters }, inputPaths, run, {
             signal: controller.signal,
-            onEvent: (workerEvent) => {
-              if (workerEvent.type === "output") publishLog(workerEvent.text);
-              if (!event.sender.isDestroyed()) {
-                event.sender.send("operation:event", { requestId, event: workerEvent });
-              }
+            onSource: (source) => {
+              const text = `\nSource ${source.index}/${source.total}: ${source.inputPath}\n`;
+              publishLog(text);
+              forwardEvent({ type: "output", stream: "stdout", protocolVersion: 1, requestId, text: "" }, source);
             },
-          },
-        );
+            onEvent: forwardEvent,
+          })
+          : await run({ operation: request.operation, parameters, mode: request.mode }, forwardEvent);
         if (result.stderr) publishLog("\n" + result.stderr);
         if (!event.sender.isDestroyed()) event.sender.send("operation:result", result);
       } catch (error) {

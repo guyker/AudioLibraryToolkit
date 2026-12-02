@@ -34,8 +34,9 @@ After `npm run build`, `npm run test:duplicate-ui --workspace @audio-library/des
 Electron window. It uses generated reports and a mock worker bridge, not an installed toolkit or a media library.
 `npm run test:configuration-ui --workspace @audio-library/desktop` similarly exercises the full library editor,
 grouped format patches, clearing encoder options and configured operation defaults with generated settings. It also
-checks compact wide/narrow row geometry, visible source switches, configured-only Convert/Scan inputs, empty/all-off
-source blocking, and confirmed page-scoped draft restoration, including cancellation/errors and explicit-save rules.
+checks compact wide/narrow row geometry, visible source switches, private multi-source Convert/Scan checkboxes,
+empty-selection blocking, batch preview/confirmation, asynchronous estimate refresh/stale results, and confirmed
+page-scoped draft restoration, including cancellation/errors and explicit-save rules.
 `npm run test:duplicate-scale --workspace @audio-library/desktop` checks the same review with generated reports of
 25, 100, 300 and 500 groups (2-4 editions per group, 11 tracks per edition, full tag/scan evidence). The benchmark
 uses the real background reader, IPC/context bridge and built renderer; only the backend Find completion is mocked.
@@ -56,6 +57,13 @@ repair requests, and verifies launch errors:
 
 ```text
 npm run test:integration --workspace @audio-library/worker-client -- "C:\Toolkit\AudioLibraryToolkit.exe" "C:\FFmpeg\ffmpeg.exe"
+```
+
+From `apps\desktop`, a separate generated-library check exercises sequential conversion preview/execution and scan
+for two sources disabled in the saved config, checks estimates, and verifies unchanged source audio/configuration:
+
+```text
+node test\source-batch-integration.mjs "C:\Toolkit\AudioLibraryToolkit.exe" "C:\FFmpeg\ffmpeg.exe"
 ```
 
 Before finishing changes, check this module's links, feature acceptance and knowledge using `AGENTS.md`.

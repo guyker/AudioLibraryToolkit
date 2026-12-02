@@ -17,6 +17,7 @@ console wording are not APIs.
 | Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Duplicate report reader | `apps/desktop/desktop/duplicate-report-reader.mjs`, `duplicate-report-worker.mjs` | Background file parsing/validation, one validated snapshot and bounded group transfers to the renderer |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
+| Source batches and estimates | `apps/desktop/desktop/source-batch.mjs`, `album-estimates.mjs` | Sequential Desktop-only source batches and asynchronous read-only album-folder estimates |
 
 ```mermaid
 flowchart LR
@@ -73,15 +74,30 @@ In Backend connection, **Check for configuration update** calls the
 selected worker for the loaded file. A matching path and revision plus explicit confirmation are required
 before migration; the returned snapshot refreshes the editors. An unavailable capability or stale revision
 is an error, not an up-to-date result. The client never invokes Python or edits the file itself.
-Convert audio and Build a catalog use a single configured-source selector with name, folder and on/off state;
-inactive entries are disabled. Only active, nonempty saved source paths qualify, including when a remembered input
-no longer belongs to that list. With no qualifying source, preview/start is disabled and Settings provides
-add/enable guidance. Ad-hoc sources must be added in Library & paths; Repair retains its manual path field.
-Forms prefill the first active source and configured scan tier/archive/MP3 quality, and send the selected input explicitly; catalog JSON inputs remain
+Convert audio and Build a catalog show configured libraries as **Sources for this run** checkboxes, with name followed
+by path on one line (long paths ellipsize with full text on hover). Initial checks follow saved enabled states.
+Checkbox changes are private to the session, survive navigation and do not write configuration; even a library
+disabled in Settings can be checked temporarily. Missing paths cannot be selected, and removed paths never run.
+With no selected source, preview/start is disabled. Ad-hoc sources must be added in Library & paths; Repair retains
+its manual path field.
+Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinary explicit-input request per selected
+source, sequentially, with common options and output root. Conversion previews every selected source before one
+confirmation listing the sources; changing selections/options/configuration invalidates the preview, including
+changes during preview. A batch stops on its first failure or cancellation, preserving completed outputs without
+rollback; remaining sources are not started. Source-index labels and per-source progress resets distinguish the current
+worker; the batch's estimated overall fraction weights each source equally, while logs retain the source headings.
+Only the aggregate successful result completes the batch.
+Selected rows display approximate album counts from asynchronous directory enumeration, refreshed on app load and
+debounced saved/draft source-path changes. Counts are audio-containing folders, not tracks; enumeration stops beneath
+each such folder, reads no audio contents, never writes and does not follow directory links. Disc folders can count
+separately. Estimates are advisory, never preflight or authorization. Missing/inaccessible sources show an explicit
+unavailable state with the reason, not zero. Superseded scans are cancelled and late results cannot replace current counts.
+Forms prefill configured scan tier/archive/MP3 quality and send selected inputs explicitly; catalog JSON inputs remain
 separate from audio-library inputs. An unchanged output root is omitted from ordinary operation requests; a changed
 output override is sent, and the separate move request sends its required output root.
 Duplicate and import forms default their catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching
-worker scan output. Duplicate reports default to a unique JSON file in the output root, refreshed after each attempt
+worker scan output; after a multi-source choice this defaults to the first selected source, not a merged catalog.
+Duplicate reports default to a unique JSON file in the output root, refreshed after each attempt
 so another run does not overwrite the previous report. Manual catalog/report choices (including cleared fields) are
 preserved when defaults refresh. Configuration loading updates audio inputs, never catalog inputs with audio paths.
 Computing defaults creates no files or directories; backend path validation remains authoritative.

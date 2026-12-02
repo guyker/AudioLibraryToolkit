@@ -24,10 +24,16 @@ Duplicate review also suggests a fresh report filename under the output root for
 preserved; suggesting paths writes nothing.
 Library & paths lists and edits every source's media name, folder and active state, with add/remove/browse controls,
 compact responsive rows, a minimum-width path field and visible Enabled/Disabled switches.
-Unknown entry members survive edits, and removing an entry never removes its source folder. The operation selector
-shows all names/paths/on-off states and disables inactive sources. Convert audio and Build a catalog use only this
-selector, with no separate manual source input. Add new sources in Settings; no active saved source disables
-preview/start instead of falling back to a remembered path. Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
+Unknown entry members survive edits, and removing an entry never removes its source folder. Convert audio and
+Build a catalog show **Sources for this run** checkboxes with each name followed by its path on one line.
+Checks initially match saved enabled states, but session-only choices can temporarily include disabled libraries
+without changing Settings. Pathless entries cannot be selected; no checked sources disables preview/start.
+There is no separate manual source input. Add new sources in Settings. Selected sources run sequentially with
+common options; conversion previews them all before confirmation, and changed choices invalidate that preview.
+Failure/cancellation stops the batch without starting remaining sources or rolling back completed outputs.
+Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
+No audio is decoded, links are skipped, late results are discarded, and read errors are explicit instead of zero counts.
+Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
 the backend snapshot. FFmpeg & formats exposes separate FLAC/MP3 profiles, resamplers and validated encoder maps,
 plus analysis/probe settings. Edits save grouped patches; clearing a map replaces prior tuning.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
@@ -101,13 +107,15 @@ rather than an invented cause.
 - [DESIGN](../../DESIGN.md): interaction contracts and independent delivery.
 - [UI-K-005](../knowledge/UI-K-005-keep-duplicate-auto-selection-advisory-and-profile-based.md): advisory
   auto-selection; Find only reports; the move remains a separate, explicitly confirmed source-changing action.
+- [UI-K-006](../knowledge/UI-K-006-keep-run-source-choices-private-to-the-session.md): temporary batch scope must not
+  mutate persistent library defaults or restrict temporary inclusion to saved enabled libraries.
 - [UI-K-003](../knowledge/UI-K-003-use-work-driven-estimates-rather-than-simulated-progress.md): overall estimates
   communicate uncertainty rather than simulating progress.
 - [Public worker protocol v1](https://github.com/guyker/AudioLibraryToolkit/blob/main/docs/api/worker-protocol-v1.md):
   external capabilities, not private backend code.
 
 ## Acceptance checks
-- [x] Hidden Electron configuration smoke exercises full library edits, names/paths/on-off display, disabled inactive
+- [x] Hidden Electron configuration smoke exercises full library edits, names/paths/on-off display, private source choices,
       sources, grouped saves, numeric FLAC depth, map clearing and configured scan/MP3 defaults; compact rows align
       at wide widths and wrap without overflow at the minimum supported window width.
 - [x] Settings groups fill the available page width, staying on one row when space permits and wrapping without
@@ -117,8 +125,14 @@ rather than an invented cause.
 - [x] Restore cancellation and backend-read errors preserve drafts; successful restoration keeps other pages'
       edits and writes nothing until Save. Library reset clears configured paths, and profile/connection resets
       remain draft-only.
-- [x] Convert/Scan have only configured sources; empty or all-disabled lists block preview/start and direct users
-      to Library & paths.
+- [x] Convert/Scan have only configured sources; no checked sources blocks preview/start. Checkboxes initialize from
+      saved states but allow private temporary overrides, including libraries disabled in Settings.
+- [x] Multiple checked sources appear in conversion preview and execution batches and scan batches without saving
+      configuration. Changing selection invalidates previews. Source names/paths share a line.
+- [x] Background estimates refresh after path edits while controls stay responsive, ignore stale results and display
+      read errors. Generated filesystem tests cover audio-folder counts, empty/missing sources, links and cancellation.
+- [x] Batch tests preserve sequential order/options, stop on failure/cancellation and retain diagnostics. Generated
+      real-backend checks preview, convert and scan two inactive configured sources without changing config/source audio.
 - [ ] Opening reported Windows folders normalizes slash/namespace forms for the shell without widening report authorization; failures include the path and recovery advice.
 - [ ] Recursive reports show nested CD/bonus metadata and hash-based artwork/companion differences; old reports never imply recursive coverage.
 - [ ] Failed conversion/configuration shows actual backend error details without opening logs. Known interrupted-output

@@ -8,6 +8,7 @@ import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selectio
 
 function installBridge(profiles) {
   let operationResult;
+  let operationEvent;
   let snapshot = { path: "generated-config.json", revision: "fixture", exists: true, configuration: {
     Version: "1.2.0",
     Library: { OutDirectory: "C:\\generated-output", MediaDirectoryList: [
@@ -28,12 +29,16 @@ function installBridge(profiles) {
   };
   window.defaultReads = 0;
   window.saveCount = 0;
+  window.operations = [];
+  window.estimateRequests = [];
+  window.runPrompts = [];
   window.restorePrompts = [];
   window.confirm = (message) => {
     if (message.startsWith("Restore defaults")) {
       window.restorePrompts.push(message);
       return !window.rejectRestore;
     }
+    window.runPrompts.push(message);
     return true;
   };
   window.audioLibrary = {
@@ -71,13 +76,29 @@ function installBridge(profiles) {
     },
     pickDirectory: async () => "C:\\fixture\\Third",
     getOperationPaths: async () => ({ catalogDirectory: "C:\\generated-output\\catalog", reportPath: "report.json" }),
+    estimateSourceAlbums: async (paths) => {
+      window.estimateRequests.push(paths);
+      if (paths.includes("C:\\fixture\\Obsolete"))
+        await new Promise((resolve) => { window.releaseEstimate = resolve; });
+      return paths.map((path) => path.endsWith("Third") ? { path, error: "Fixture access denied" }
+        : { path, count: paths.includes("C:\\fixture\\Obsolete") ? 999 : 12 });
+    },
     getLogs: async () => ({ revision: 0, text: "" }),
-    onLogUpdate: () => () => {}, onOperationEvent: () => () => {},
+    onLogUpdate: () => () => {},
+    onOperationEvent: (handler) => { operationEvent = handler; return () => {}; },
     onOperationError: () => () => {},
     onOperationResult: (handler) => { operationResult = handler; return () => {}; },
     startOperation: async (request) => {
       window.operation = request;
-      queueMicrotask(() => operationResult({ requestId: request.requestId, status: "succeeded", exitCode: 0 }));
+      window.operations.push(request);
+      window.emitSourceProgress = (index, sequence, overallFraction) => operationEvent({
+        requestId: request.requestId,
+        source: { index, total: request.inputPaths.length, inputPath: request.inputPaths[index - 1] },
+        event: { type: "progress", progress: { sequence, overallFraction, label: "Fixture scan",
+          completed: 1, total: 2, unit: "albums", phaseElapsedMs: 1, phase: "fixture", phaseId: "fixture" } },
+      });
+      window.completeOperation = () => operationResult({ requestId: request.requestId, status: "succeeded", exitCode: 0 });
+      if (!window.holdOperation) queueMicrotask(window.completeOperation);
       return request.requestId;
     },
   };
@@ -168,9 +189,20 @@ async function exercise() {
     Object.getOwnPropertyDescriptor(prototype, "value").set.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  await until(() => document.querySelector(".operation-form select")?.value === "C:\\fixture\\First");
-  const initialSources = [...document.querySelector(".operation-form select").options]
-    .slice(1).map((option) => ({ text: option.textContent, disabled: option.disabled }));
+  await until(() => document.querySelector('.run-source-list input:checked')?.value === "C:\\fixture\\First");
+  const readSources = () => [...document.querySelectorAll(".run-source-option")]
+    .map((label) => ({ text: label.textContent, disabled: label.querySelector("input").disabled }));
+  const initialSources = readSources();
+  const secondSource = () => document.querySelectorAll('.run-source-list input')[1];
+  const defaultSecondUnchecked = !secondSource().checked;
+  secondSource().click();
+  await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
+  const temporarySelectionNotSaved = window.saveCount === 0;
+  await until(() => document.querySelector(".run-source-estimate")?.textContent.includes("12 albums"));
+  const row = document.querySelector(".run-source-option");
+  const nameBounds = row.querySelector("strong").getBoundingClientRect();
+  const pathBounds = row.querySelector(".run-source-details > span").getBoundingClientRect();
+  const singleLineSource = Math.abs(nameBounds.top - pathBounds.top) < 4;
   const format = [...document.querySelectorAll(".operation-form select")]
     .find((select) => select.textContent === "FLACMP3");
   format.value = "mp3";
@@ -180,9 +212,54 @@ async function exercise() {
   const defaultQuality = quality.value;
   const convertHasManualSource = [...document.querySelectorAll(".operation-form .path-field")]
     .some((field) => field.textContent.includes("Source library"));
+  window.holdOperation = true;
+  button("Preview operation").click();
+  await until(() => window.operations.length === 1);
+  window.emitSourceProgress(1, 50, 0.8);
+  await until(() => document.querySelector(".progress-estimate")?.textContent.includes("40%"));
+  window.emitSourceProgress(2, 1, 0.2);
+  await until(() => document.querySelector(".progress-estimate")?.textContent.includes("60%"));
+  const batchProgressReset = true;
+  window.completeOperation();
+  window.holdOperation = false;
+  await until(() => button("Start conversion"));
+  const previewBatch = structuredClone(window.operation);
+  secondSource().click();
+  await until(() => button("Preview operation"));
+  const previewInvalidated = !button("Start conversion");
+  secondSource().click();
+  await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
+  window.holdOperation = true;
+  button("Preview operation").click();
+  await until(() => window.operations.length === 2);
+  document.querySelector(".settings-link").click();
+  await until(() => document.querySelector(".settings-page"));
+  button("Convert audio").click();
+  await until(() => document.querySelector(".run-source-list"));
+  window.completeOperation();
+  window.holdOperation = false;
+  await until(() => !document.querySelector(".run-source-list").disabled);
+  const stalePreviewIgnored = !!button("Preview operation") && !button("Start conversion");
+  button("Preview operation").click();
+  await until(() => window.operations.length === 3 && button("Start conversion"));
+  button("Start conversion").click();
+  await until(() => window.operations.length === 4 && button("Preview operation"));
+  const executionBatch = structuredClone(window.operation);
   document.querySelector(".settings-link").click();
   await until(() => document.querySelectorAll(".library-editor fieldset").length === 2);
   let rows = document.querySelectorAll(".library-editor fieldset");
+  change(rows[0].querySelector(".library-path input"), "C:\\fixture\\Obsolete");
+  await until(() => window.releaseEstimate);
+  change(rows[0].querySelector(".library-path input"), "C:\\fixture\\First");
+  await until(() => window.estimateRequests.length >= 3 &&
+    !window.estimateRequests.at(-1).includes("C:\\fixture\\Obsolete"));
+  window.releaseEstimate();
+  button("Convert audio").click();
+  await until(() => document.querySelector(".run-source-estimate")?.textContent.includes("12 albums"));
+  const staleEstimateIgnored = !document.querySelector(".run-source-estimate").textContent.includes("999");
+  document.querySelector(".settings-link").click();
+  await until(() => document.querySelectorAll(".library-editor fieldset").length === 2);
+  rows = document.querySelectorAll(".library-editor fieldset");
   rows[1].querySelector('[type="checkbox"]').click();
   change(rows[1].querySelector(".library-name input"), "Renamed");
   await until(() => document.querySelector('input[value="Renamed"]'));
@@ -238,16 +315,23 @@ async function exercise() {
   button("Build a catalog").click();
   await until(() => button("Start scan"));
   const selectors = [...document.querySelectorAll(".operation-form select")];
-  const source = selectors.find((select) => select.textContent.includes("Renamed"));
   const tier = selectors.find((select) => select.textContent.includes("Audio analysis"));
   const archive = [...document.querySelectorAll(".operation-form label")]
     .find((label) => label.textContent.includes("Archive original FLAC metadata")).querySelector("input").checked;
-  const sources = [...source.options].slice(1).map((option) => ({ text: option.textContent, disabled: option.disabled }));
+  const sources = readSources();
+  const savesBeforeSelecting = window.saveCount;
+  await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
+  await until(() => [...document.querySelectorAll(".run-source-estimate")]
+    .some((element) => element.textContent === "Estimate unavailable" && element.title === "Fixture access denied"));
+  const estimateErrorVisible = true;
+  const sourceSelectionNotSaved = window.saveCount === savesBeforeSelecting;
   const scanHasManualSource = [...document.querySelectorAll(".operation-form .path-field")]
     .some((field) => field.textContent.includes("Source library"));
   const restoredTier = tier.value;
+  const beforeScan = window.operations.length;
   button("Start scan").click();
-  await until(() => window.operation);
+  await until(() => window.operations.length > beforeScan);
+  const scanBatch = structuredClone(window.operation);
   document.querySelector(".settings-link").click();
   await until(() => document.querySelector(".settings-page"));
   button("Library & paths").click();
@@ -261,8 +345,14 @@ async function exercise() {
   await until(() => window.saveCount > savesBeforeDisabling);
   button("Convert audio").click();
   await until(() => button("Preview operation"));
+  const privateSelectionSurvivedSave = document.querySelectorAll('.run-source-list input:checked').length === 1;
+  for (const input of document.querySelectorAll('.run-source-list input:checked')) input.click();
+  await until(() => !document.querySelector('.run-source-list input:checked'));
   const allDisabledBlocked = button("Preview operation").disabled &&
-    document.querySelector('[aria-label="Configured source libraries"]').disabled;
+    !document.querySelector('.run-source-list input:checked');
+  document.querySelector('.run-source-list input').click();
+  await until(() => !button("Preview operation").disabled);
+  const temporaryOverrideAvailable = window.saveCount === savesBeforeDisabling + 1;
   button("Manage source libraries").click();
   await until(() => document.querySelectorAll(".library-row").length === 2);
   const savesBeforeLibraryReset = window.saveCount;
@@ -276,7 +366,7 @@ async function exercise() {
   button("Convert audio").click();
   await until(() => button("Preview operation"));
   const emptyConvertBlocked = button("Preview operation").disabled &&
-    document.querySelector('[aria-label="Configured source libraries"]').disabled;
+    document.querySelectorAll('.run-source-list input').length === 0;
   button("Build a catalog").click();
   const emptyScanBlocked = (await until(() => button("Start scan"))).disabled;
   button("Manage source libraries").click();
@@ -298,7 +388,10 @@ async function exercise() {
     archive, operation: window.operation, cancelled, failedRestorePreservesDraft, restoreDidNotSave,
     otherPagePreserved, restoredFormatPatch, restoredTier, convertHasManualSource, scanHasManualSource,
     libraryResetDraftOnly, emptyLibraryPatch, emptyConvertBlocked, emptyScanBlocked, connectionCleared,
-    savedProfiles: window.savedProfiles, restorePrompts: window.restorePrompts, allDisabledBlocked, profileResetDraftOnly };
+    savedProfiles: window.savedProfiles, restorePrompts: window.restorePrompts, allDisabledBlocked, profileResetDraftOnly,
+    defaultSecondUnchecked, temporarySelectionNotSaved, singleLineSource, previewBatch, executionBatch, batchProgressReset,
+    previewInvalidated, stalePreviewIgnored, staleEstimateIgnored, scanBatch, estimateErrorVisible, privateSelectionSurvivedSave,
+    temporaryOverrideAvailable, runPrompts: window.runPrompts, sourceSelectionNotSaved };
 }
 
 const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 30000);
@@ -356,14 +449,25 @@ app.whenReady().then(async () => {
     { mediaPath: "C:\\fixture\\Third", mediaName: null, isActive: true },
   ]);
   assert.deepEqual(result.formatPatch, { Tools: { FFmpeg: { Flac: { BitsPerSample: 24, ExtraEncoderOptions: {} } } } });
-  assert.deepEqual(result.initialSources.map((source) => source.disabled), [false, true]);
+  assert.deepEqual(result.initialSources.map((source) => source.disabled), [false, false]);
   assert.ok(result.initialSources[0].text.includes("First") && result.initialSources[1].text.includes("Second"));
   assert.equal(result.defaultQuality, "6");
   assert.equal(result.sources.length, 2);
   assert.ok(result.sources.every((source) => !source.disabled));
   assert.equal(result.restoredTier, "catalog");
   assert.equal(result.archive, false);
-  assert.equal(result.operation.parameters.inputPath, "C:\\fixture\\Second");
+  assert.deepEqual(result.scanBatch.inputPaths, ["C:\\fixture\\Second", "C:\\fixture\\Third"]);
+  assert.ok(result.defaultSecondUnchecked && result.temporarySelectionNotSaved && result.sourceSelectionNotSaved);
+  assert.deepEqual(result.previewBatch.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\Second"]);
+  assert.equal(result.previewBatch.mode, "preview");
+  assert.ok(result.batchProgressReset);
+  assert.deepEqual(result.executionBatch.inputPaths, result.previewBatch.inputPaths);
+  assert.equal(result.executionBatch.mode, "run");
+  assert.ok(result.previewInvalidated && result.stalePreviewIgnored && result.staleEstimateIgnored &&
+    result.singleLineSource && result.estimateErrorVisible);
+  assert.ok(result.privateSelectionSurvivedSave && result.temporaryOverrideAvailable);
+  assert.ok(result.runPrompts.some((prompt) => prompt.includes("Selected sources (2)") &&
+    prompt.includes("C:\\fixture\\First") && prompt.includes("C:\\fixture\\Second")));
   assert.equal(result.operation.parameters.outputDirectory, undefined);
   assert.equal(result.convertHasManualSource, false);
   assert.equal(result.scanHasManualSource, false);

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     ipcRenderer.invoke("duplicates:selection-profiles:save", profiles),
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
+  estimateSourceAlbums: (paths) => ipcRenderer.invoke("sources:estimate-albums", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),
   discoverBackend: () => ipcRenderer.invoke("backend:discover"),

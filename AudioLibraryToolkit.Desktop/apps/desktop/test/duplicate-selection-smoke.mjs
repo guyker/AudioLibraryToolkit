@@ -37,6 +37,7 @@ function installBridge(reports, profiles) {
       window.finishLoadingProfile = () => resolve(profiles);
     }),
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
+    estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: () => () => {}, onOperationEvent: () => () => {}, onOperationError: () => () => {},
     onOperationResult: (handler) => { result = handler; return () => { result = undefined; }; },

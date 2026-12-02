@@ -29,8 +29,11 @@ The check shows whether an update is needed; confirm to migrate or cancel to lea
 setting is listed on a Settings tab; select or point at the "?" beside it for what it does and what changes when you
 edit it. **Restore defaults** resets only the selected page after confirmation; review and Save to apply.
 On Library & paths this clears the output root/source list, never the folders themselves.
-Add, name and enable source folders in **Settings > Library & paths**. Convert audio and Build a catalog use
-that configured list rather than a second manual source field; at least one enabled source is required.
+Add and name source folders in **Settings > Library & paths**. Convert audio and Build a catalog use that configured
+list rather than a second manual source field. Check one or more **Sources for this run**; initial checks follow
+Settings, but changes (including temporarily checking a disabled source) stay private to this session.
+Selected sources run sequentially, stopping on failure or cancellation. Conversion previews them all before confirmation.
+Each selected source shows an approximate album-folder count, calculated in the background without reading audio.
 Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
 lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to

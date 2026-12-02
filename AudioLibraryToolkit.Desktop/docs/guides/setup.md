@@ -23,8 +23,14 @@ FFmpeg/native runtime prerequisites belong
 to the toolkit installation; they are not included in the desktop installer.
 
 In **Settings > Library & paths**, add and name source folders, turn on their Enabled switches, set the output root
-and save. Convert audio and Build a catalog use only the configured-source selector; disabled entries are unavailable.
-With no enabled source, the app directs you back to Settings and blocks preview/start. Repair still allows a manual
+and save. In Convert audio and Build a catalog, check one or more **Sources for this run**. Initial checks follow
+the saved Enabled switches; checking/unchecking is session-only and can temporarily include a disabled library.
+Source names and paths share one line. Selected sources show approximate album counts calculated in the background
+on load and after source-path edits. This counts audio-containing folders, not actual release metadata; disc folders
+may count separately. Unreadable sources show an unavailable estimate with a reason on hover.
+Sources run sequentially using the same options. Conversion previews all selected sources before one confirmation;
+changing choices requires another preview. Failure or Stop prevents subsequent sources from starting; completed
+outputs remain. With no checked source, preview/start is blocked. Repair still allows a manual
 source path. Operation forms prefill and send the selected input path. Catalog JSON inputs for
 duplicate detection and database import are separate from audio-library paths. An unchanged output root is omitted
 from ordinary requests; a changed output override is sent, and the separate Move action sends its required root.
