@@ -111,6 +111,37 @@ Each format's `ExtraEncoderOptions` is an integer map (booleans use 0/1), empty 
 and `cutoff` (0-24000 Hz). Unknown names, non-integers, out-of-range values and reversed min/max orders fail validation.
 ABR is not exposed: VBR remains the rate-control mode. Arguments are passed as vector elements, never shell text.
 
+### FLAC output settings (config 1.11.0)
+
+`Tools.FFmpeg.Flac` also holds the policies below, in the same order as the Desktop "FLAC output" tab. Every default
+preserves the pre-1.11.0 behaviour (fixed 16-bit/44.1 kHz, no downmix, re-encode every source, copy lossy audio, keep
+tags and `.cue` files unchanged). Policies are applied during preparation and verified before installation.
+
+| Setting | Default / allowed values | Effect |
+|---|---|---|
+| `SampleRateMode` | `fixed`; `fixed`, `keep`, `cap`, `family` | `fixed` uses `SampleRateHz`; `keep` preserves the source rate; `cap` keeps the rate up to `SampleRateHz`; `family` keeps the 44.1 or 48 kHz family and picks the highest rate in it not above `SampleRateHz` |
+| `BitDepthMode` | `fixed`; `fixed`, `keep`, `cap` | `keep` preserves 16/24-bit sources (32-bit and float become 24-bit); `cap` never exceeds `BitsPerSample` |
+| `Channels.Downmix` | `keep`; `keep`, `stereo` | `stereo` folds multichannel audio with `Channels.MatrixEncoding` (`none`, `dolby`, `dplii`) and the `CenterMixLevel`, `SurroundMixLevel`, `LfeMixLevel` gains (0-1) |
+| `Channels.AssumeLayout` | `auto` | A named layout relabels files with a wrong or missing layout; it applies only when the channel count matches |
+| `Encoder.FrameSize` | 0; 0 or 16-65535 | Samples per block; 0 keeps FFmpeg's choice |
+| `ExistingFlac` | `reencode`; `reencode`, `copy-matching`, `keep-format` | `copy-matching` copies a FLAC whose rate, depth and channels already match (with no relabel, downmix, HDCD or de-emphasis, no cue segment, and `Artwork` unchanged); `keep-format` recompresses with the source rate, depth and channels |
+| `Sources.ExtraFormats` | `[]` | Extra lossless extensions (`.aif .aiff .aifc .tta .shn .tak .w64 .caf .rf64 .mlp .thd .mka`) accepted as sources; every file is probed |
+| `Sources.LossySources` | `copy`; `copy`, `skip` | Lossy audio other than AAC `.m4a` is never transcoded to FLAC: `copy` keeps it as a companion, `skip` leaves it out (including lossy-coded `.m4a`, which `copy` still converts as before) and lists it in the audit `skippedAudio` |
+| `Sources.Hdcd`, `Sources.RemovePreEmphasis` | false | Opt-in HDCD decoding (20-bit audio written as 24-bit) and CD de-emphasis for 44.1 kHz sources |
+| `Sources.DsdSampleRateHz`, `DsdGainDb`, `DsdLowPassHz` | 0, 0.0, 0 | DSD-to-PCM rate (0 follows the rate mode; otherwise 8000-705600), gain (-24 to 24 dB) and low-pass (Hz, 0 disabled) |
+| `Tags.NormalizeKeys` | false | Rename alias tag keys (TRACK, DISC, ALBUM ARTIST, YEAR...) to the standard names; TagLib uppercases keys |
+| `Tags.EncoderTag` | `keep`; `keep`, `remove` | `remove` drops the encoder tag; FFmpeg's vendor string (`Lavf...`) cannot be removed |
+| `Tags.ReplayGain` | `keep`; `keep`, `strip`, `track`, `album` | Copy, remove or recompute ReplayGain from the converted audio |
+| `Cue` | `keep`; `keep`, `embed`, `split` | `embed` also stores the cue text in the CUESHEET tag of whole-image outputs (the `.cue` is still copied); `split` cuts an image into `NN - Title.flac` tracks and does not copy the `.cue` |
+| `Artwork.MaxSize`, `JpegQuality`, `FrontCoverOnly`, `EmbedFolderArt` | 0, 2, false, false | Scale larger pictures to fit (64-8192; 0 keeps bytes), resized JPEG quality (1-31), keep only the front cover (first picture when none is marked front), embed a `cover`/`folder`/`front`/`albumart` file only for tracks with no picture |
+
+Defaults for the remaining keys are in `config.default.json`. A run may override any member of this object without
+changing the file: CLI `convert --flac-set Key=Value` (repeatable, dotted names such as `Channels.Downmix=stereo`) and
+worker `convert.parameters.flac` (F-012). Overrides are validated against the full `Flac` schema, unknown keys are
+rejected, and the effective values are recorded as `flacOverrides` in `conversion-audit.json` (F-003). Seek tables and
+padding are not configurable: FFmpeg's FLAC muxer always writes the STREAMINFO MD5 and an 8 KiB padding block and no
+seek table.
+
 The worker configuration API reads the same per-user file or explicit `configPath`. Read and validate operations
 return defaults for a missing file without creating it. A save applies only supplied keys: nested objects
 are merged member by member, while any other value, including `MediaDirectoryList` and
@@ -128,7 +159,7 @@ After upgrading, run the installed `bin/migrate_config.py` to merge the shipped 
 config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
 Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
 value. Version `1.2.0` relocates known flat fields into the groups, migrates the encoder alias and removes the unused
-quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`; `1.6.0` adds `Tools.FFmpeg.Mp3.MaxArtworkSize` and `ArtworkJpegQuality`; `1.7.0` adds `Conversion.ReplayGain`. `1.8.0` adds the `Tools.FFmpeg.Opus`/`Aac` profiles and the `ConvertToOpus`/`ConvertToAac` sidecar policies; `1.9.0` adds `Conversion.Presets`; `1.10.0` adds `Conversion.SplitCueSheets`. The version advances only with a successful, revision-checked replacement and backup (K-082).
+quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`; `1.6.0` adds `Tools.FFmpeg.Mp3.MaxArtworkSize` and `ArtworkJpegQuality`; `1.7.0` adds `Conversion.ReplayGain`. `1.8.0` adds the `Tools.FFmpeg.Opus`/`Aac` profiles and the `ConvertToOpus`/`ConvertToAac` sidecar policies; `1.9.0` adds `Conversion.Presets`; `1.10.0` adds `Conversion.SplitCueSheets`; `1.11.0` adds the FLAC output policies above. The version advances only with a successful, revision-checked replacement and backup (K-082).
 An invalid or newer file is not downgraded. Normal startup does not migrate files.
 
 ## Entry points

@@ -56,9 +56,12 @@ rebuild the editors from the snapshot the backend returned, and a save sends onl
 backend preserves comments and unknown keys, merges nested settings objects member by member, replaces an edited list
 as a whole (comments inside that list are lost) and remains responsible for validation and safe file replacement.
 For config `1.2.0` and later, `configurationEditor.mjs` translates editor leaf names into the functional groups in the
-returned snapshot, retaining compatibility with older flat snapshots. FFmpeg & formats exposes separate typed
-FLAC/MP3 profiles, resamplers, analysis/probe settings and allowlisted integer encoder-option maps; an empty map
-replaces earlier tuning. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
+returned snapshot, retaining compatibility with older flat snapshots. The FLAC output tab exposes the typed FLAC
+policies in titled sections, Lossy output the MP3/Opus/AAC profiles, and FFmpeg the program, probe and per-format
+resamplers; analysis settings live on Scanning and allowlisted integer encoder-option maps stay JSON editors (an empty map
+replaces earlier tuning). Convert audio's session-only **FLAC settings for this run** panel (`flacOverrides.mjs`) reuses the
+FLAC field descriptors, compares each value with the saved one and sends only the differences as the worker `flac`
+object; it never writes the configuration. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
 add/remove/browse, and preserves unknown per-entry members. Compact rows keep the name and a minimum-width folder
 field on one line when space permits, wrap on narrower windows, and show a labelled Enabled/Disabled switch.
 Long source lists scroll within the workbench, not the outer document; the Save action remains reachable.

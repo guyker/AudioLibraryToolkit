@@ -894,6 +894,11 @@ void compareTags(PreservationAudit::Result& result, const Media& source, const M
         }
 
         const auto resolvedKey = resolvedKeys.find(key);
+        if (allowances.channelLayoutChanged && key == "waveformatextensible_channel_mask" && !equal) {
+            addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
+                "The channel layout was changed as requested, so the layout mask differs or was dropped.");
+            continue;
+        }
         if (allowances.embeddedCueSheet && key == "cuesheet" && !equal) {
             addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
                 std::string("The album's cue sheet text was embedded as requested") +

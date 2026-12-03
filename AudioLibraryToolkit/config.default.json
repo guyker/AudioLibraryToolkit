@@ -134,8 +134,9 @@
           // Additional lossless formats accepted as sources, lowercase with a leading dot. Supported: .aif, .aiff,
           // .aifc, .tta, .shn, .tak, .w64, .caf, .rf64, .mlp, .thd, .mka. Every file is probed before conversion.
           "ExtraFormats": [],
-          // copy copies lossy audio files found in the source tree as they are; skip leaves them out of the output.
-          // Lossy audio is never transcoded to FLAC.
+          // copy copies lossy audio files found in the source tree as they are (AAC .m4a files are still converted
+          // as before); skip leaves all lossy audio, including .m4a, out of the output. Other lossy audio is never
+          // transcoded to FLAC.
           "LossySources": "copy",
           // Decode HDCD-encoded 16-bit/44.1 kHz stereo sources to 20-bit audio (written as 24-bit FLAC).
           "Hdcd": false,

@@ -42,6 +42,9 @@ export function buildFlacOverrides(configuration, values, text) {
         continue;
       }
     }
+    if (typeof value === "string" && value.trim() !== "" && typeof configurationValue(configuration, key) === "number") {
+      value = Number(value);
+    }
     if (value === "" || (typeof value === "number" && !Number.isFinite(value))) {
       errors.push(`${fieldLabel(key)} needs a value.`);
       continue;

@@ -229,6 +229,12 @@ and actionable preservation warnings and errors remain visible.
    ReplayGain is computed, replaces the track tags
    (`Mp3TagMetadata::ApplyOverrides`) and verifies TITLE/TRACKNUMBER by readback instead of the whole-image
    preservation comparison. ReplayGain slices the image measurement per track (peak is the image peak).
+   FLAC runs use `Tools.FFmpeg.Flac` for the same planning decisions: `Sources.ExtraFormats` extensions are converted
+   only when the probed codec is lossless, `Sources.LossySources: skip` lists lossy audio (including lossy `.m4a`) in
+   `skippedAudio`, `Cue: split` plans per-track outputs like the lossy case (named `NN - Title.flac`, `.cue` not
+   copied) and `Cue: embed` marks whole-image outputs whose cue text is written to the CUESHEET tag
+   (`FolderConvert::PrepareConversion`, `FolderConversionPlan::embeddedCueImages`). The CLI/worker cue flags override
+   `Flac.Cue`; the config `Conversion.SplitCueSheets` stays lossy-only.
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total
    unknown) and `Conversion planning` (destinations checked out of the known total, with ETA); an early planning
    failure logs the phase as `[stopped]`.
@@ -275,6 +281,15 @@ Per file, `MediaConversionTask::ConvertFile`:
    Each has independent swr/soxr resampler parameters and allowlisted integer encoder options. An explicit runtime
    MP3 quality overrides its profile. Default FLAC remains 16-bit/44100 Hz with triangular dither; MP3 keeps
    44100/48000 Hz and otherwise uses 48000 Hz, with VBR quality 0 and no intermediate FLAC depth reduction.
+   The FLAC profile additionally selects, per file, the sample-rate and bit-depth modes, channel downmix/relabel,
+   HDCD/de-emphasis/DSD source handling, frame size and resampler (all expressed as filter/encoder arguments in
+   `conversionArguments`), then `FlacTagEditor` applies tag-key normalization, encoder-tag removal and ReplayGain
+   strip/recompute with TagLib, and artwork resizing, front-cover-only and folder-art embedding run before install.
+   `ExistingFlac: copy-matching` copies a FLAC verbatim (then only tag edits apply) when its rate, depth and channels
+   already match, no relabel/downmix/HDCD/de-emphasis/cue segment applies and the artwork options are off; every other
+   file is encoded. Session overrides (`ConversionOptions::flacOverrides`, from CLI `--flac-set` or worker `flac`)
+   are validated by `AppSettingsJson::ApplyFlacOverrides` against the whole `Flac` schema (unknown keys rejected) and
+   merged over the configured profile by `PrepareConversion`; the configuration file is never written (K-096).
    Attached pictures are copied per output stream (`-c:v:N copy`); for MP3 with an effective
    `Mp3.MaxArtworkSize` above 0, pictures larger than the limit are scaled to fit (PNG stays PNG, others become
    JPEG at `ArtworkJpegQuality`) (K-090).
@@ -801,6 +816,7 @@ The template and worker snapshots use the following groups. Leaf names below are
 | `Logging.LogLevel` | 1 (0-6) | Detailed session-file threshold; CLI overrides, console remains concise |
 | `Tools.FFmpeg.Executable` | `bundled` | App-relative encoder or explicit absolute override; never PATH lookup |
 | `Tools.FFmpeg.Flac`, `Tools.FFmpeg.Mp3` | separate profiles above | Typed format, resampler and allowlisted encoder tuning; output verified against effective profile |
+| `Tools.FFmpeg.Flac` policies (1.11.0) | fixed 16-bit/44.1 kHz, `keep` channels, `reencode`, lossy `copy`, `Cue: keep`, tags/artwork unchanged | Sample-rate/bit-depth modes, channel downmix and layout, frame size, `ExistingFlac`, `Sources.*` (extra formats, lossy policy, HDCD, de-emphasis, DSD), `Tags.*`, `Cue`, `Artwork.*`; see F-007. Seek tables and padding are not configurable (FFmpeg's muxer always writes the MD5 and an 8 KiB padding block). CLI `--flac-set` / worker `flac` override them for one run |
 | `Tools.FFmpeg.Mp3.MaxArtworkSize`, `ArtworkJpegQuality` | 0, 2 | Scale MP3 pictures larger than N px to fit (0 keeps originals; 64-8192); JPEG `-q:v` 1-31 for resized artwork; `--max-artwork-size`/worker `maxArtworkSize` override per run (K-090) |
 | `Tools.FFmpeg.Probe` | 10485760 bytes / 5000000 microseconds | Linked-library metadata probe budget; does not relax strict repair decoding |
 | `Tools.FFmpeg.Analysis` | true peak on / -60 dBFS | Optional inter-sample true peak and decoded leading/trailing silence threshold |
@@ -844,6 +860,8 @@ no audio. Describes the source, not the output.
 directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: `counts.skippedByTagIssue`,
 `tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`, `replayGain`, `splitCueSheets`, `maxArtworkSize` (0 = original artwork),
 `counts.splitCueImages`, `counts.copiedLossyAudio`, `copiedLossyAudio[]` (relative lossy sources copied as companions),
+FLAC only: `splitCueSheets`, `embedCueSheets`, `counts.embeddedCueSheets`, `replayGain` (when recomputed) and
+`flacOverrides` (the validated session override object, when one was supplied),
 `files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
 (`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,
 `resources[]` {`status`, `resource`, `name`, `detail`, `fatal`}}. Resource statuses are

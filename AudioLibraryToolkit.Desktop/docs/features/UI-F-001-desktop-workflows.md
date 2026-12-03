@@ -9,8 +9,8 @@ configuration or create an editable configuration from the backend's shipped tem
 per-user or explicitly selected configuration file. Grouped settings edit backend-serialized values through
 revision-checked worker operations; a save sends only the settings the user changed, and the backend preserves
 comments/unknown keys (also inside nested objects; an edited list is replaced whole) and atomically saves validated
-changes. Every backend setting appears on a tab (Library & paths, Scanning, Conversion, Repair, Duplicates,
-Performance, Logging, FFmpeg & formats) with a "?" tooltip describing its usage and impact; enumerated settings are dropdowns and the
+changes. Every backend setting appears on a tab (Library & paths, Scanning, Conversion, FLAC output, Lossy output, FFmpeg,
+Repair, Duplicates, Performance, Logging) with a "?" tooltip describing its usage and impact; enumerated settings are dropdowns and the
 repair categories are four dropdowns where container and decode offer only off/detect. Restore defaults confirms and
 resets only the current page's draft, keeping other pages' edits; saving remains explicit. Backend values come from
 the selected executable's built-in defaults without creating a query file or changing the actual config.
@@ -40,8 +40,17 @@ or changed ones, or replace all), **Parallel jobs** (automatic or 1-16) and **Co
 latter two start from the saved `ParallelJobs`/`ContinueOnError` settings, and the confirmation lists the chosen
 modes. **Write a playlist (.m3u8) in each album folder** starts from the saved `Playlists` setting. The output format offers FLAC, MP3, Opus and AAC (.m4a); Opus and AAC show a **Bitrate** starting from `Tools.FFmpeg.Opus`/`Aac.BitrateKbps`. For lossy formats, **Lossy sources** (skip, copy unchanged, or transcode) starts from the saved `LossySources` setting and **ReplayGain** (off, track, or track and album) from `ReplayGain`, and **Split single-file albums by their cue sheet** from `SplitCueSheets`; for MP3 only, **Embedded artwork** (keep original size or resize to fit N px) starts from `Tools.FFmpeg.Mp3.MaxArtworkSize`. When `Conversion.Presets` has entries, a **Preset** list (Custom by default) fills the output format and its options from the chosen preset, resetting unspecified options to the saved settings; changing any of those options returns the list to Custom. The client sends the resulting explicit options, not the preset name. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
 Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
-the backend snapshot. FFmpeg & formats exposes separate FLAC/MP3 profiles, resamplers and validated encoder maps,
-plus analysis/probe settings. Edits save grouped patches; clearing a map replaces prior tuning.
+the backend snapshot. Settings tabs split their settings into titled sections. FLAC output holds the Sample rate, Bit
+depth, Channels, Encoder, Existing FLAC files, Sources and decoding, Tags, Cue sheets and Artwork sections (with a link
+to the Sidecars setting on Conversion); Lossy output holds the shared lossy options plus MP3, Opus and AAC; FFmpeg holds
+the program, metadata probe and each format's resampler. Edits save grouped patches; clearing a map replaces prior tuning.
+Settings hidden because the connected backend does not serialize them (an older backend without the 1.11.0 FLAC keys)
+are not shown on the tab or in the Convert form.
+When the output format is FLAC, Convert audio shows a collapsible **FLAC settings for this run** panel with the same
+sections, starting from the saved values. Changes apply to this session only: Desktop sends just the differences as
+the worker `flac` object, lists them in the confirmation, never writes them to the configuration, discards the preview
+when they change, and **Use saved values** clears them. The panel is not gated on the `convert.flac-settings.v1` feature
+because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
 Duplicate review is report-first. **Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. The report stays on screen and each matching album has
@@ -132,6 +141,9 @@ rather than an invented cause.
       edits and writes nothing until Save. Library reset clears configured paths, and profile/connection resets
       remain draft-only.
 - [ ] Convert sends `update`, `overwrite`, `jobs`, `continueOnError`, `playlists`, (lossy targets) `lossySources`, `replayGain` and `splitCueSheets`, (MP3) `maxArtworkSize` and (Opus/AAC) `bitrate` from the run options without changing Settings.
+- [x] FLAC session overrides: editing the "FLAC settings for this run" panel sends only the changed values as `flac`,
+      lists them in the confirmation, invalidates the preview and never changes Settings; **Use saved values** sends no
+      `flac`; the panel is absent for other targets (`flacOverrides.mjs` unit tests and the configuration UI smoke).
 - [x] Convert/Scan have only configured sources; no checked sources blocks preview/start. Checkboxes initialize from
       saved states but allow private temporary overrides, including libraries disabled in Settings.
 - [x] Multiple checked sources appear in conversion preview and execution batches and scan batches without saving

@@ -1129,6 +1129,11 @@ int MediaConversionTask::ConvertFile()
         std::error_code copyError;
         fs::copy_file(preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath, _targetTMPPath,
             fs::copy_options::none, copyError);
+        if (!copyError) {
+            // A read-only source must not make the temporary (and later the installed) output read-only.
+            fs::permissions(_targetTMPPath, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
+                fs::perms::others_read, fs::perm_options::replace, copyError);
+        }
         if (copyError) {
             spdlog::error("Cannot copy '{}': {}", CommonUtils::path_to_utf8(_sourcePath), copyError.message());
             result = -1;
@@ -1309,6 +1314,7 @@ int MediaConversionTask::ConvertFile()
     PreservationAudit::Allowances allowances;
     allowances.droppedNonFrontPictures = !lossyTarget && _options.ffmpeg.Flac.Artwork.FrontCoverOnly;
     allowances.embeddedCueSheet = embeddedCueText.has_value();
+    allowances.channelLayoutChanged = !lossyTarget && flacTarget && (flacTarget->downmix || !flacTarget->relabelLayout.empty());
     const int auditMaxArtwork = !lossyTarget ? _options.ffmpeg.Flac.Artwork.MaxSize
         : _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0;
     _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, verifiedArchive,

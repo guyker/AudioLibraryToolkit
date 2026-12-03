@@ -51,6 +51,8 @@ struct Allowances
 {
     bool droppedNonFrontPictures{ false };
     bool embeddedCueSheet{ false };
+    // The channel count or layout was deliberately changed, so the layout mask tag may be dropped or rewritten.
+    bool channelLayoutChanged{ false };
 };
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,

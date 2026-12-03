@@ -20,6 +20,10 @@ gain tags differing from the source are non-fatal `Normalized`, K-091) and `maxA
 picture resized to fit that limit is a non-fatal `Normalized` `picture-payload` entry (K-090). With cue splitting, `splitCueSheets`
 and `counts.splitCueImages` are recorded; each track has a non-fatal `Normalized` `cue-split` entry instead of the
 whole-image tag comparison, and a TITLE/TRACKNUMBER readback mismatch is fatal.
+FLAC reports record `splitCueSheets` and `embedCueSheets` (cue embed stores the CUESHEET tag), the counts
+`splitCueImages` and `embeddedCueSheets`, `replayGain` when `Tags.ReplayGain` recomputes it, and `flacOverrides`
+(the run's session overrides, exactly as validated) when a CLI `--flac-set` or worker `flac` object was supplied.
+Lossy files dropped by `Sources.LossySources: skip` are listed in `skippedAudio`.
 For FLAC-to-MP3 conversion, TagLib writes mapped FLAC comments to ID3v2.4 and the audit reads the resulting ID3
 properties directly through TagLib, including repeated values and their key spellings; FFmpeg's flattened tag
 dictionary is not used for MP3 tag comparison. Unsupported FLAC metadata still requires a verified sidecar or a

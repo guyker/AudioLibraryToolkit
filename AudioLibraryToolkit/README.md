@@ -15,7 +15,7 @@ audio integrity, repair FLAC and MP3 metadata, convert audio, and export a searc
 - **Scan and catalog a music library:** collect tags and audio properties in JSON, optionally check audio integrity,
   and import the results into SQLite.
 - **Repair FLAC and MP3 metadata:** preview recognized problems and write repaired copies without re-encoding audio.
-- **Convert audio:** create configurable FLAC files (default 16-bit / 44.1 kHz) or convert FLAC to MP3 using FFmpeg.
+- **Convert audio:** create configurable FLAC files (default 16-bit / 44.1 kHz; sample rate, bit depth, channels, tags, cue sheets and artwork are all tunable) or convert lossless audio to MP3, Opus or AAC using FFmpeg.
 
 Scanning and duplicate checking are read-only with respect to the music library. Conversion and repair write to a
 separate output tree. Source libraries are strictly read-only in every option: no file or folder in a source is ever
@@ -147,7 +147,7 @@ The compact menu shows numbered actions; selecting one displays its input, outpu
 press Enter; invalid input is retried, `0` exits, and end-of-input exits without running an action.
 Option `5` is explicitly unavailable: scan with `2`, then import into SQLite with `4`.
 Option `1` writes to `OutDirectory\normalized-flac\<mediaName>` and leaves the source tree untouched.
-It uses `Tools.FFmpeg.Flac` (default 16-bit / 44.1 kHz with triangular dithering), maps tags and supported embedded pictures,
+It uses `Tools.FFmpeg.Flac` (default 16-bit / 44.1 kHz with triangular dithering; see [FLAC output options](#flac-output-options)), maps tags and supported embedded pictures,
 archives original native FLAC metadata in `<filename>.flac.flac-metadata` sidecars when
 `MetadataSidecars.ConvertToFlac` is `optional` or `required` (default `disabled`), and keeps every written
 folder complete: other regular files there, including MP3 beside converted tracks, are copied unchanged, as are
@@ -361,7 +361,8 @@ Config `1.3.0` organizes settings by responsibility: **Library**, **Scan**, **Co
 `Tools.FFmpeg` contains separate FLAC/MP3 output and resampler profiles, allowlisted advanced encoder maps,
 metadata-probe budgets and analysis settings. FLAC defaults remain 44100 Hz/16-bit/triangular dither; MP3 defaults
 remain VBR 0 and preserve 44100/48000 Hz. Rate, depth, compression and resampling can now be tuned without editing
-code. Only approved format options are configurable: source/output paths, stream mapping, codecs, metadata
+code. Config `1.11.0` adds the FLAC rate/depth modes, channel, encoder, existing-FLAC, source, tag, cue and artwork
+policies (see [FLAC output options](#flac-output-options)). Only approved format options are configurable: source/output paths, stream mapping, codecs, metadata
 preservation, progress and strict repair safety cannot be overridden by arbitrary command lines.
 See [F-007](../docs/features/F-007-configuration.md#ffmpeg-tuning) for every tuning field and allowed encoder map.
 Desktop Settings exposes these groups and edits all source names, folders and active states; its operation source
@@ -451,7 +452,9 @@ AudioLibraryToolkit repair "D:\Music" --integrity-mode fix --rules mp3.leading-d
 whose required properties cannot be verified, are rejected and fail the command. AAC sources (`.m4a`) are exempt from
 the bit-depth check because encoded AAC has no meaningful source PCM bit depth, but still require a verified rate of at
 least 44.1 kHz; a warning notes that lossy-to-FLAC conversion cannot restore lost quality. Accepted audio is converted
-with the configured FLAC profile (default 16-bit, 44.1 kHz with triangular dithering).
+with the configured FLAC profile (default 16-bit, 44.1 kHz with triangular dithering); `--flac-set Key=Value`
+(repeatable, for example `--flac-set SampleRateMode=keep --flac-set Channels.Downmix=stereo`) overrides any
+`Tools.FFmpeg.Flac` member for one run without touching the configuration file.
 Existing destinations cause an error unless `--overwrite` is
 specified; `--update` instead keeps destinations not older than their source (companions must also match in size)
 and replaces older ones, never deleting outputs whose source was removed. `--jobs N` (0-16) sets parallel encodes
@@ -530,7 +533,8 @@ Every regular file not selected for FLAC conversion in a written folder is copie
 Ogg and other unsupported audio beside converted tracks. Folders without audio, including empty folders, stay with
 their written parent. Converted
 sources are represented by their new `.flac` files, not additional copies of their original audio containers.
-Cue sheets/playlists are not rewritten and may still refer to old names or source audio properties.
+Cue sheets/playlists are not rewritten and may still refer to old names or source audio properties, except that
+`Tools.FFmpeg.Flac.Cue` can embed a sheet into the FLAC or split a single-file album (see FLAC output options).
 Native metadata sidecars do not contain audio or restore precision lost through resampling/dithering.
 
 A folder whose source subtree contains audio but no file to convert (for example an MP3-only album) is skipped
@@ -577,6 +581,35 @@ report are complete. A crash/power loss cannot run renaming cleanup, so this mar
 Existing markers block reuse: inspect the report/output and move the incomplete tree or explicitly remove the marker
 before retrying. Reports require `--overwrite` when reusing completed output. Source files bearing either reserved
 state filename at the library root block preflight, before any output is created.
+
+### FLAC output options
+
+`Tools.FFmpeg.Flac` (config 1.11.0) defaults to the previous behaviour: 16-bit, 44.1 kHz, triangular dither, FFmpeg's
+default compression level, lossy audio copied beside the output. Everything below is optional; Desktop Settings has a
+"FLAC output" tab with the same groups, and the Desktop Convert form can override them for one session.
+
+| Group | Keys | Choices |
+|---|---|---|
+| Sample rate | `SampleRateMode`, `SampleRateHz` | `fixed` (always the rate), `keep`, `cap` (never above), `family` (keep the 44.1 or 48 kHz family, highest rate not above `SampleRateHz`) |
+| Bit depth | `BitDepthMode`, `BitsPerSample` | `fixed` 16 or 24, `keep`, `cap` |
+| Channels | `Channels.Downmix`, `MatrixEncoding`, `CenterMixLevel`, `SurroundMixLevel`, `LfeMixLevel`, `AssumeLayout` | `keep` or `stereo`; optional Dolby/DPLII matrix; layout relabel |
+| Encoder | `CompressionLevel`, `Encoder.FrameSize`, `ExtraEncoderOptions`, `Resampler.*` | compression -1..12, frame size 0 or 16-65535 |
+| Existing FLAC | `ExistingFlac` | `reencode`, `copy-matching` (copy FLAC already at the target format), `keep-format` (recompress, keep rate/depth/channels) |
+| Sources | `Sources.ExtraFormats`, `LossySources`, `Hdcd`, `RemovePreEmphasis`, `Dsd*` | extra lossless extensions confirmed by a probe; `copy` or `skip` lossy files |
+| Tags | `Tags.NormalizeKeys`, `EncoderTag`, `ReplayGain` | uppercase keys; remove encoder tag; keep, strip or recompute track/album ReplayGain |
+| Cue sheets | `Cue` | `keep` (companion only), `embed` (CUESHEET tag, `.cue` still copied), `split` (one `NN - Title.flac` per track) |
+| Artwork | `Artwork.MaxSize`, `JpegQuality`, `FrontCoverOnly`, `EmbedFolderArt` | resize, keep one picture, or embed a `cover`/`folder`/`front`/`albumart` image file for tracks that have no picture |
+
+Sidecars remain `Conversion.MetadataSidecars`. Seek tables and padding are not configurable: FFmpeg's FLAC muxer
+always writes the MD5 and an 8 KiB padding block and writes no seek table. A run's overrides come from
+`--flac-set Key=Value` (CLI) or the worker `flac` object; unknown keys or invalid values reject the run and are recorded as
+`flacOverrides` in `conversion-audit.json`. `ExistingFlac: copy-matching` skips encoder settings for copied files
+(tag options still apply) and is disabled by the artwork options. With `Sources.LossySources: skip` even lossy `.m4a`
+files are listed in `skippedAudio`. `Tags.EncoderTag: remove` leaves a minimal `Lavf` vendor string. `NormalizeKeys`
+uppercases keys through TagLib. Lossy audio other than AAC `.m4a` is never transcoded to FLAC (`.m4a` is converted as
+before unless `LossySources` is `skip`). HDCD and de-emphasis handling are opt-in.
+ReplayGain may differ slightly when HDCD or downmix changes the decoded audio.
+See [F-007](../docs/features/F-007-configuration.md) for the precise ranges.
 
 ### FLAC to MP3
 

@@ -58,6 +58,11 @@ test("JSON settings are parsed and compared by value", () => {
   });
 });
 
+test("a number retyped after clearing the field is sent as a number", () => {
+  const result = buildFlacOverrides(saved, { [key("SampleRateHz")]: "48000" }, {});
+  assert.deepEqual(result.overrides, { SampleRateHz: 48000 });
+});
+
 test("invalid JSON or a missing value blocks the run instead of being sent", () => {
   const result = buildFlacOverrides(saved, { [key("SampleRateHz")]: Number.NaN, [key("Channels.AssumeLayout")]: "" }, {
     [key("ExtraEncoderOptions")]: "{",

@@ -10,6 +10,13 @@ FLAC using `Tools.FFmpeg.Flac` (default 16-bit / 44.1 kHz with triangular dither
 `<root>/normalized-flac/<source folder name>/`. Rate, 16/24-bit depth, compression, typed swr/soxr resampling and
 allowlisted encoder options are configurable; input/output mapping, codecs and preservation safeguards are not.
 The effective profile is captured during preparation and output properties are verified before installation.
+Beyond rate and depth, `Tools.FFmpeg.Flac` selects policies for the sample rate (fixed, keep, cap, 44.1/48 kHz
+family), bit depth, channel downmix/layout, frame size, existing-FLAC handling (re-encode, copy when matching, or
+recompress in the source format), extra lossless source formats, lossy-source copy/skip (lossy audio is never
+transcoded to FLAC), HDCD, CD de-emphasis, DSD conversion, tag-key normalization, encoder tag, ReplayGain, cue
+sheets (keep, embed, split) and artwork (resize, front cover only, folder art); see F-007. `convert --flac-set Key=Value`
+and worker `flac` change any of them for one run without writing the configuration. Defaults reproduce the previous
+behaviour.
 Every written
 folder is complete: other regular files there are copied unchanged, including unsupported audio such as MP3/AAC/Ogg
 beside converted tracks, and folders without audio (artwork, scans, empty folders) are retained. A folder subtree
@@ -61,7 +68,7 @@ preservation differences remain visible warnings, and `conversion-audit.json` re
 check (F-003).
 
 ## Entry points
-- `AudioLibraryToolkit convert <input> [--output-dir] [--overwrite|--update] [--jobs N] [--continue-on-error|--stop-on-error]` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments` →
+- `AudioLibraryToolkit convert <input> [--output-dir] [--overwrite|--update] [--jobs N] [--continue-on-error|--stop-on-error] [--flac-set Key=Value]...` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments` →
   `conversion/FolderConvert.cpp#FolderConvert::ConvertAudioFolderToOutput`
 - Menu option 1 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToFLAC` → `app/AudioLibraryToolkitMain.cpp#ConvertConfiguredLibraries`
 - Per file → `conversion/MediaConversionTask.cpp#MediaConversionTask::ConvertFile`, `conversion/MediaConversionTask.cpp#conversionArguments`
@@ -111,6 +118,9 @@ check (F-003).
 - [x] `--update` keeps current outputs untouched, replaces a destination older than its source, and a second update
       succeeds without touching kept outputs; `--update --overwrite` is rejected.
 - [x] `--jobs 4` installs and audits every file; values outside 0-16 are rejected before output creation.
+- [x] `--flac-set` / worker `flac` overrides (rate and depth modes, stereo downmix, frame size, extra formats, lossy
+      skip, HDCD, tag edits, `copy-matching`, cue embed/split, artwork resize and folder art) produce the stated
+      output, record `flacOverrides` in the audit, reject unknown keys, and never change the configuration file.
 - [x] `--continue-on-error` records an invalid source as failed, installs the rest and reports
       `completed-with-errors`; the menu offers `UPDATE` only when existing destinations block the run.
 
@@ -119,7 +129,13 @@ check (F-003).
   unexpected errors always abort.
 - Update mode compares modification times (and companion sizes) only: changing the FFmpeg profile or other settings
   does not make outputs stale; use `--overwrite`. Outputs whose source was removed are never deleted.
-- Lossy sources (`.m4a` AAC) are re-encoded to FLAC without quality gain; the source-rate gate still applies.
+- Lossy `.m4a` (AAC) sources are re-encoded to FLAC without quality gain unless `Sources.LossySources` is `skip`;
+  other lossy audio (MP3, Ogg, ...) is copied unchanged or skipped, never transcoded. The source-rate gate still applies.
+- `ExistingFlac: copy-matching` does not apply encoder settings to copied files (tag options still do), and artwork
+  options force a re-encode. A failed codec probe makes a file a companion copy.
+- `Tags.EncoderTag: remove` leaves a minimal FFmpeg `Lavf` vendor string; ReplayGain recomputed with HDCD or downmix
+  may differ slightly from the original disc values.
+- Cue `embed` applies to whole-image outputs only; a multi-FILE or unresolvable sheet stays a normal companion.
 - Skipping is per folder subtree: an MP3-only `CD2` beside a converted `CD1` is skipped and only listed.
 - Source file and directory symlinks/junctions, broken links and other reparse points fail explicitly, including
   inside subtrees that would otherwise be skipped. Links are neither followed nor materialized as file contents;
