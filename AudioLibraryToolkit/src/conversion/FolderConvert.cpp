@@ -13,6 +13,9 @@
 #include <chrono>
 #include <fstream>
 #include <iterator>
+#include <mutex>
+#include <thread>
+#include "BoundedTaskRunner.h"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #ifndef NOMINMAX
@@ -50,6 +53,25 @@ bool samePathComponent(const fs::path& left, const fs::path& right)
 #else
     return left == right;
 #endif
+}
+
+// Update mode: a destination is current when it is not older than its source. Rename-installed
+// outputs are always newer; copied companions may keep the source time, hence >=.
+bool isUpToDate(const fs::path& source, const fs::path& target, bool requireSameSize)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(target, ec) || ec) return false;
+    const auto sourceTime = fs::last_write_time(source, ec);
+    if (ec) return false;
+    const auto targetTime = fs::last_write_time(target, ec);
+    if (ec || targetTime < sourceTime) return false;
+    if (requireSameSize) {
+        const auto sourceSize = fs::file_size(source, ec);
+        if (ec) return false;
+        const auto targetSize = fs::file_size(target, ec);
+        if (ec || sourceSize != targetSize) return false;
+    }
+    return true;
 }
 
 bool isSameOrChildPath(const fs::path& candidate, const fs::path& base)
@@ -171,6 +193,7 @@ struct FileAudit {
     const PlannedFileConversion* file;
     const char* kind;
     std::string status{ "not-attempted" };
+    std::string errorType;
     PreservationAudit::Result resources;
 };
 
@@ -184,6 +207,16 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         writer.Key(key);
         writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
     };
+    std::size_t installedAudio = 0, installedCompanions = 0, failed = 0;
+    for (const auto& entry : files) {
+        if (entry.status == "installed") {
+            if (std::string_view(entry.kind) == "audio") ++installedAudio;
+            else ++installedCompanions;
+        }
+        else if (entry.status == "failed") {
+            ++failed;
+        }
+    }
     writer.StartObject();
     writer.Key("schemaVersion"); writer.Int(1);
     text("source", CommonUtils::path_to_utf8(plan.input));
@@ -191,20 +224,19 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     text("target", plan.options.target == AudioTarget::Mp3 ? "MP3" : "FLAC");
     text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
         plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
-    text("status", errorType.empty() ? "completed" : "failed");
+    text("status", !errorType.empty() ? "failed" : failed > 0 ? "completed-with-errors" : "completed");
     text("errorType", errorType);
-    std::size_t installedAudio = 0, installedCompanions = 0;
-    for (const auto& entry : files) {
-        if (entry.status == "installed") {
-            if (std::string_view(entry.kind) == "audio") ++installedAudio;
-            else ++installedCompanions;
-        }
-    }
+    writer.Key("updateMode"); writer.Bool(plan.update);
+    writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
+    writer.Key("parallelJobs"); writer.Uint64(plan.workers);
     writer.Key("counts"); writer.StartObject();
     writer.Key("plannedAudio"); writer.Uint64(plan.audio.size());
     writer.Key("plannedCompanions"); writer.Uint64(plan.companions.size());
     writer.Key("installedAudio"); writer.Uint64(installedAudio);
     writer.Key("installedCompanions"); writer.Uint64(installedCompanions);
+    writer.Key("failed"); writer.Uint64(failed);
+    writer.Key("upToDateAudio"); writer.Uint64(plan.upToDateAudio.size());
+    writer.Key("upToDateCompanions"); writer.Uint64(plan.upToDateCompanions.size());
     writer.Key("skippedAudio"); writer.Uint64(plan.skippedAudio.size());
     writer.Key("plannedDirectories"); writer.Uint64(plan.directories.size());
     writer.Key("skippedUnchangedDirectories"); writer.Uint64(plan.skippedDirectories.size());
@@ -240,6 +272,14 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         writer.String(path.data(), static_cast<rapidjson::SizeType>(path.size()));
     }
     writer.EndArray();
+    writer.Key("upToDate"); writer.StartArray();
+    for (const auto* list : { &plan.upToDateAudio, &plan.upToDateCompanions }) {
+        for (const auto& current : *list) {
+            const auto path = CommonUtils::path_to_utf8(current.lexically_relative(plan.input));
+            writer.String(path.data(), static_cast<rapidjson::SizeType>(path.size()));
+        }
+    }
+    writer.EndArray();
     writer.Key("files"); writer.StartArray();
     for (const auto& entry : files) {
         writer.StartObject();
@@ -247,6 +287,9 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         text("output", CommonUtils::path_to_utf8(entry.file->target.lexically_relative(plan.output)));
         text("kind", entry.kind);
         text("status", entry.status);
+        if (!entry.errorType.empty()) {
+            text("errorType", entry.errorType);
+        }
         const bool audio = std::string_view(entry.kind) == "audio";
         if (audio && plan.options.sidecarFormat != MetadataSidecarFormat::None &&
             FlacMetadata::AppliesTo(entry.file->source, plan.options)) {
@@ -508,6 +551,24 @@ int FolderConvert::PrepareConversion(
     plan.overwrite = overwrite;
     options.ffmpeg = AppSettingsJson::AppSetting()->FFmpeg;
     if (options.mp3Quality == -1) options.mp3Quality = options.ffmpeg.Mp3.VbrQuality;
+    plan.update = options.updateExisting;
+    if (plan.update && overwrite) {
+        spdlog::error("Update and overwrite cannot be combined: update replaces only outdated destinations.");
+        return -1;
+    }
+    plan.continueOnError = options.continueOnError.value_or(AppSettingsJson::AppSetting()->ContinueOnError);
+    const int jobs = options.jobs >= 0 ? options.jobs : AppSettingsJson::AppSetting()->ParallelJobs;
+    if (jobs < 0 || jobs > 16) {
+        spdlog::error("Parallel jobs must be 0 (automatic) or 1-16; got {}.", jobs);
+        return -1;
+    }
+    if (jobs > 0) {
+        plan.workers = static_cast<std::size_t>(jobs);
+    }
+    else {
+        const auto hardware = std::thread::hardware_concurrency();
+        plan.workers = hardware == 0 ? 4 : std::min<std::size_t>(hardware, 8);
+    }
     plan.options = options;
     try {
         if (PlatformUtils::IsLinkOrReparsePoint(inputDirectory)) {
@@ -593,7 +654,8 @@ int FolderConvert::PrepareConversion(
                 spdlog::error("Conversion state destination is not a regular file: {}", reserved);
                 return -1;
             }
-            plan.existingTargets.push_back(destination);
+            // Update mode rewrites the report of the earlier run; the marker check above already passed.
+            if (!plan.update) plan.existingTargets.push_back(destination);
         }
         if (ec) {
             spdlog::error("Cannot inspect conversion state destination: {}", ec.message());
@@ -754,7 +816,9 @@ int FolderConvert::PrepareConversion(
         return -1;
     }
     static std::atomic_uint64_t nextTemporaryId{ 0 };
-    const auto preflight = [&](const fs::path& target, const fs::path& source) {
+    // existed reports whether the destination is already present (update mode classifies it).
+    const auto preflight = [&](const fs::path& target, const fs::path& source, bool& existed) {
+        existed = false;
         const fs::path canonicalTarget = fs::weakly_canonical(target, ec);
         if (ec) {
             spdlog::error("Cannot resolve destination: {}", CommonUtils::path_to_utf8(target));
@@ -768,7 +832,8 @@ int FolderConvert::PrepareConversion(
             spdlog::error("Cannot use destination (non-file or unreadable): {}", CommonUtils::path_to_utf8(target));
             return false;
         }
-        if (exists) {
+        existed = exists;
+        if (exists && !plan.update) {
             plan.existingTargets.push_back(target);
         }
         if (exists && fs::equivalent(source, target, ec)) {
@@ -825,13 +890,26 @@ int FolderConvert::PrepareConversion(
             spdlog::error("Refusing to overwrite a source file: {}", CommonUtils::path_to_utf8(source));
             return -1;
         }
-        if (!preflight(target, source) ||
-            (options.sidecarFormat != MetadataSidecarFormat::None && FlacMetadata::AppliesTo(source, options) &&
-                !preflight(FlacMetadata::SidecarPath(target, options.sidecarFormat), source))) {
+        const bool wantsSidecar = options.sidecarFormat != MetadataSidecarFormat::None &&
+            FlacMetadata::AppliesTo(source, options);
+        bool targetExisted = false, sidecarExisted = false;
+        if (!preflight(target, source, targetExisted) ||
+            (wantsSidecar && !preflight(FlacMetadata::SidecarPath(target, options.sidecarFormat), source, sidecarExisted))) {
             return -1;
         }
+        bool replace = false;
+        if (plan.update && (targetExisted || sidecarExisted)) {
+            const bool current = targetExisted && isUpToDate(source, target, false) &&
+                (!wantsSidecar || (sidecarExisted &&
+                    isUpToDate(source, FlacMetadata::SidecarPath(target, options.sidecarFormat), false)));
+            if (current) {
+                plan.upToDateAudio.push_back(source);
+                continue;
+            }
+            replace = true;
+        }
 
-        plan.audio.push_back({ source, target, makeTemporaryOutputPath(target, ++nextTemporaryId) });
+        plan.audio.push_back({ source, target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
         if (options.target == AudioTarget::Mp3) {
             Mp3TagIssues::FlacTagSource tagSource;
             std::string tagError;
@@ -856,10 +934,19 @@ int FolderConvert::PrepareConversion(
             return -1;
         }
         const auto target = outputRoot / relative;
-        if (!preflight(target, entry.path())) {
+        bool targetExisted = false;
+        if (!preflight(target, entry.path(), targetExisted)) {
             return -1;
         }
-        plan.companions.push_back({ entry.path(), target, makeTemporaryOutputPath(target, ++nextTemporaryId) });
+        bool replace = false;
+        if (plan.update && targetExisted) {
+            if (isUpToDate(entry.path(), target, true)) {
+                plan.upToDateCompanions.push_back(entry.path());
+                continue;
+            }
+            replace = true;
+        }
+        plan.companions.push_back({ entry.path(), target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
     }
     planning.Finish();
     return 0;
@@ -872,6 +959,7 @@ bool FolderConvert::ReportDestinationConflicts(const FolderConversionPlan& plan)
     if (existingBlocked) {
         spdlog::error("Output folder '{}' already contains {} planned destination(s), possibly from a previous run. "
             "Existing files will not be overwritten. Choose a different OutDirectory/--output-dir, "
+            "use convert --update to convert only new or changed files, "
             "or use convert --overwrite only if replacement is intended.",
             CommonUtils::path_to_utf8(plan.output), plan.existingTargets.size());
     }
@@ -907,7 +995,14 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         return -1;
     }
     if (progress) progress->actualOutput = plan.output;
-    if (plan.audio.empty() && plan.directories.empty()) return 0;
+    if (plan.audio.empty() && plan.directories.empty() && plan.companions.empty()) {
+        if (plan.update) {
+            spdlog::info("Update: all {} destinations are up to date; nothing to convert.",
+                plan.upToDateAudio.size() + plan.upToDateCompanions.size());
+            if (progress) progress->upToDate += plan.upToDateAudio.size() + plan.upToDateCompanions.size();
+        }
+        return 0;
+    }
     fs::path ffmpegExecutable;
     if (!plan.audio.empty()) {
         const auto settings = AppSettingsJson::AppSetting();
@@ -939,6 +1034,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     };
     std::error_code ec;
     fs::path actualOutput = plan.output;
+    std::size_t failedFiles = 0; // ContinueOnError: files recorded as failed while the run continued
     const auto finish = [&](std::string errorType) {
         bool reportOk = writeAudit(plan, outputPath("."), actualOutput, files, errorType);
         bool markerPresent = fs::exists(outputPath(markerFilename), ec) && !ec;
@@ -954,6 +1050,17 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             else {
                 if (fs::remove(outputPath(markerFilename), ec) && !ec) {
                     overallProgress->SetDetail({});
+                    if (progress) progress->failed += failedFiles;
+                    if (failedFiles > 0) {
+                        // The output is consistent: every installed file is verified and failures are
+                        // listed in the audit. An update run can retry them, so the folder keeps its name.
+                        if (localProgress) localProgress->Finish(false);
+                        spdlog::error("Conversion completed with errors: {} of {} files failed; output '{}'; audit '{}'.",
+                            failedFiles, plan.audio.size() + plan.companions.size(),
+                            CommonUtils::path_to_utf8(actualOutput),
+                            CommonUtils::path_to_utf8(actualOutput / auditFilename));
+                        return 1;
+                    }
                     if (localProgress) localProgress->Finish();
                     spdlog::info("Conversion completed: {} audio files converted, {} companion files copied; output '{}'; audit '{}'.",
                         plan.audio.size(), plan.companions.size(),
@@ -1028,6 +1135,29 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         spdlog::debug("Skipped unchanged folder (audio, no conversions): {} ({} files)",
             CommonUtils::path_to_utf8(skipped.source), skipped.files);
     }
+    if (!plan.upToDateAudio.empty() || !plan.upToDateCompanions.empty()) {
+        spdlog::info("Update: {} audio and {} companion destinations are up to date and kept.",
+            plan.upToDateAudio.size(), plan.upToDateCompanions.size());
+    }
+    if (progress) progress->upToDate += plan.upToDateAudio.size() + plan.upToDateCompanions.size();
+    // Shared by audio workers; per-file records are written only by the worker owning the index.
+    std::mutex sharedMutex;
+    std::atomic_bool stopRequested{ false };
+    std::string firstFailure;
+    const auto recordFailure = [&](FileAudit& record, const std::string& type) {
+        std::lock_guard lock(sharedMutex);
+        record.status = "failed";
+        record.errorType = type.empty() ? "FAILED" : type;
+        ++failedFiles;
+        if (!plan.continueOnError) {
+            if (firstFailure.empty()) firstFailure = record.errorType;
+            stopRequested = true;
+        }
+        else {
+            spdlog::error("Conversion failed for '{}' ({}); continuing with the remaining files.",
+                CommonUtils::path_to_utf8(record.file->source.lexically_relative(plan.input)), record.errorType);
+        }
+    };
     try {
     for (const auto& directory : plan.directories) {
         const fs::path relativeDirectory = directory == plan.output
@@ -1045,15 +1175,8 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             return finish("IO");
         }
     }
-    fs::path currentAlbumFolder;
+    // Validate and create every audio destination folder before workers start.
     for (const auto& conversion : plan.audio) {
-        const auto albumFolder = conversion.source.parent_path();
-        if (plan.options.target == AudioTarget::Flac && albumFolder != currentAlbumFolder) {
-            currentAlbumFolder = albumFolder;
-            spdlog::info("Processing album folder: {}", CommonUtils::path_to_utf8(currentAlbumFolder));
-        }
-        auto& record = files[current++];
-        record.status = "failed";
         const auto relativeTarget = conversion.target.lexically_relative(plan.output);
         const auto relativeTemporary = conversion.temporary.lexically_relative(plan.output);
         if (relativeTarget.empty() || relativeTemporary.empty() ||
@@ -1071,42 +1194,92 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 CommonUtils::path_to_utf8(plan.output), ec.message());
             return finish("IO");
         }
-        auto task = std::make_shared<MediaConversionTask>(
-            conversion.source, anchoredOutputPath(relativeTarget, plan.output),
-            anchoredOutputPath(relativeTemporary, plan.output),
-            plan.overwrite, plan.options, ffmpegExecutable);
-        const auto trackLabel = fmt::format("Track {}/{} ", current, plan.audio.size());
-        const auto trackName = CommonUtils::path_to_utf8(conversion.source.lexically_relative(plan.input));
-        task->SetProgressCallback([&](std::optional<double> fraction, std::string_view stage) {
-            std::string detail = trackLabel;
-            if (fraction) {
-                const auto percent = static_cast<std::size_t>(*fraction * 100);
-                detail += "[" + CommonUtils::get_raw_progress_bar(100, percent, 10) +
-                    "] " + std::to_string(percent) + "%";
-            }
-            else detail += stage;
-            overallProgress->SetDetail(detail + " - " + trackName);
-            overallProgress->SetItem({ trackName, std::string(stage), current, plan.audio.size(), fraction });
-        });
-        const int run = task->Run();
-        record.resources = task->GetPreservationAudit();
-        if (run != 0) return finish(task->GetFailureType());
-        record.status = "audited";
-        overallProgress->SetDetail(trackLabel + "Installing - " + trackName);
-        overallProgress->SetItem({ trackName, "Installing", current, plan.audio.size(), std::nullopt });
-        if (task->PostRun() != 0) {
-            record.status = "failed";
-            return finish(task->GetFailureType());
-        }
-        record.status = "installed";
-        PlannedFileConversion relativeConversion = conversion;
-        relativeConversion.target = relativeTarget;
-        logAudit(relativeConversion, record.resources);
-        if (progress) {
-            ++progress->converted;
-        }
-        overallProgress->Advance();
     }
+    const std::size_t workers = std::max<std::size_t>(1, std::min(plan.workers, plan.audio.size()));
+    if (!plan.audio.empty()) {
+        spdlog::info("Encoding {} audio files with {} parallel job(s){}.", plan.audio.size(), workers,
+            plan.continueOnError ? "; failed files are recorded and skipped" : "");
+        if (workers > 1) overallProgress->SetDetail(fmt::format("{} parallel jobs", workers));
+    }
+    fs::path currentAlbumFolder;
+    BoundedTaskRunner::ForEach(plan.audio.size(), workers, [&](std::size_t index) {
+        if (stopRequested) return;
+        try {
+            const auto& conversion = plan.audio[index];
+            auto& record = files[index];
+            // Sequential runs announce the folder before encoding; parallel runs announce it with
+            // each installation so the log never attributes a file to another worker's folder.
+            const auto announceAlbum = [&]() {
+                if (plan.options.target != AudioTarget::Flac) return;
+                const auto albumFolder = conversion.source.parent_path();
+                if (albumFolder != currentAlbumFolder) {
+                    currentAlbumFolder = albumFolder;
+                    spdlog::info("Processing album folder: {}", CommonUtils::path_to_utf8(currentAlbumFolder));
+                }
+            };
+            if (workers == 1) {
+                std::lock_guard lock(sharedMutex);
+                announceAlbum();
+            }
+            const auto relativeTarget = conversion.target.lexically_relative(plan.output);
+            const auto relativeTemporary = conversion.temporary.lexically_relative(plan.output);
+            auto task = std::make_shared<MediaConversionTask>(
+                conversion.source, anchoredOutputPath(relativeTarget, plan.output),
+                anchoredOutputPath(relativeTemporary, plan.output),
+                plan.overwrite || conversion.replace, plan.options, ffmpegExecutable);
+            const std::size_t trackNumber = index + 1;
+            const auto trackLabel = fmt::format("Track {}/{} ", trackNumber, plan.audio.size());
+            const auto trackName = CommonUtils::path_to_utf8(conversion.source.lexically_relative(plan.input));
+            const auto report = [&](RunLogging::ProgressItem item) {
+                if (workers > 1) overallProgress->SetSharedItem(std::move(item));
+                else overallProgress->SetItem(std::move(item));
+            };
+            task->SetProgressCallback([&](std::optional<double> fraction, std::string_view stage) {
+                if (workers == 1) {
+                    std::string detail = trackLabel;
+                    if (fraction) {
+                        const auto percent = static_cast<std::size_t>(*fraction * 100);
+                        detail += "[" + CommonUtils::get_raw_progress_bar(100, percent, 10) +
+                            "] " + std::to_string(percent) + "%";
+                    }
+                    else detail += stage;
+                    overallProgress->SetDetail(detail + " - " + trackName);
+                }
+                report({ trackName, std::string(stage), trackNumber, plan.audio.size(), fraction });
+            });
+            const int run = task->Run();
+            record.resources = task->GetPreservationAudit();
+            if (run != 0) {
+                recordFailure(record, task->GetFailureType());
+                if (plan.continueOnError) overallProgress->Advance();
+                return;
+            }
+            record.status = "audited";
+            if (workers == 1) overallProgress->SetDetail(trackLabel + "Installing - " + trackName);
+            report({ trackName, "Installing", trackNumber, plan.audio.size(), std::nullopt });
+            if (task->PostRun() != 0) {
+                recordFailure(record, task->GetFailureType());
+                if (plan.continueOnError) overallProgress->Advance();
+                return;
+            }
+            record.status = "installed";
+            PlannedFileConversion relativeConversion = conversion;
+            relativeConversion.target = relativeTarget;
+            {
+                std::lock_guard lock(sharedMutex);
+                if (workers > 1) announceAlbum();
+                logAudit(relativeConversion, record.resources);
+                if (progress) ++progress->converted;
+            }
+            overallProgress->Advance();
+        }
+        catch (...) {
+            stopRequested = true;
+            throw;
+        }
+    });
+    current = plan.audio.size();
+    if (!firstFailure.empty()) return finish(firstFailure);
 
     if (plan.options.target == AudioTarget::Flac && !plan.companions.empty()) {
         spdlog::info("Audio conversion finished; copying {} unchanged files.", plan.companions.size());
@@ -1117,6 +1290,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         overallProgress->SetItem({ companionName, "Copying companion", std::nullopt, std::nullopt, std::nullopt });
         auto& record = files[current++];
         record.status = "failed";
+        ec.clear();
         const auto relativeTarget = copy.target.lexically_relative(plan.output);
         const auto relativeTemporary = copy.temporary.lexically_relative(plan.output);
         if (relativeTarget.empty() || relativeTemporary.empty() ||
@@ -1136,6 +1310,12 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 CommonUtils::path_to_utf8(relativeTemporary));
             return finish("IO");
         }
+        // Per-file copy failures honour ContinueOnError; structural failures above always stop.
+        const auto failCopy = [&](const std::string& type) {
+            recordFailure(record, type);
+            if (plan.continueOnError) overallProgress->Advance();
+            return !firstFailure.empty();
+        };
         if (!fs::copy_file(copy.source, anchoredOutputPath(relativeTemporary, plan.output),
                 fs::copy_options::none, ec)) {
             spdlog::error("Cannot copy companion '{}': {}",
@@ -1146,20 +1326,23 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 spdlog::warn("Cannot clean temporary companion '{}': {}",
                     CommonUtils::path_to_utf8(relativeTemporary), cleanupError.message());
             }
-            return finish("COPY");
+            if (failCopy("COPY")) return finish(firstFailure);
+            continue;
         }
         if (!PreservationAudit::VerifyCopy(
                 copy.source, anchoredOutputPath(relativeTemporary, plan.output))) {
             fs::remove(anchoredOutputPath(relativeTemporary, plan.output), ec);
             if (ec) spdlog::warn("Cannot remove unverified companion: {}", ec.message());
-            return finish("COPY");
+            if (failCopy("COPY")) return finish(firstFailure);
+            continue;
         }
         if (!MediaConversionTask::InstallOutputFile(
                 anchoredOutputPath(relativeTemporary, plan.output),
-                anchoredOutputPath(relativeTarget, plan.output), plan.overwrite)) {
+                anchoredOutputPath(relativeTarget, plan.output), plan.overwrite || copy.replace)) {
             spdlog::error("Companion copy remains recoverable at '{}'.",
                 CommonUtils::path_to_utf8(relativeTemporary));
-            return finish("IO");
+            if (failCopy("IO")) return finish(firstFailure);
+            continue;
         }
         record.status = "installed";
         record.resources.entries.push_back({ PreservationAudit::Status::Preserved,
@@ -1187,6 +1370,10 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     ScopedPhaseProgress finalization("Conversion final verification", files.size(),
         "outputs verified", "", "conversion.finalization");
     for (auto& record : files) {
+        if (plan.continueOnError && record.status == "failed") {
+            finalization.Advance();
+            continue;
+        }
         const auto relativeTarget = record.file->target.lexically_relative(plan.output);
         if (record.status != "installed" ||
             !fs::is_regular_file(anchoredOutputPath(relativeTarget, plan.output), ec) || ec) {

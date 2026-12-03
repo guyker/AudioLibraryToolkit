@@ -55,7 +55,7 @@ added by a newer backend than the one connected) are not shown. Load, create and
 rebuild the editors from the snapshot the backend returned, and a save sends only the settings the user changed. The
 backend preserves comments and unknown keys, merges nested settings objects member by member, replaces an edited list
 as a whole (comments inside that list are lost) and remains responsible for validation and safe file replacement.
-For config `1.2.0`, `configurationEditor.mjs` translates editor leaf names into the functional groups in the
+For config `1.2.0` and later, `configurationEditor.mjs` translates editor leaf names into the functional groups in the
 returned snapshot, retaining compatibility with older flat snapshots. FFmpeg & formats exposes separate typed
 FLAC/MP3 profiles, resamplers, analysis/probe settings and allowlisted integer encoder-option maps; an empty map
 replaces earlier tuning. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports

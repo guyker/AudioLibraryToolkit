@@ -94,7 +94,7 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038) |
+| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `scan <library> [--output-dir] [--full-rescan] [--tier catalog\|integrity\|analysis] [--archive-flac-metadata\|--no-archive-flac-metadata]` | `ApplicationServices::Run` → `ScanFolderAndCreateJSON` | One library; name = folder name; archive flags override configuration |
 | `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
 | `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
@@ -678,10 +678,18 @@ database integration fixtures cover the corresponding output paths.
 - **Install only after success.** Output is written to a unique temporary, verified and audited, then moved into place
   (`installFile`: `MoveFileExW` on Windows; rename or hard-link/copy elsewhere). Repair output follows the same
   temporary/verification/install rule. Without overwrite an existing
-  target is never replaced (K-041).
+  target is never replaced (K-041). Update mode (`--update`, worker `update`, or the menu's `UPDATE` answer when
+  existing outputs block a run) is the only other exception: a destination whose modification time is not older than
+  its source (a companion must also match in size) is kept and audited as up to date; an older one is replaced
+  through the same temporary/verify/install path. Only timestamps and sizes are compared, so a changed FFmpeg profile
+  or setting does not mark outputs stale (use `--overwrite`). Outputs without a source are never deleted.
 - **Configured paths for I/O, canonical paths for safety checks only** (K-032). Known exception:
   `ConvertConfiguredLibraries` validates each library with `fs::is_directory` on its canonical path.
-- **Processing is sequential and stops at the first error**; earlier outputs remain; no batch rollback (K-024).
+- **Stops at the first error by default**; earlier outputs remain; no batch rollback (K-024). With
+  `ContinueOnError`/`--continue-on-error`/worker `continueOnError`, a failed audio file or companion copy is recorded
+  (`status: failed`, per-file `errorType`) and the remaining files are converted; the run ends
+  `completed-with-errors` (exit 1, marker removed, folder not renamed). Structural, I/O and unexpected errors still
+  abort. Menu runs continue with the next library and report Partially completed.
 - **Ownership:** only library folders created by the current execution are renamed on failure (K-030).
 - **Reserved names:** `conversion-audit.json` and `.conversion-in-progress` at a library root; a source containing
   either name in any letter case blocks the run on every platform; an existing in-progress marker in the output
@@ -752,6 +760,8 @@ The template and worker snapshots use the following groups. Leaf names below are
 | `Scan.AlbumsSplitThreshold`, `Scan.JsonBatchTargetBytes` | 2000, 0 | Album-count batch limit and optional hard JSON byte limit; oversized albums split into track fragments |
 | `Conversion.MetadataSidecars` | binary; both targets disabled | Sidecar format and per-target disabled/optional/required policy |
 | `Conversion.TagIssueResolution` | `ask` | MP3 tag prompts/fail-closed behavior; `auto` applies recommendations |
+| `Conversion.ParallelJobs` | 0 | Concurrent audio encodes, 0-16; 0 = hardware concurrency capped at 8 (fallback 4); clamped to the audio count |
+| `Conversion.ContinueOnError` | false | Record a failed file and convert the rest instead of stopping |
 | `Repair.RepairCategories` | metadata fix; other categories off | Independent category defaults; runtime overrides are not persisted |
 | `Duplicates` | existing matching defaults | All seven duration, naming and partial-match settings; legacy size-percentage name still means duration |
 | `Performance.UseAsyncMetadataReads` | true | Parallel TagLib reads; old async alias accepted |
@@ -792,12 +802,14 @@ into the existing group. Removed legacy argument strings are not runtime overrid
 no audio. Describes the source, not the output.
 
 **`conversion-audit.json` (`schemaVersion` 1):** `source`, `output`, `target` (`FLAC`/`MP3`), `status`
-(`completed`/`failed`), `errorType` (`""`, `AUDIO`, `PRESERVATION`, `COPY`, `IO`, `INCOMPLETE`), `counts`
+(`completed`/`completed-with-errors`/`failed`), `errorType` (`""`, `AUDIO`, `PRESERVATION`, `COPY`, `IO`,
+`INCOMPLETE`), `updateMode`, `continueOnError`, `parallelJobs`, `counts`
 {`plannedAudio`, `plannedCompanions`, `installedAudio`, `installedCompanions`, `skippedAudio`,
-`plannedDirectories`, `skippedUnchangedDirectories`}, `skippedUnchangedDirectories[]` {`source` (relative
+`plannedDirectories`, `skippedUnchangedDirectories`, `failed`, `upToDateAudio`, `upToDateCompanions`},
+`upToDate[]` (relative sources kept in update mode), `skippedUnchangedDirectories[]` {`source` (relative
 directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: `counts.skippedByTagIssue`,
 `tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources),
-`files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `status`
+`files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
 (`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,
 `resources[]` {`status`, `resource`, `name`, `detail`, `fatal`}}. Resource statuses are
 `PreservationAudit::Status`: `Preserved`, `Normalized`, `SidecarOnly`, `MissingOrChanged`, `NotVerified`, `SourceOnly`.
@@ -820,7 +832,12 @@ as usable audio metadata.
 
 ## Threading and process lifetime
 
-- Conversion: single thread; one synchronous FFmpeg child at a time (`CreateProcessW` / `fork`+`execv`+`waitpid`).
+- Conversion: preparation, companion copies, directory creation, audit writes and the final verification run on the
+  calling thread. Audio encodes run on `BoundedTaskRunner::ForEach` with the resolved `ParallelJobs` workers, each
+  owning one synchronous FFmpeg child (`CreateProcessW` / `fork`+`execv`+`waitpid`) and its own temporaries; audit
+  records, progress and album-folder logging are serialized by a mutex. Child launches are serialized and inherit only
+  their own standard handles (Windows `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`; POSIX `FD_CLOEXEC` pipes), so a sibling
+  never holds another worker's pipe open or, on Windows, locks its temporary files. In stop mode the first failure stops claiming new files.
   Encoder preflight runs bounded identity/capability probes (10 seconds and 2 MiB output per probe).
 - Metadata import: when enabled, `BoundedTaskRunner::ForEach` runs a bounded per-album set of worker threads that
   claim track indexes from an atomic counter.

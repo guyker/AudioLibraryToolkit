@@ -225,8 +225,26 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         }
         if (!getBool(params, "downmixToStereo", options.conversion.downmixToStereo, error) ||
             !getBool(params, "overwrite", options.overwrite, error) ||
+            !getBool(params, "update", options.conversion.updateExisting, error) ||
             !getBool(params, "noMetadataSidecar", options.noMetadataSidecar, error) ||
             !parseTagIssueResolutions(params, options.conversion, error)) return false;
+        if (options.overwrite && options.conversion.updateExisting) {
+            error = "overwrite and update cannot be combined.";
+            return false;
+        }
+        if (params.HasMember("continueOnError")) {
+            bool continueOnError = false;
+            if (!getBool(params, "continueOnError", continueOnError, error)) return false;
+            options.conversion.continueOnError = continueOnError;
+        }
+        if (params.HasMember("jobs")) {
+            if (!params["jobs"].IsInt() || params["jobs"].GetInt() < 0 ||
+                params["jobs"].GetInt() > 16) {
+                error = "jobs must be an integer from 0 (automatic) to 16.";
+                return false;
+            }
+            options.conversion.jobs = params["jobs"].GetInt();
+        }
     }
     else if (operation == "initializeConfig") {
         if (!params.HasMember("outputDirectory") || options.outputDirectory.empty()) {

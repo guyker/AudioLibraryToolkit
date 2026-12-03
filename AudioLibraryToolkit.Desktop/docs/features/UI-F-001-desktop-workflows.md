@@ -35,6 +35,10 @@ common options; conversion previews them all before confirmation, and changed ch
 Failure/cancellation stops the batch without starting remaining sources or rolling back completed outputs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
 No audio is decoded, links are skipped, late results are discarded, and read errors are explicit instead of zero counts.
+Convert audio offers **Existing output files** (stop before writing, update - keep current files and convert new
+or changed ones, or replace all), **Parallel jobs** (automatic or 1-16) and **Continue after a failed file**; the
+latter two start from the saved `ParallelJobs`/`ContinueOnError` settings, and the confirmation lists the chosen
+modes. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
 Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
 the backend snapshot. FFmpeg & formats exposes separate FLAC/MP3 profiles, resamplers and validated encoder maps,
 plus analysis/probe settings. Edits save grouped patches; clearing a map replaces prior tuning.
@@ -127,6 +131,7 @@ rather than an invented cause.
 - [x] Restore cancellation and backend-read errors preserve drafts; successful restoration keeps other pages'
       edits and writes nothing until Save. Library reset clears configured paths, and profile/connection resets
       remain draft-only.
+- [ ] Convert sends `update`, `overwrite`, `jobs` and `continueOnError` from the run options without changing Settings.
 - [x] Convert/Scan have only configured sources; no checked sources blocks preview/start. Checkboxes initialize from
       saved states but allow private temporary overrides, including libraries disabled in Settings.
 - [x] Multiple checked sources appear in conversion preview and execution batches and scan batches without saving

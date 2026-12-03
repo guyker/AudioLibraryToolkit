@@ -2,6 +2,7 @@
 
 #include "Mp3TagIssues.h"
 #include <map>
+#include <optional>
 #include <string>
 
 enum class AudioTarget { Flac, Mp3 };
@@ -59,4 +60,9 @@ struct ConversionOptions
     // MP3 only; chosen before execution from the plan's detected tag issues.
     Mp3TagIssues::Resolutions tagIssues{};
     FFmpegToolSettings ffmpeg{};
+    // Skip destinations that are up to date with their source and replace outdated ones.
+    bool updateExisting{ false };
+    // Unset runtime choices use Conversion.ContinueOnError / Conversion.ParallelJobs.
+    std::optional<bool> continueOnError{};
+    int jobs{ -1 }; // -1 configured; 0 automatic; otherwise 1-16 parallel audio encodes.
 };

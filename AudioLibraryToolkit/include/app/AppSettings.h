@@ -133,7 +133,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.2.0";
+	static constexpr const char* ConfigVersion = "1.3.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -161,6 +161,9 @@ struct AppSettingsJson
 	MetadataSidecarSettings MetadataSidecars{};
 	// MP3 tag issues with several resolutions: "ask" (menu prompts; CLI stops) or "auto" (recommended).
 	std::string TagIssueResolution{ "ask" };
+	// Conversion run defaults; CLI/worker/menu choices take precedence.
+	int ParallelJobs{ 0 }; // 0 automatic; 1-16 concurrent audio encodes
+	bool ContinueOnError{ false };
 	std::vector<std::string> CatalogExtensions{ ".flac", ".mp3" };
 	double DuplicateDurationToleranceSeconds{ 2.0 }; // minimum absolute duplicate duration tolerance
 	bool DuplicateFuzzyNames{ false };

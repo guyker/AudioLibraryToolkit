@@ -166,7 +166,10 @@ function operationParameters(
           ? { tagIssueResolutions }
           : {}),
         downmixToStereo: options.downmixToStereo === true,
-        overwrite: options.overwrite === true,
+        overwrite: options.existingOutput === "replace",
+        update: options.existingOutput === "update",
+        jobs: Number(options.convertJobs),
+        continueOnError: options.continueOnError === true,
         noMetadataSidecar: options.noMetadataSidecar === true,
       };
     case "scan":
@@ -244,6 +247,9 @@ export function App() {
     mp3Quality: 0,
     tier: "catalog",
     jobs: 4,
+    existingOutput: "stop",
+    convertJobs: 0,
+    continueOnError: false,
   });
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
@@ -652,7 +658,11 @@ export function App() {
     const tier = configurationValue(configuration, "ScanTier");
     const archive = configurationValue(configuration, "ScanFlacMetadataArchives");
     const quality = configurationValue(configuration, "Tools.FFmpeg.Mp3.VbrQuality");
+    const convertJobs = configurationValue(configuration, "ParallelJobs");
+    const continueOnError = configurationValue(configuration, "ContinueOnError");
     setOptions((current) => ({ ...current,
+      ...(typeof convertJobs === "number" ? { convertJobs } : {}),
+      ...(typeof continueOnError === "boolean" ? { continueOnError } : {}),
       ...(typeof tier === "string" ? { tier } : {}),
       ...(typeof archive === "boolean" ? { archiveFlacMetadata: archive } : {}),
       ...(typeof quality === "number" ? { mp3Quality: quality } : {}),
@@ -864,6 +874,10 @@ export function App() {
           ? `Selected sources (${selectedSources.length}), processed one at a time:\n${selectedSources.join("\n")}`
           : `Input: ${inputPath.trim()}`}\nOutput root: ${target}\n\n` +
           (usesConfiguredSources && repeatedSourceWarning ? `${repeatedSourceWarning}\n\n` : "") +
+          (selectedOperation === "convert"
+            ? `Existing output files: ${options.existingOutput === "update" ? "update (keep current, convert new and changed)" : options.existingOutput === "replace" ? "replace all" : "stop before writing"}\n` +
+              `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n\n`
+            : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
       if (!accepted) return;
     }
@@ -1571,7 +1585,22 @@ export function App() {
                     </label>
                   )}
                   {options.target === "mp3" && <CheckField label="Allow multichannel downmix to stereo" checked={options.downmixToStereo === true} onChange={(value) => setOption("downmixToStereo", value)} />}
-                  <CheckField label="Replace existing output files" checked={options.overwrite === true} onChange={(value) => setOption("overwrite", value)} />
+                  <label className="field">
+                    <span>Existing output files</span>
+                    <select value={String(options.existingOutput)} onChange={(event) => setOption("existingOutput", event.target.value)}>
+                      <option value="stop">Stop before writing</option>
+                      <option value="update">Update - keep current files, convert new and changed</option>
+                      <option value="replace">Replace all</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Parallel jobs</span>
+                    <select value={String(options.convertJobs)} onChange={(event) => setOption("convertJobs", Number(event.target.value))}>
+                      <option value={0}>Automatic</option>
+                      {[1, 2, 4, 8, 16].map((jobs) => <option value={jobs} key={jobs}>{jobs}</option>)}
+                    </select>
+                  </label>
+                  <CheckField label="Continue after a failed file" checked={options.continueOnError === true} onChange={(value) => setOption("continueOnError", value)} />
                   <CheckField label="Disable optional metadata sidecars" checked={options.noMetadataSidecar === true} onChange={(value) => setOption("noMetadataSidecar", value)} />
                 </div>
               )}

@@ -16,7 +16,7 @@ checks, collision handling, and output safety rules remain authoritative.
 
 | Operation | Required parameters | Optional parameters |
 |---|---|---|
-| `convert` | `inputPath` | `target` (`flac` or `mp3`), `mp3Quality` (0-9), `downmixToStereo`, `overwrite`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
+| `convert` | `inputPath` | `target` (`flac` or `mp3`), `mp3Quality` (0-9), `downmixToStereo`, `overwrite`, `update`, `jobs` (0-16), `continueOnError`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
 | `scan` | `inputPath` | `fullRescan`, `tier`, `archiveFlacMetadata`, `outputDirectory`, `configPath` |
 | `duplicates` | `jsonDirectory` | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `duplicateSelectionAction` (`copy` default, or `move`; `move` requires non-empty `duplicateQuarantinePaths` and feature `duplicates.move.v1`), `outputDirectory`, `configPath` |
 | `databaseImport` | `jsonDirectory` | `outputDirectory`, `configPath` |
@@ -39,6 +39,13 @@ For MP3 conversion, `tagIssueResolutions` is an optional object keyed by `emptyV
 `embeddedNul`, `flacOnlyBlocks`, and `replayGain`. Values are `apply`, `alternative`, `skipFiles`, or `stop`,
 subject to the choices supported by that issue type. Unspecified detected issues remain unresolved: the configured
 `TagIssueResolution: "auto"` policy applies recommended choices; otherwise the operation stops before writing.
+
+For conversion, `update` keeps destinations whose modification time is not older than their source and replaces
+older ones; it cannot be combined with `overwrite`. `jobs` sets concurrent encodes for this request (0 automatic) and
+`continueOnError` records failed files and converts the rest; both default to `ParallelJobs` and `ContinueOnError`.
+A run that finishes with recorded failures reports `completed.status` `failed` (exit code 1) while its verified
+outputs stay installed; `conversion-audit.json` has `status: completed-with-errors` and lists each failed file.
+Older v1 workers ignore these fields, so clients must not rely on them without a matching worker build.
 
 For repair, the optional `ready.features` entry `repair.categories.v1` advertises category support. Clients that
 depend on category restrictions must check this **before** sending a request: older v1 workers may ignore new fields.

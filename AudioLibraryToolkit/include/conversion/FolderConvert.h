@@ -28,6 +28,8 @@ struct PlannedFileConversion {
     fs::path source;
     fs::path target;
     fs::path temporary;
+    // Update mode: an outdated destination (or stale sidecar) is replaced for this file only.
+    bool replace{ false };
 };
 
 // A source subtree omitted from FLAC output because it contains audio but nothing to convert.
@@ -47,12 +49,19 @@ struct FolderConversionPlan {
     fs::path input;
     fs::path output;
     bool overwrite{ false };
+    // Resolved run policies.
+    bool update{ false };
+    bool continueOnError{ false };
+    std::size_t workers{ 1 };
     ConversionOptions options;
     std::vector<PlannedFileConversion> audio;
     std::vector<PlannedFileConversion> companions;
     std::vector<fs::path> directories;
     std::vector<SkippedDirectory> skippedDirectories;
     std::vector<fs::path> skippedAudio;
+    // Update mode: sources whose destinations are already up to date and are not rewritten.
+    std::vector<fs::path> upToDateAudio;
+    std::vector<fs::path> upToDateCompanions;
     std::vector<fs::path> existingTargets;
     std::vector<fs::path> collisions;
     std::vector<TagIssueFile> tagIssueFiles;
@@ -62,6 +71,8 @@ struct FolderConversionPlan {
 struct ConversionProgress {
     std::size_t converted{ 0 };
     std::size_t copied{ 0 };
+    std::size_t upToDate{ 0 };
+    std::size_t failed{ 0 };
     fs::path actualOutput;
 };
 

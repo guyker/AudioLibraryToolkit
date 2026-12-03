@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import unittest
 from unittest import mock
@@ -3546,6 +3547,103 @@ class ConversionTests(unittest.TestCase):
         self.assertFalse((self.output / "normalized-flac" / "Second" / "corrupt.flac").exists())
         self.assertEqual(corrupt.read_bytes(), self.fixture.read_bytes()[:50])
         self.assertIn("Failure does not imply rollback", result.stdout)
+
+    def test_convert_update_keeps_current_outputs_and_replaces_changed_ones(self):
+        changed = self.source / "changed.flac"
+        changed.write_bytes(self.fixture.read_bytes())
+        (self.source / "cover.png").write_bytes(self.image)
+        self.convert()
+        destination = self.destination()
+        kept, replaced = self.mp3(), destination / "changed.mp3"
+        kept_stamp = kept.stat().st_mtime_ns
+        self.assertIn("--update", self.convert(success=False).stdout)
+        rejected = run(ARGS.converter, "convert", self.source, "--output-dir", self.output,
+                       "--config", self.config, "--update", "--overwrite")
+        self.assertNotEqual(rejected.returncode, 0)
+        stale = time.time() - 3600
+        os.utime(replaced, (stale, stale))
+        added = self.source / "added.flac"
+        added.write_bytes(self.fixture.read_bytes())
+        sources = {p: p.read_bytes() for p in self.source.iterdir()}
+
+        result = self.convert("--update")
+        self.assertIn("Update: 1 audio and 1 companion destinations are up to date and kept.", result.stdout)
+        self.assertEqual(kept.stat().st_mtime_ns, kept_stamp)
+        self.assertGreater(replaced.stat().st_mtime, stale + 60)
+        self.assertTrue((destination / "added.mp3").is_file())
+        report = self.audit(destination)
+        self.assertEqual(report["status"], "completed")
+        self.assertTrue(report["updateMode"])
+        self.assertEqual(report["counts"]["upToDateAudio"], 1)
+        self.assertEqual(report["counts"]["upToDateCompanions"], 1)
+        self.assertEqual(report["counts"]["installedAudio"], 2)
+        self.assertIn(self.name, report["upToDate"])
+        self.assertEqual({p: p.read_bytes() for p in self.source.iterdir()}, sources)
+
+        again = run(ARGS.converter, "convert", self.source, "--output-dir", self.output,
+                    "--config", self.config, "--to", "mp3", "--update", env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(kept.stat().st_mtime_ns, kept_stamp)
+        self.assertTrue((destination / "conversion-audit.json").is_file())
+
+    def test_convert_parallel_jobs_install_every_file(self):
+        for index in range(6):
+            album = self.source / f"album {index}"
+            album.mkdir()
+            (album / f"track {index}.flac").write_bytes(self.fixture.read_bytes())
+        result = self.convert("--jobs", "4", target="flac")
+        self.assertIn("with 4 parallel job(s)", result.stdout)
+        report = self.audit(self.destination("flac"))
+        self.assertEqual(report["parallelJobs"], 4)
+        self.assertEqual(report["counts"]["installedAudio"], 7)
+        self.assertTrue(all(item["status"] == "installed" for item in report["files"]))
+        for invalid in ("17", "-1", "x"):
+            refused = run(ARGS.converter, "convert", self.source, "--output-dir", self.work / "unused",
+                          "--config", self.config, "--jobs", invalid)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((self.work / "unused").exists())
+
+    def test_convert_continue_on_error_records_failures_and_converts_the_rest(self):
+        corrupt = self.source / "corrupt.flac"
+        corrupt.write_bytes(self.fixture.read_bytes()[:50])
+        (self.source / "later.flac").write_bytes(self.fixture.read_bytes())
+        result = self.convert("--continue-on-error", "--jobs", "2", success=False)
+        self.assertIn("completed with errors", result.stdout)
+        destination = self.destination()
+        self.assertTrue(destination.is_dir())
+        self.assertFalse(list((self.output / "converted-mp3").glob("ERROR_*")))
+        self.assertTrue(self.mp3().is_file())
+        self.assertTrue((destination / "later.mp3").is_file())
+        self.assertFalse((destination / "corrupt.mp3").exists())
+        self.assertFalse((destination / ".conversion-in-progress").exists())
+        report = self.audit(destination)
+        self.assertEqual(report["status"], "completed-with-errors")
+        self.assertTrue(report["continueOnError"])
+        self.assertEqual(report["counts"]["failed"], 1)
+        failed = [item for item in report["files"] if item["status"] == "failed"]
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(failed[0]["errorType"])
+        self.assertEqual(corrupt.read_bytes(), self.fixture.read_bytes()[:50])
+
+        corrupt.write_bytes(self.fixture.read_bytes())
+        self.convert("--update", "--stop-on-error")
+        self.assertTrue((destination / "corrupt.mp3").is_file())
+        self.assertEqual(self.audit(destination)["status"], "completed")
+
+    def test_menu_offers_update_when_existing_destinations_block(self):
+        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+        self.assertEqual(self.legacy(libraries, "1\nRUN\n").returncode, 0)
+        added = self.source / "added.flac"
+        added.write_bytes(self.fixture.read_bytes())
+        declined = self.legacy(libraries, "1\n\n")
+        self.assertNotEqual(declined.returncode, 0)
+        self.assertIn("Type UPDATE", declined.stdout)
+        self.assertFalse((self.output / "normalized-flac" / "Library" / "added.flac").exists())
+        accepted = self.legacy(libraries, "1\nUPDATE\nRUN\n")
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        self.assertIn("up to date (kept): 1 files", accepted.stdout)
+        self.assertTrue((self.output / "normalized-flac" / "Library" / "added.flac").is_file())
+        self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
 
     def test_manual_mp3_quality_and_explicit_overwrite_reuse_metadata_policy(self):
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]

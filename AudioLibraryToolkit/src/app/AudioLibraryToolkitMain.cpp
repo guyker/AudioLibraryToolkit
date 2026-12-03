@@ -1253,9 +1253,12 @@ struct ManualOperationSummary {
         std::cout << "\nCompletion summary: " << status
             << "\n  Completed: " << totalCompleted << ' ' << unit
             << "; copied: " << conversion.copied << " files unchanged"
-            << "; failed: " << (result == 0 ? 0 : 1)
-            << (started ? " work items" : " preflight checks")
-            << "\n  Elapsed: " << elapsed << " ms\n";
+            << "; failed: " << (conversion.failed != 0 ? conversion.failed : (result == 0 ? 0 : 1))
+            << (conversion.failed != 0 ? " files" : started ? " work items" : " preflight checks");
+        if (conversion.upToDate != 0) {
+            std::cout << "; up to date (kept): " << conversion.upToDate << " files";
+        }
+        std::cout << "\n  Elapsed: " << elapsed << " ms\n";
         for (const auto& output : outputs) {
             std::cout << "  Output location: " << pathToUtf8(output) << '\n';
         }
@@ -1268,6 +1271,11 @@ struct ManualOperationSummary {
         }
         if (!started) {
             std::cout << "  No action was started.\n";
+        }
+        else if (result != 0 && conversion.failed != 0) {
+            std::cout << "  Failed files were recorded in each library's conversion-audit.json; "
+                "all other files were processed.\n"
+                "  Successful outputs are verified and kept; fix the failed sources and run again in update mode.\n";
         }
         else if (result != 0) {
             std::cout << "  Stopped at the first error; unattempted work is not counted as failed.\n"
@@ -1389,8 +1397,19 @@ MenuConfirmation ConfigureManualMp3(ConversionOptions& options, bool& overwrite)
     if (downmix != MenuConfirmation::Run) {
         return downmix;
     }
-    return readBoolean(
+    const auto replace = readBoolean(
         "Overwrite existing MP3, metadata sidecars and companions [NO] (YES/NO): ", overwrite);
+    return replace;
+}
+
+// Offered only when existing destinations would otherwise block the run.
+bool ConfirmMenuUpdate(MenuConfirmation& choice)
+{
+    std::cout << "\nThe output already contains planned destinations. UPDATE keeps destinations that are not older\n"
+        "than their source, converts new or changed files and replaces outdated ones; sources stay unchanged.\n";
+    std::string response;
+    choice = ReadManualSetting("Type UPDATE to continue in update mode, or press Enter to stop: ", response);
+    return choice == MenuConfirmation::Run && response == "UPDATE";
 }
 
 fs::path absoluteDisplayPath(const fs::path& path)
@@ -1473,7 +1492,18 @@ void ShowConversionPreview(const FolderConversionPlan& plan)
         << " (" << sidecarFormatName(plan.options.sidecarFormat) << ")\n"
         << "  Existing destinations: " << plan.existingTargets.size()
         << "; duplicate destinations: " << plan.collisions.size() << '\n'
-        << "  Overwrite: " << (plan.overwrite ? "enabled" : "disabled") << '\n';
+        << "  Overwrite: " << (plan.overwrite ? "enabled" : "disabled") << '\n'
+        << "  Parallel jobs: " << plan.workers
+        << "; on file failure: " << (plan.continueOnError ? "record and continue" : "stop") << '\n';
+    if (plan.update) {
+        std::cout << "  Update: " << plan.upToDateAudio.size() << " audio and "
+            << plan.upToDateCompanions.size() << " companion files up to date (kept); "
+            << std::count_if(plan.audio.begin(), plan.audio.end(),
+                [](const PlannedFileConversion& file) { return file.replace; }) +
+               std::count_if(plan.companions.begin(), plan.companions.end(),
+                [](const PlannedFileConversion& file) { return file.replace; })
+            << " outdated destinations replaced\n";
+    }
     if (plan.options.target == AudioTarget::Flac) {
         std::cout << "  Source directories written: " << plan.directories.size()
             << "; unchanged folders skipped (audio, no conversions): " << plan.skippedDirectories.size() << '\n';
@@ -1620,16 +1650,35 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
     spdlog::info("Conversion target: {}; overwrite {}.", mp3 ? "MP3" : "FLAC",
         overwrite ? "enabled" : "disabled");
     std::vector<FolderConversionPlan> plans;
-    bool blocked = false;
-    for (const auto& conversion : conversions) {
-        spdlog::info("Preparing conversion source folder: '{}'.", pathToUtf8(conversion.source));
-        FolderConversionPlan plan;
-        if (FolderConvert::PrepareConversion(conversion.source, conversion.target, overwrite, options, plan) != 0) {
-            return 1;
+    const auto prepareAll = [&]() {
+        plans.clear();
+        for (const auto& conversion : conversions) {
+            spdlog::info("Preparing conversion source folder: '{}'.", pathToUtf8(conversion.source));
+            FolderConversionPlan plan;
+            if (FolderConvert::PrepareConversion(conversion.source, conversion.target, overwrite, options, plan) != 0) {
+                return false;
+            }
+            ShowConversionPreview(plan);
+            plans.push_back(std::move(plan));
         }
-        ShowConversionPreview(plan);
+        return true;
+    };
+    if (!prepareAll()) return 1;
+    const bool offerUpdate = !overwrite && !options.updateExisting &&
+        std::any_of(plans.begin(), plans.end(), [](const auto& plan) { return !plan.existingTargets.empty(); }) &&
+        std::all_of(plans.begin(), plans.end(), [](const auto& plan) { return plan.collisions.empty(); });
+    if (offerUpdate) {
+        MenuConfirmation choice = MenuConfirmation::Run;
+        if (ConfirmMenuUpdate(choice)) {
+            options.updateExisting = true;
+            if (!prepareAll()) return 1;
+        } else if (choice != MenuConfirmation::Run) {
+            return cancelledMenuResult(choice);
+        }
+    }
+    bool blocked = false;
+    for (const auto& plan : plans) {
         blocked = FolderConvert::ReportDestinationConflicts(plan) || blocked;
-        plans.push_back(std::move(plan));
     }
     if (blocked) {
         spdlog::error("No conversion was started; resolve the destination conflicts in all active libraries. "
@@ -1667,27 +1716,33 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
     for (const auto& plan : plans) totalFiles += plan.audio.size() + plan.companions.size();
     RunLogging::PhaseProgress overallProgress("Conversion overall", totalFiles,
         "files", "", "conversion.execution");
+    bool partial = false;
     for (std::size_t index = 0; index < plans.size(); ++index) {
         spdlog::info("Conversion source folder: '{}'.", pathToUtf8(plans[index].input));
         const int result = FolderConvert::ExecuteConversion(plans[index], &summary.conversion, &overallProgress);
         if (!summary.conversion.actualOutput.empty())
             summary.outputs[index] = summary.conversion.actualOutput;
+        // ContinueOnError: a library completed with recorded failures (1) does not stop the others.
+        if (result > 0 && plans[index].continueOnError) {
+            partial = true;
+            continue;
+        }
         if (result != 0) {
             overallProgress.Finish(false);
             return 1;
         }
     }
-    overallProgress.Finish();
-    return 0;
+    overallProgress.Finish(!partial);
+    return partial ? 1 : 0;
 }
 
 int ConvertFLACToFLAC(const std::vector<MediaDirectoryElement>& libraries, const fs::path& outputRoot,
     ManualOperationSummary& summary)
 {
     ConversionOptions options{};
-    const auto sidecarChoice = ConfigureMenuSidecars(options);
-    if (sidecarChoice != MenuConfirmation::Run) {
-        return cancelledMenuResult(sidecarChoice);
+    const auto settingsChoice = ConfigureMenuSidecars(options);
+    if (settingsChoice != MenuConfirmation::Run) {
+        return cancelledMenuResult(settingsChoice);
     }
     return ConvertConfiguredLibraries(libraries, outputRoot, summary, options, false);
 }

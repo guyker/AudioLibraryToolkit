@@ -229,6 +229,7 @@ constexpr ConfigFieldGroup configFieldGroups[] {
     { "ScanFlacMetadataArchives", "Scan" }, { "RecursionDirectorySearchDepth", "Scan" },
     { "AlbumsSplitThreshold", "Scan" }, { "JsonBatchTargetBytes", "Scan" },
     { "MetadataSidecars", "Conversion" }, { "TagIssueResolution", "Conversion" },
+    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" },
     { "RepairCategories", "Repair" },
     { "MinMatchingTracksForDuplicate", "Duplicates" }, { "SizeMatchPercentageThreshold", "Duplicates" },
     { "DuplicateDurationToleranceSeconds", "Duplicates" }, { "DuplicateFuzzyNames", "Duplicates" },
@@ -1539,6 +1540,8 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("ScanFlacMetadataArchives", ScanFlacMetadataArchives, allocator);
     doc.AddMember("ScanTier", rapidjson::Value(ScanTier.c_str(), allocator), allocator);
     doc.AddMember("TagIssueResolution", rapidjson::Value(TagIssueResolution.c_str(), allocator), allocator);
+    doc.AddMember("ParallelJobs", ParallelJobs, allocator);
+    doc.AddMember("ContinueOnError", ContinueOnError, allocator);
     doc.AddMember("MetadataScanMaxThreads", MetadataScanMaxThreads, allocator);
     doc.AddMember("DecodeWorkers", DecodeWorkers, allocator);
     rapidjson::Value catalogExtensions(rapidjson::kArrayType);
@@ -1728,6 +1731,15 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
         spdlog::error("TagIssueResolution must be ask or auto.");
         return false;
     }
+    if (doc.HasMember("ParallelJobs") &&
+        (!doc["ParallelJobs"].IsInt() || doc["ParallelJobs"].GetInt() < 0 || doc["ParallelJobs"].GetInt() > 16)) {
+        spdlog::error("ParallelJobs must be an integer from 0 (automatic) to 16.");
+        return false;
+    }
+    if (doc.HasMember("ContinueOnError") && !doc["ContinueOnError"].IsBool()) {
+        spdlog::error("ContinueOnError must be true or false.");
+        return false;
+    }
     if (doc.HasMember("UseFFmpegLibraryAPI")) {
         spdlog::warn("UseFFmpegLibraryAPI is deprecated and ignored; metadata re-probes always use FFmpeg libraries.");
     }
@@ -1886,6 +1898,12 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
     }
     if (doc.HasMember("TagIssueResolution")) {
         TagIssueResolution = doc["TagIssueResolution"].GetString();
+    }
+    if (doc.HasMember("ParallelJobs")) {
+        ParallelJobs = doc["ParallelJobs"].GetInt();
+    }
+    if (doc.HasMember("ContinueOnError")) {
+        ContinueOnError = doc["ContinueOnError"].GetBool();
     }
     if (doc.HasMember("MetadataScanMaxThreads")) {
         MetadataScanMaxThreads = doc["MetadataScanMaxThreads"].GetInt();

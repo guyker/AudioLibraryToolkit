@@ -10,7 +10,7 @@ export const configurationGroups = {
   "Library & paths": ["OutDirectory", "MediaDirectoryList"],
   Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
     "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
-  Conversion: ["MetadataSidecars", "TagIssueResolution"],
+  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError"],
   Repair: ["RepairCategories"],
   Duplicates: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
@@ -100,7 +100,18 @@ export const configurationFields = {
       "before writing anything. auto: the recommended fix is applied and recorded in conversion-audit.json. " +
       "Choices made in the conversion form take precedence.",
   },
-
+  ParallelJobs: {
+    control: "number", min: 0, max: 16, step: 1,
+    help: "How many audio files a conversion encodes at the same time. 0 (default) is automatic: the number of " +
+      "hardware threads, at most 8. 1 converts one file at a time. Each file is still verified before it is " +
+      "installed; a conversion can choose a different value for one run.",
+  },
+  ContinueOnError: {
+    control: "boolean",
+    help: "Off (default): a conversion stops at the first file that cannot be converted and keeps the incomplete " +
+      "output for inspection. On: the failed file is recorded in conversion-audit.json and the remaining files are " +
+      "still converted; the run then finishes as completed with errors. Missing or unreadable folders always stop.",
+  },
   RepairCategories: {
     control: "modes",
     help: "Which checks \"Validate and repair\" (menu option 7) runs by default. Each category is off, detect only " +

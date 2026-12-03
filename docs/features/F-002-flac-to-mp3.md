@@ -44,7 +44,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
   remains fail-closed.
 
 ## Entry points
-- `AudioLibraryToolkit convert <input> --to mp3 [--mp3-quality N] [--downmix-to-stereo] [--overwrite]` →
+- `AudioLibraryToolkit convert <input> --to mp3 [--mp3-quality N] [--downmix-to-stereo] [--overwrite|--update] [--jobs N] [--continue-on-error]` →
   `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
 - Menu option 6 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToMP3` (prompts in `app/AudioLibraryToolkitMain.cpp#ConfigureManualMp3`)
 - Worker `convert` with `target: "mp3"` → `app/WorkerProtocol.cpp#makeOptions` → `app/ApplicationServices.cpp#ApplicationServices::Run` (F-012).

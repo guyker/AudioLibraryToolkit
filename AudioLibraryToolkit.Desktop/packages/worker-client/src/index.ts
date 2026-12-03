@@ -101,6 +101,10 @@ export interface WorkerOperationParameters {
   mp3Quality?: number;
   downmixToStereo?: boolean;
   overwrite?: boolean;
+  /** Convert: keep destinations newer than their source; replace older ones. Excludes overwrite. */
+  update?: boolean;
+  /** Convert: record a failed file and convert the rest instead of stopping. */
+  continueOnError?: boolean;
   noMetadataSidecar?: boolean;
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;
   fullRescan?: boolean;

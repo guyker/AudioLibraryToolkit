@@ -168,7 +168,13 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                     << "  Audio conversions: " << plan.audio.size() << '\n'
                     << "  Companion files copied: " << plan.companions.size() << '\n'
                     << "  Directories planned: " << plan.directories.size() << '\n'
-                    << "  Unchanged audio skipped: " << plan.skippedAudio.size() << '\n';
+                    << "  Unchanged audio skipped: " << plan.skippedAudio.size() << '\n'
+                    << "  Parallel jobs: " << plan.workers << '\n'
+                    << "  On file failure: " << (plan.continueOnError ? "record and continue" : "stop") << '\n';
+                if (plan.update) {
+                    std::cout << "  Up to date (kept): " << plan.upToDateAudio.size() << " audio, "
+                        << plan.upToDateCompanions.size() << " companion\n";
+                }
                 if (conversion.target == AudioTarget::Mp3) {
                     const auto counts = FolderConvert::CountTagIssues(plan);
                     for (const auto kind : Mp3TagIssues::AllKinds) {

@@ -8,7 +8,9 @@ menu over the configured active libraries. Every mutating option prints
 an operation preview (inputs, outputs, counts, overwrite effects) and runs only after the user types exactly `RUN`;
 `BACK` returns to the menu; `EXIT`, Enter, any other text or EOF cancels without executing the operation.
 Option 5 is not listed or accepted; the existing MP3 and repair choices remain options 6 and 7.
-Conflicts block the run before installing output. After a started or failed operation a summary reports Completed, Partially
+Conflicts block the run before installing output. For conversion options 1 and 6, when only existing destinations
+block (no duplicate paths or overwrite), the preview offers `UPDATE` to keep current outputs and convert new or
+changed sources for that run; Enter still cancels. After a started or failed operation a summary reports Completed, Partially
 completed or Failed with confirmed counts, and the program exits. Duplicate review also reports `Stopped by user`
 when ended early. `0` or EOF at the menu exits; `?` shows help.
 Option 7 shows its current category settings first. Enter `CATEGORIES` to change them or answer the existing

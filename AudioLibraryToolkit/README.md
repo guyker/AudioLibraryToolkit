@@ -152,7 +152,8 @@ folder complete: other regular files there, including MP3 beside converted track
 folders without audio (artwork, scans, empty folders). A folder whose subtree contains audio but nothing to
 convert is skipped entirely and listed in `conversion-audit.json`; a library without conversions produces only
 that report. Folder names and relative paths stay intact. Existing outputs are rejected;
-use explicit `convert --overwrite` to replace outputs.
+use explicit `convert --overwrite` to replace outputs, or `--update` to keep current ones and convert only new or
+changed sources. When existing destinations alone block option 1 or 6, the preview offers `UPDATE` for that run.
 No active libraries is an error. `<mediaName>` defaults to the source folder name.
 Selected actions show an operation preview with absolute configured input/output paths, input counts,
 conversion quality/overwrite policies, and existing or duplicate destinations. Options `1`, `2`, `3`, `4`,
@@ -176,7 +177,7 @@ operation. The preview states that previous manifest-owned archives are retired 
 Finished manual actions report `Completed`, `Partially completed` or `Failed` (`Stopped by user` for an early duplicate-review stop), elapsed execution time,
 output locations, completed work and copied files. Counts reflect successfully installed audio,
 installed JSON batch files (not optional error reports), committed JSON database batches, or fully
-processed duplicate pairs; they are not preview estimates. A failure stops at the first error and
+processed duplicate pairs; they are not preview estimates. A failure stops at the first error (unless `ContinueOnError` is set) and
 does not count unattempted work as failed or imply whole-operation rollback. Preflight failures state
 that no action started; cancellation and Back/Exit do not print a success summary.
 Option `6` prompts for MP3 VBR quality `0-9` (default `0`, highest quality), multichannel stereo
@@ -353,7 +354,7 @@ the executable and `cmake --install` places in `share/AudioLibraryToolkit`; its 
 settings. If the template is missing or invalid, a warning is shown and built-in defaults are written instead. The
 source copy is `AudioLibraryToolkit\config.default.json`.
 
-Config `1.2.0` organizes settings by responsibility: **Library**, **Scan**, **Conversion**, **Repair**,
+Config `1.3.0` organizes settings by responsibility: **Library**, **Scan**, **Conversion**, **Repair**,
 **Duplicates**, **Performance**, **Logging** and **Tools**. All duplicate-matching settings are together.
 `Tools.FFmpeg` contains separate FLAC/MP3 output and resampler profiles, allowlisted advanced encoder maps,
 metadata-probe budgets and analysis settings. FLAC defaults remain 44100 Hz/16-bit/triangular dither; MP3 defaults
@@ -363,7 +364,8 @@ preservation, progress and strict repair safety cannot be overridden by arbitrar
 See [F-007](../docs/features/F-007-configuration.md#ffmpeg-tuning) for every tuning field and allowed encoder map.
 Desktop Settings exposes these groups and edits all source names, folders and active states; its operation source
 selector lists every entry and disables inactive ones. A changed operation output root is only a runtime override.
-The unused quality-metrics setting has been removed.
+The unused quality-metrics setting has been removed. `Conversion.ParallelJobs` (0-16, `0` automatic) and
+`Conversion.ContinueOnError` (default `false`) set conversion concurrency and failure handling.
 
 **After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
 
@@ -442,7 +444,10 @@ the bit-depth check because encoded AAC has no meaningful source PCM bit depth, 
 least 44.1 kHz; a warning notes that lossy-to-FLAC conversion cannot restore lost quality. Accepted audio is converted
 with the configured FLAC profile (default 16-bit, 44.1 kHz with triangular dithering).
 Existing destinations cause an error unless `--overwrite` is
-specified. `scan` replaces the generated JSON output for that library only after a new scan completes. Incremental
+specified; `--update` instead keeps destinations not older than their source (companions must also match in size)
+and replaces older ones, never deleting outputs whose source was removed. `--jobs N` (0-16) sets parallel encodes
+and `--continue-on-error` records failed files, converts the rest and exits 1 with audit status
+`completed-with-errors`. `scan` replaces the generated JSON output for that library only after a new scan completes. Incremental
 scans reuse metadata when file path, size, and modification time are unchanged; pass
 `--full-rescan` to force rereads. `--tier` accepts `catalog` (default), `integrity`, or `analysis`; configure the
 menu/default tier with `ScanTier`. `CatalogExtensions` selects accepted scan formats; only FLAC and MP3 are enabled

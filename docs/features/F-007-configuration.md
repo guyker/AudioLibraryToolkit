@@ -3,7 +3,7 @@
 Status: active
 
 ## Behaviour
-Version `1.2.0` groups settings under `Library`, `Scan`, `Conversion`, `Repair`, `Duplicates`, `Performance`,
+Version `1.3.0` groups settings under `Library`, `Scan`, `Conversion`, `Repair`, `Duplicates`, `Performance`,
 `Logging` and `Tools`; `Version` alone stays top-level. Leaf names below are relative to their functional group.
 Legacy flat files remain loadable; grouped values win if both layouts specify the same field. The shipped
 commented template and Desktop tabs show the current layout.
@@ -36,6 +36,9 @@ be disabled for a run; `required` always writes and rejects disable requests. Th
 built-in defaults and validation to a found file (`AppSettingsJson::LoadWithDefaults`). In `MediaDirectoryList`,
 `isActive` must be boolean and `mediaPath` a string when present, and active
 entries require a non-empty `mediaPath`; otherwise loading fails.
+`Conversion.ParallelJobs` (integer 0-16, default `0` = hardware threads capped at 8) sets concurrent conversion
+encodes, and `Conversion.ContinueOnError` (default `false`) records failed files and continues instead of stopping;
+CLI `--jobs`, `--continue-on-error`/`--stop-on-error` and worker `jobs`/`continueOnError` override them per run (F-001).
 `TagIssueResolution` (`ask`|`auto`, default `ask`; other values fail loading) controls MP3 tag issues (F-002): `ask`
 prompts in the menu and fails the CLI before writing; `auto` applies the recommended fixes.
 `RepairCategories` sets option 7 defaults per member: `metadata=fix`, `integrity=off`, `container=off`,
@@ -119,7 +122,7 @@ After upgrading, run the installed `bin/migrate_config.py` to merge the shipped 
 config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
 Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
 value. Version `1.2.0` relocates known flat fields into the groups, migrates the encoder alias and removes the unused
-quality-metrics key. The version advances only with a successful, revision-checked replacement and backup (K-082).
+quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys. The version advances only with a successful, revision-checked replacement and backup (K-082).
 An invalid or newer file is not downgraded. Normal startup does not migrate files.
 
 ## Entry points

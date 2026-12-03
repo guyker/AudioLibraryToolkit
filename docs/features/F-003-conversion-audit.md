@@ -9,6 +9,10 @@ copies are verified byte-for-byte, including unsupported audio retained by FLAC 
 `skippedUnchangedDirectories` (topmost folders with audio but no conversions, with file/audio counts); `"."`
 denotes the library root. While running, a
 `.conversion-in-progress` marker exists; it is removed on success.
+Reports also record `updateMode`, `continueOnError` and `parallelJobs`, the counts `failed`, `upToDateAudio` and
+`upToDateCompanions`, and `upToDate[]` (sources kept in update mode). In continue mode each failed file has
+`status: failed` with its `errorType`; the report `status` becomes `completed-with-errors`, the marker is removed and
+the folder is not renamed.
 For FLAC-to-MP3 conversion, TagLib writes mapped FLAC comments to ID3v2.4 and the audit reads the resulting ID3
 properties directly through TagLib, including repeated values and their key spellings; FFmpeg's flattened tag
 dictionary is not used for MP3 tag comparison. Unsupported FLAC metadata still requires a verified sidecar or a
@@ -43,6 +47,8 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
 
 ## Acceptance checks
 - [ ] Successful run: report `status: completed`, `errorType: ""`, counts equal plan, no marker.
+- [x] Continue mode with one invalid source: report `status: completed-with-errors`, `counts.failed: 1`, the file's
+      `errorType` recorded, no marker and no rename.
 - [ ] Forced audio failure in a new output folder: folder renamed `ERROR_AUDIO_…`, marker retained, report
       `status: failed`.
 - [ ] On Windows, an invalid-audio fixture with a near-limit output-folder name retains the report and marker at the

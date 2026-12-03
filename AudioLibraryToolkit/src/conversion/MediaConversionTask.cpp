@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cmath>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -19,6 +20,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -40,6 +42,8 @@ namespace fs = std::filesystem;
 
 namespace
 {
+std::mutex processLaunchMutex;
+
 class FFmpegProgressOutput
 {
 public:
@@ -366,6 +370,9 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
     SECURITY_ATTRIBUTES security{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
     HANDLE readPipe = nullptr;
     HANDLE writePipe = nullptr;
+    // Parallel encodes: a child must inherit only its own pipe end, or a reader waits for EOF
+    // until unrelated siblings exit. Serialize from pipe creation until the parent closes its copies.
+    std::unique_lock launchLock(processLaunchMutex);
     if (!CreatePipe(&readPipe, &writePipe, &security, 0) ||
         !SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0)) {
         const auto error = GetLastError();
@@ -387,12 +394,31 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
         return -1;
     }
 
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = nullInput;
-    startup.hStdOutput = writePipe;
-    startup.hStdError = writePipe;
+    // Inherit only the child's standard handles. Other workers may hold inheritable CRT file
+    // handles (temporary outputs, sidecars) that a leaked copy would lock until this child exits.
+    HANDLE inheritedHandles[] = { nullInput, writePipe };
+    SIZE_T attributeSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeSize);
+    std::vector<unsigned char> attributeStorage(attributeSize);
+    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributeSize) ||
+        !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)) {
+        const auto error = GetLastError();
+        CloseHandle(readPipe);
+        CloseHandle(writePipe);
+        CloseHandle(nullInput);
+        spdlog::error("Cannot prepare FFmpeg handle inheritance: {}",
+            std::system_category().message(static_cast<int>(error)));
+        return -1;
+    }
+    STARTUPINFOEXW startupEx{};
+    startupEx.StartupInfo.cb = sizeof(startupEx);
+    startupEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startupEx.StartupInfo.hStdInput = nullInput;
+    startupEx.StartupInfo.hStdOutput = writePipe;
+    startupEx.StartupInfo.hStdError = writePipe;
+    startupEx.lpAttributeList = attributes;
     PROCESS_INFORMATION process{};
     std::wstring commandLine;
     for (const auto& argument : quotedArguments) {
@@ -402,10 +428,13 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
     std::vector<wchar_t> mutableCommandLine(commandLine.begin(), commandLine.end());
     mutableCommandLine.push_back(L'\0');
     const BOOL created = CreateProcessW(executable.c_str(), mutableCommandLine.data(),
-        nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process);
+        nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+        &startupEx.StartupInfo, &process);
     const auto createError = created ? ERROR_SUCCESS : GetLastError();
+    DeleteProcThreadAttributeList(attributes);
     CloseHandle(writePipe);
     CloseHandle(nullInput);
+    launchLock.unlock();
     if (!created) {
         CloseHandle(readPipe);
         spdlog::error("Failed to launch FFmpeg: {}",
@@ -469,9 +498,20 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
     pointers.push_back(nullptr);
 
     int diagnosticPipe[2]{};
+    // See the Windows branch: hold the lock until the parent closes its write end, and mark both
+    // ends close-on-exec so concurrently started children never inherit a sibling's pipe.
+    std::unique_lock launchLock(processLaunchMutex);
     if (pipe(diagnosticPipe) != 0) {
         spdlog::error("Cannot create FFmpeg diagnostic pipe: {}",
             std::system_category().message(errno));
+        return -1;
+    }
+    if (fcntl(diagnosticPipe[0], F_SETFD, FD_CLOEXEC) == -1 ||
+        fcntl(diagnosticPipe[1], F_SETFD, FD_CLOEXEC) == -1) {
+        const int error = errno;
+        close(diagnosticPipe[0]);
+        close(diagnosticPipe[1]);
+        spdlog::error("Cannot configure FFmpeg diagnostic pipe: {}", std::system_category().message(error));
         return -1;
     }
     const pid_t child = fork();
@@ -493,6 +533,7 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
     }
 
     close(diagnosticPipe[1]);
+    launchLock.unlock();
     std::string pending;
     char buffer[4096];
     ssize_t bytesRead = 0;

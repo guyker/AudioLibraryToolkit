@@ -26,6 +26,13 @@ before any conversion output is written. The diagnostic identifies the file and 
 source tree; it does not delete or silently skip potentially recoverable output. This also applies to worker previews
 and MP3 conversion. Other dotfiles and similar names without the generated numeric structure remain normal inputs.
 Without `--overwrite`, existing targets are never replaced. Exit code 0 only if every planned item was preserved.
+`--update` (worker `update`; the menu offers `UPDATE` when only existing destinations block a run) converts new and
+changed sources and keeps destinations whose modification time is not older than their source; companions must also
+match in size. Older destinations are replaced through the normal verify-then-install path; the preview and audit
+list kept files as up to date. Audio is encoded by `ParallelJobs` workers (`--jobs 0-16`, 0 automatic: hardware
+threads, at most 8). By default the first failed file stops the run; with `ContinueOnError` or `--continue-on-error`
+failed audio or companion files are recorded and the rest are converted, ending `completed-with-errors` with exit
+code 1.
 If planned destinations already exist, the console identifies the output folder and conflict count, explains that
 it may contain previous run results, and suggests a different output root or explicit overwrite. Duplicate output
 paths from different source items are reported separately and cannot be fixed by overwrite. Full conflict paths
@@ -51,7 +58,7 @@ preservation differences remain visible warnings, and `conversion-audit.json` re
 check (F-003).
 
 ## Entry points
-- `AudioLibraryToolkit convert <input> [--output-dir] [--overwrite]` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments` →
+- `AudioLibraryToolkit convert <input> [--output-dir] [--overwrite|--update] [--jobs N] [--continue-on-error|--stop-on-error]` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments` →
   `conversion/FolderConvert.cpp#FolderConvert::ConvertAudioFolderToOutput`
 - Menu option 1 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToFLAC` → `app/AudioLibraryToolkitMain.cpp#ConvertConfiguredLibraries`
 - Per file → `conversion/MediaConversionTask.cpp#MediaConversionTask::ConvertFile`, `conversion/MediaConversionTask.cpp#conversionArguments`
@@ -98,9 +105,17 @@ check (F-003).
       guidance and no output writes, even with overwrite; every source file remains unchanged.
 - [ ] Similar legitimate track names and unrelated dotfiles are still converted or copied normally.
 - [ ] Explicit `--overwrite` writes a formerly skipped folder completely once it gains a conversion.
+- [x] `--update` keeps current outputs untouched, replaces a destination older than its source, and a second update
+      succeeds without touching kept outputs; `--update --overwrite` is rejected.
+- [x] `--jobs 4` installs and audits every file; values outside 0-16 are rejected before output creation.
+- [x] `--continue-on-error` records an invalid source as failed, installs the rest and reports
+      `completed-with-errors`; the menu offers `UPDATE` only when existing destinations block the run.
 
 ## Known limitations
-- Sequential; stops at the first error, earlier outputs remain (K-024).
+- Stops at the first error unless continue mode is chosen; earlier outputs remain (K-024). Structural, I/O and
+  unexpected errors always abort.
+- Update mode compares modification times (and companion sizes) only: changing the FFmpeg profile or other settings
+  does not make outputs stale; use `--overwrite`. Outputs whose source was removed are never deleted.
 - Lossy sources (`.m4a` AAC) are re-encoded to FLAC without quality gain; the source-rate gate still applies.
 - Skipping is per folder subtree: an MP3-only `CD2` beside a converted `CD1` is skipped and only listed.
 - Source file and directory symlinks/junctions, broken links and other reparse points fail explicitly, including
