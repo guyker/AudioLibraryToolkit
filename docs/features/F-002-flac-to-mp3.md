@@ -15,8 +15,10 @@ A `.flac-metadata` sidecar beside each MP3 preserves the original FLAC metadata 
 `MetadataSidecars` can select a readable `.flac-metadata.json` form or make it optional/disabled (disabled by
 default; F-007). Sidecars remain necessary for FLAC metadata that ID3 cannot represent; without a verified sidecar,
 loss of such metadata still fails the conversion.
-Non-FLAC audio is reported as skipped; companions are copied, except that the topmost folders containing audio
-but no FLAC (for example MP3-only albums) are omitted with all their files and listed in
+Lossless non-FLAC audio (WAV/AIFF PCM, ALAC, APE, WavPack, TTA, DSD; detected by probing the codec) is converted too:
+its tags are read through TagLib and verified against the same view, and no sidecar is written. Lossy audio (for
+example AAC) is reported as skipped (`skippedAudio`) and never copied; companions are copied, except that the topmost
+folders containing audio but no conversion (for example MP3-only albums) are omitted with all their files and listed in
 `conversion-audit.json` (`skippedUnchangedDirectories`), as in F-001. Preparation reports the same discovery and planning
 progress as FLAC conversion (F-001). Execution also shares F-001's overall installed-file and current-track progress:
 one updating line across libraries, with the track's encoding percentage and verification/install stages.
@@ -49,7 +51,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 - Menu option 6 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToMP3` (prompts in `app/AudioLibraryToolkitMain.cpp#ConfigureManualMp3`)
 - Worker `convert` with `target: "mp3"` → `app/WorkerProtocol.cpp#makeOptions` → `app/ApplicationServices.cpp#ApplicationServices::Run` (F-012).
 - `include/conversion/ConversionOptions.h#ConversionOptions`, `conversion/MediaConversionTask.cpp#conversionArguments`,
-  `metadata/FlacMetadata.cpp#FlacMetadata::Save`, `metadata/Mp3TagMetadata.cpp#Mp3TagMetadata::WriteFromFlac`,
+  `metadata/FlacMetadata.cpp#FlacMetadata::Save`, `metadata/Mp3TagMetadata.cpp#Mp3TagMetadata::WriteFromSource`,
   `metadata/Mp3TagMetadata.cpp#Mp3TagMetadata::Read`, `metadata/Mp3TagIssues.cpp#Mp3TagIssues::Detect`,
   `metadata/Mp3TagIssues.cpp#Mp3TagIssues::Resolve`, `conversion/FolderConvert.cpp#ApplyTagIssueResolutions`,
   `app/AudioLibraryToolkitMain.cpp#ResolveMenuTagIssues`
@@ -57,7 +59,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Conversion; Files and schemas (sidecar)
 - K-038 metadata sidecar policy, K-065 output layout and retained menu defaults,
-  K-029 preservation audit, K-066 skipped audio folders without FLAC, K-067 TagLib MP3 tag writing and verification,
+  K-029 preservation audit, K-087 lossless MP3 sources and skipped folders, K-088 TagLib MP3 tag writing and verification,
   K-084 independent configurable format profiles
 
 ## Acceptance checks
@@ -81,10 +83,13 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 - [ ] With sidecars disabled, repeated `DATE`/`YEAR` comments are written to ID3v2.4 and verified directly through TagLib.
 - [ ] `COMMENT`/`DESCRIPTION`, `ENCODEDBY` and `LABEL` values, including repeated identical values, pass verification
       without sidecars or extra FFmpeg alias occurrences; artwork and chapters remain intact.
-- [ ] An MP3-only or WAV-only album folder is absent from the output and listed in `skippedUnchangedDirectories`.
+- [ ] An MP3-only album folder is absent from the output and listed in `skippedUnchangedDirectories`.
+- [x] WAV, WavPack and ALAC sources convert to tagged MP3s that pass the audit; an AAC `.m4a` is listed in
+      `skippedAudio` and produces no output (`test_mp3_converts_lossless_non_flac_sources_and_skips_lossy`).
 - [ ] 5.1 source without downmix fails; with downmix produces stereo.
 - [ ] `--mp3-quality 10` is rejected by the CLI (`app/CommandLine.cpp#ParseCommandLine`).
 
 ## Known limitations
 - The bundled encoder supplies `libmp3lame`; absolute external overrides must pass capability preflight (F-013).
-- Only FLAC input; other lossless formats are skipped, not converted.
+- Lossy-to-MP3 transcoding is not offered. Sources TagLib cannot open (for example M2TS) keep FFmpeg-mapped tags and
+  may fail the audit closed when tag vocabularies differ.

@@ -534,7 +534,8 @@ planning explicitly, including inside a subtree that would otherwise be skipped.
 reparse points are rejected too; links are neither followed nor materialized as file contents.
 Explicit `--overwrite` replaces existing targets; unrelated existing output files (including folders that are now
 skipped) are retained, so this is not a directory-mirroring/delete operation.
-MP3 conversion keeps its narrower policy: other audio formats are skipped, and empty/copy-only trees are not exported.
+MP3 conversion keeps its narrower policy: FLAC and other lossless sources are converted, lossy audio (for example
+AAC) is listed as skipped and never copied, and empty/copy-only trees are not exported.
 
 ### Preservation audit and incomplete output
 
@@ -571,11 +572,14 @@ state filename at the library root block preflight, before any output is created
 
 ### FLAC to MP3
 
-`--to mp3` converts native FLAC files using **libmp3lame**, with configured VBR quality 0 by default.
+`--to mp3` converts native FLAC files and other lossless sources (WAV/AIFF PCM, ALAC, APE, WavPack, TTA, DSD and
+similar, identified by probing the codec) using **libmp3lame**, with configured VBR quality 0 by default.
 `Tools.FFmpeg.Mp3.VbrQuality` controls the default quality/size tradeoff; `--mp3-quality 0..9` overrides it
 for a run. Larger numbers mean lower quality.
-The FFmpeg executable must include the `libmp3lame` encoder. Files recognized as other audio formats are
-not converted or copied in this mode. The default `--to flac` and legacy menu retain their existing FLAC conversion behavior.
+The FFmpeg executable must include the `libmp3lame` encoder. Lossy sources (for example AAC `.m4a`) are listed in
+the audit's `skippedAudio` and are not converted or copied in this mode. Tags of non-FLAC sources are read through
+TagLib; `.flac-metadata` sidecars apply only to FLAC sources. The default `--to flac` and legacy menu retain their
+existing FLAC conversion behavior.
 
 MP3's default profile keeps 44.1/48 kHz source rates; other accepted rates are resampled to 48 kHz.
 `Tools.FFmpeg.Mp3` can choose another supported rate, fallback and resampler, independently of FLAC settings and

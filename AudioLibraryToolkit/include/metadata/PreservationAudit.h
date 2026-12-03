@@ -12,6 +12,8 @@ bool VerifyCopy(const std::filesystem::path& source, const std::filesystem::path
 // Reads native FLAC comments and counts FLAC-only blocks; false with error when unreadable.
 bool ReadFlacTagSource(const std::filesystem::path& flac, Mp3TagIssues::FlacTagSource& source,
     std::string& error);
+// True when the file starts with the native FLAC marker (after an optional ID3 prefix).
+bool IsNativeFlac(const std::filesystem::path& path);
 enum class Status
 {
     Preserved,

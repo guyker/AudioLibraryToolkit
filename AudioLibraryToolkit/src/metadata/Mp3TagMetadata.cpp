@@ -5,6 +5,7 @@
 #include <utility>
 
 #include <spdlog/spdlog.h>
+#include <taglib/fileref.h>
 #include <taglib/flac/flacfile.h>
 #include <taglib/mpeg/mpegfile.h>
 #include <taglib/mpeg/id3v2/id3v2tag.h>
@@ -90,24 +91,10 @@ TagLib::String normalizedPropertyKey(const TagLib::String& key)
     }
     return key;
 }
-}
 
-bool Mp3TagMetadata::WriteFromFlac(const std::filesystem::path& sourceFlac,
-    const std::filesystem::path& temporaryMp3, const Mp3TagIssues::Resolutions& resolutions,
-    std::string& error)
+bool writeProperties(const std::filesystem::path& temporaryMp3,
+    const TagLib::PropertyMap& properties, std::string& error)
 {
-    ensureTagLibLogListener();
-    const ScopedTagLibSource sourceLog(sourceFlac);
-    // Native comments keep empty values and file order, which TagLib's Xiph map does not expose.
-    Mp3TagIssues::FlacTagSource source;
-    if (!PreservationAudit::ReadFlacTagSource(sourceFlac, source, error)) {
-        error = "Could not read the FLAC source comments: " + error;
-        return false;
-    }
-    if (source.comments.empty()) {
-        return true;
-    }
-
     std::string outputUtf8;
     const auto outputName = tagLibFileName(temporaryMp3, outputUtf8);
     TagLib::MPEG::File outputFile(outputName, false, TagLib::MPEG::Properties::Fast);
@@ -121,21 +108,13 @@ bool Mp3TagMetadata::WriteFromFlac(const std::filesystem::path& sourceFlac,
         return false;
     }
 
-    TagLib::PropertyMap properties;
-    for (const auto& [key, value] : Mp3TagIssues::Resolve(source.comments, resolutions)) {
-        // ID3v2 cannot store empty text values; unresolved empties are reported by the audit.
-        if (value.empty()) continue;
-        properties.insert(normalizedPropertyKey(TagLib::String(key, TagLib::String::UTF8)),
-            TagLib::StringList(TagLib::String(value, TagLib::String::UTF8)));
-    }
-
     // Clear FFmpeg text properties first; TagLib retains non-property frames such as APIC and CHAP/CTOC.
     if (!outputTag->setProperties(TagLib::PropertyMap{}).isEmpty()) {
         error = "TagLib could not clear the encoded MP3 text properties.";
         return false;
     }
     if (!outputTag->setProperties(properties).isEmpty()) {
-        error = "TagLib could not represent all FLAC comments as ID3 properties.";
+        error = "TagLib could not represent all source tags as ID3 properties.";
         return false;
     }
 
@@ -145,6 +124,70 @@ bool Mp3TagMetadata::WriteFromFlac(const std::filesystem::path& sourceFlac,
         return false;
     }
     return true;
+}
+}
+
+bool Mp3TagMetadata::ReadSourceProperties(const std::filesystem::path& source, TagMap& tags,
+    bool& readable, std::string& error)
+{
+    (void)error;
+    ensureTagLibLogListener();
+    const ScopedTagLibSource sourceLog(source);
+    tags.clear();
+    readable = false;
+    std::string utf8Path;
+    const auto name = tagLibFileName(source, utf8Path);
+    TagLib::FileStream stream(name, true);
+    if (!stream.isOpen()) return true;
+    TagLib::FileRef file(&stream, true, TagLib::AudioProperties::Fast);
+    if (file.isNull()) return true;
+    readable = true;
+    const auto properties = file.properties();
+    for (auto property = properties.begin(); property != properties.end(); ++property) {
+        auto& values = tags[toUtf8(property->first)];
+        for (const auto& value : property->second) values.push_back(toUtf8(value));
+    }
+    return true;
+}
+
+bool Mp3TagMetadata::WriteFromSource(const std::filesystem::path& sourcePath,
+    const std::filesystem::path& temporaryMp3, const Mp3TagIssues::Resolutions& resolutions,
+    std::string& error)
+{
+    ensureTagLibLogListener();
+    const ScopedTagLibSource sourceLog(sourcePath);
+    TagLib::PropertyMap properties;
+    if (PreservationAudit::IsNativeFlac(sourcePath)) {
+        // Native comments keep empty values and file order, which TagLib's Xiph map does not expose.
+        Mp3TagIssues::FlacTagSource source;
+        if (!PreservationAudit::ReadFlacTagSource(sourcePath, source, error)) {
+            error = "Could not read the FLAC source comments: " + error;
+            return false;
+        }
+        if (source.comments.empty()) return true;
+        for (const auto& [key, value] : Mp3TagIssues::Resolve(source.comments, resolutions)) {
+            // ID3v2 cannot store empty text values; unresolved empties are reported by the audit.
+            if (value.empty()) continue;
+            properties.insert(normalizedPropertyKey(TagLib::String(key, TagLib::String::UTF8)),
+                TagLib::StringList(TagLib::String(value, TagLib::String::UTF8)));
+        }
+    } else {
+        TagMap sourceTags;
+        bool readable = false;
+        if (!ReadSourceProperties(sourcePath, sourceTags, readable, error)) return false;
+        // TagLib cannot read this container; keep the tags FFmpeg mapped and let the audit compare them.
+        if (!readable) return true;
+        for (const auto& [key, values] : sourceTags) {
+            TagLib::StringList list;
+            for (const auto& value : values) {
+                if (!value.empty()) list.append(TagLib::String(value, TagLib::String::UTF8));
+            }
+            if (!list.isEmpty()) {
+                properties.insert(normalizedPropertyKey(TagLib::String(key, TagLib::String::UTF8)), list);
+            }
+        }
+    }
+    return writeProperties(temporaryMp3, properties, error);
 }
 
 bool Mp3TagMetadata::Read(const std::filesystem::path& mp3, TagMap& tags, std::string& error)

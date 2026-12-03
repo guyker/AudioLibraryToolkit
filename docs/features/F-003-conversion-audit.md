@@ -44,7 +44,7 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Files and schemas (`conversion-audit.json`); Output-directory anchoring; Contracts
   (ownership, reserved names)
 - K-029 preservation audit, K-030 failure marking and ownership, K-024 sequential stop-on-error,
-  K-066 complete folders and skipped unchanged folders, K-067 direct TagLib verification of MP3 tags
+  K-087 complete folders and skipped unchanged folders, K-088 direct TagLib verification of MP3 tags
 
 ## Acceptance checks
 - [ ] Successful run: report `status: completed`, `errorType: ""`, counts equal plan, no marker.

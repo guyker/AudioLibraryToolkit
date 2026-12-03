@@ -19,6 +19,9 @@
 
 namespace fs = std::filesystem;
 
+// Lossless decoder names accepted as MP3 sources (FLAC, ALAC, APE, WavPack, TTA, PCM and DSD families).
+bool IsLosslessAudioCodec(std::string_view codecName);
+
 
 class MediaConversionTask {
 public:

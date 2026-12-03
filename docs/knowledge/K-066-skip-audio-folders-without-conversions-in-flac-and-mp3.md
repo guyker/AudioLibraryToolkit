@@ -3,8 +3,9 @@ id: K-066
 kind: decision
 title: "Skip audio folders without conversions in FLAC and MP3 output"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-036]
+superseded_by: K-087
 created: 2026-11-23
 reviewed: 2026-11-26
 cites:

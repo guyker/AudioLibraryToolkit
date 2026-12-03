@@ -166,6 +166,8 @@ bool isAtLeastCDQuality(const fs::path& source, const FFprobeOutput& metadata)
 
     const auto sampleRate = parseInteger(audioStream->sample_rate);
     const bool isAac = audioStream->codec_name && *audioStream->codec_name == "aac";
+    // DSD is 1-bit by definition; its resolution is the sample rate, not a PCM bit depth.
+    const bool isDsd = audioStream->codec_name && audioStream->codec_name->rfind("dsd_", 0) == 0;
     std::vector<std::string> issues;
     if (!sampleRate) {
         issues.emplace_back("sample rate could not be verified");
@@ -173,7 +175,7 @@ bool isAtLeastCDQuality(const fs::path& source, const FFprobeOutput& metadata)
     else if (*sampleRate < 44100) {
         issues.emplace_back("sample rate " + std::to_string(*sampleRate) + " Hz is below 44100 Hz");
     }
-    if (!isAac) {
+    if (!isAac && !isDsd) {
         const auto bitDepth = audioStream->bits_per_sample;
         if (!bitDepth) {
             issues.emplace_back("bit depth could not be verified");
@@ -579,6 +581,13 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
 }
 }
 
+bool IsLosslessAudioCodec(std::string_view codecName)
+{
+    static constexpr std::string_view exact[] = { "flac", "alac", "ape", "wavpack", "tta", "mlp", "truehd" };
+    if (std::find(std::begin(exact), std::end(exact), codecName) != std::end(exact)) return true;
+    return codecName.rfind("pcm_", 0) == 0 || codecName.rfind("dsd_", 0) == 0;
+}
+
 
 int MediaConversionTask::ConvertFile()
 {
@@ -606,11 +615,13 @@ int MediaConversionTask::ConvertFile()
         const auto quality = _options.mp3Quality == -1 ? _options.ffmpeg.Mp3.VbrQuality : _options.mp3Quality;
         if (quality < 0 || quality > 9 ||
             _targetPath.extension() != ".mp3" || _targetTMPPath.extension() != ".mp3" ||
-            !audio->codec_name || *audio->codec_name != "flac" ||
+            !audio->codec_name || !IsLosslessAudioCodec(*audio->codec_name) ||
             !audio->channels || *audio->channels < 1 ||
             (*audio->channels > 2 && !_options.downmixToStereo)) {
-            spdlog::error("MP3 requires FLAC input, VBR quality 0..9 and mono/stereo audio "
-                "(use --downmix-to-stereo to explicitly allow multichannel input).");
+            spdlog::error("MP3 requires lossless input (FLAC, ALAC, APE, WavPack, TTA, PCM or DSD; found '{}'), "
+                "VBR quality 0..9 and mono/stereo audio "
+                "(use --downmix-to-stereo to explicitly allow multichannel input).",
+                audio->codec_name.value_or("unknown"));
             _status = -1;
             return _status;
         }
@@ -780,7 +791,7 @@ int MediaConversionTask::ConvertFile()
     if (_progressCallback) _progressCallback(std::nullopt, "Verifying metadata");
     if (_options.target == AudioTarget::Mp3) {
         std::string tagError;
-        if (!Mp3TagMetadata::WriteFromFlac(_sourcePath, _targetTMPPath, _options.tagIssues, tagError)) {
+        if (!Mp3TagMetadata::WriteFromSource(_sourcePath, _targetTMPPath, _options.tagIssues, tagError)) {
             spdlog::error("Cannot write MP3 metadata for '{}': {}",
                 CommonUtils::path_to_utf8(_sourcePath), tagError);
             _audit = {};

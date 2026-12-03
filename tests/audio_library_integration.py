@@ -3630,6 +3630,35 @@ class ConversionTests(unittest.TestCase):
         self.assertTrue((destination / "corrupt.mp3").is_file())
         self.assertEqual(self.audit(destination)["status"], "completed")
 
+    def test_mp3_converts_lossless_non_flac_sources_and_skips_lossy(self):
+        album = self.source / "Mixed"
+        album.mkdir()
+        tags = ["-metadata", "title=Lossless title", "-metadata", "artist=Lossless artist",
+                "-metadata", "album=Lossless album"]
+        tone = ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=997:sample_rate=44100:duration=1.3", "-ac", "2"]
+        checked(ARGS.ffmpeg, *tone, "-c:a", "pcm_s16le", *tags, album / "wave.wav")
+        checked(ARGS.ffmpeg, *tone, "-c:a", "wavpack", *tags, album / "pack.wv")
+        checked(ARGS.ffmpeg, *tone, "-c:a", "alac", *tags, album / "apple.m4a")
+        self.make_aac_m4a(album / "lossy.m4a", 44100)
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+
+        self.convert()
+        destination = self.destination() / "Mixed"
+        for name in ("wave", "pack", "apple"):
+            output = destination / f"{name}.mp3"
+            probe = self.probe(output)
+            self.assertEqual(probe["streams"][0]["codec_name"], "mp3", name)
+            format_tags = {k.lower(): v for k, v in probe["format"].get("tags", {}).items()}
+            self.assertEqual(format_tags.get("title"), "Lossless title", name)
+            self.assertEqual(format_tags.get("artist"), "Lossless artist", name)
+        self.assertFalse((destination / "lossy.mp3").exists())
+        report = self.audit(self.destination())
+        self.assertEqual(report["status"], "completed")
+        self.assertTrue(any(Path(p).name == "lossy.m4a" for p in report["skippedAudio"]))
+        for item in report["files"]:
+            self.assertFalse(any(resource["fatal"] for resource in item["resources"]), item)
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
     def test_convert_playlists_list_converted_tracks_per_folder(self):
         album = self.source / "Album Ä"
         album.mkdir()

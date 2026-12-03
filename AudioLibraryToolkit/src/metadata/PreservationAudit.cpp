@@ -1161,6 +1161,16 @@ const char* StatusName(Status status)
     }
 }
 
+bool IsNativeFlac(const std::filesystem::path& path)
+{
+    try {
+        return hasNativeFlacMarker(path);
+    }
+    catch (const ParseError&) {
+        return false;
+    }
+}
+
 bool ReadFlacTagSource(const std::filesystem::path& flac, Mp3TagIssues::FlacTagSource& source,
     std::string& error)
 {
@@ -1219,6 +1229,28 @@ Result Compare(const std::filesystem::path& source,
                 std::sort(values.begin(), values.end());
             }
             readMp3PictureDescriptors(temporaryOutput, outputMedia.pictures);
+            if (!sourceMedia.nativeFlac) {
+                // Non-FLAC sources are written from TagLib's unified properties; compare the same view.
+                Mp3TagMetadata::TagMap sourceProperties;
+                bool readable = false;
+                if (!Mp3TagMetadata::ReadSourceProperties(source, sourceProperties, readable, error)) {
+                    addFatalNotVerified(result, "media-metadata", "TagLib source", error);
+                    return result;
+                }
+                if (readable) {
+                    sourceMedia.tags.clear();
+                    for (const auto& [key, values] : sourceProperties) {
+                        for (const auto& value : values) {
+                            if (!value.empty()) addTag(sourceMedia.tags, key, value);
+                        }
+                    }
+                    for (auto& [key, values] : sourceMedia.tags) {
+                        (void)key;
+                        std::sort(values.begin(), values.end());
+                    }
+                    sourceMedia.id3Tags = std::move(sourceProperties);
+                }
+            }
         }
 
         NativeMetadata sourceNativeStorage;

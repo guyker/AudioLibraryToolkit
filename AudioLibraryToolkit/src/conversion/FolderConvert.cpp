@@ -31,6 +31,7 @@
 #include <map>
 #include "CommonUtils.h"
 #include "JsonUtils.h"
+#include "FFmpeg.h"
 #include "MediaInformation.h"
 #include "MediaTrack.h"
 #include "RunLogging.h"
@@ -119,6 +120,16 @@ fs::path makeTemporaryOutputPath(const fs::path& targetPath, std::uint64_t seque
         std::to_string(timestamp) + "-" + std::to_string(sequence));
     filename += targetPath.extension();
     return targetPath.parent_path() / filename;
+}
+
+// MP3 planning probes non-FLAC sources so lossy files (for example AAC in .m4a) are skipped, not transcoded.
+bool isLosslessSource(const fs::path& path)
+{
+    const auto metadata = FFmpeg::GetFFprobeMetadataAPI(path);
+    const auto audio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
+        [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
+    return audio != metadata.streams.end() && audio->codec_name &&
+        IsLosslessAudioCodec(*audio->codec_name);
 }
 
 bool isConversionTemporaryFile(const fs::path& path)
@@ -759,7 +770,7 @@ int FolderConvert::PrepareConversion(
                 }
                 const auto extension = MediaTrack::FileExtension(entry.path());
                 if (MediaTrack::IsFileConvertable(entry.path())) {
-                    if (!completeTree && extension != u8".flac") {
+                    if (!completeTree && extension != u8".flac" && !isLosslessSource(entry.path())) {
                         plan.skippedAudio.push_back(entry.path());
                         count(entry.path(), true, false);
                     }

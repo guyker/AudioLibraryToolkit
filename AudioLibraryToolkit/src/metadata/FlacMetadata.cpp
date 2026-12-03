@@ -318,9 +318,8 @@ bool readJsonArchive(const std::filesystem::path& sidecar, std::string& bytes)
 
 bool FlacMetadata::AppliesTo(const std::filesystem::path& source, const ConversionOptions& options)
 {
-    if (options.target == AudioTarget::Mp3) {
-        return true;
-    }
+    (void)options;
+    // Only FLAC sources have native metadata to archive, for both FLAC and MP3 targets.
     auto extension = source.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
         [](unsigned char character) { return static_cast<char>(std::tolower(character)); });

@@ -211,10 +211,10 @@ and actionable preservation warnings and errors remain visible.
    audio but no conversions are skipped with all their files and recorded in
    `FolderConversionPlan::skippedDirectories`; a FLAC library without conversions skips its root (`"."`) and writes
    only the report. Every other FLAC directory is retained and every other regular file is copied, including
-   unsupported audio beside conversions and folders without audio (K-066). Directory links and non-regular entries
+   unsupported audio beside conversions and folders without audio (K-087). Directory links and non-regular entries
    fail FLAC planning anywhere, including inside skipped subtrees, rather than disappearing from output. MP3 mode
-   copies only non-audio companions outside skipped subtrees, skips non-FLAC audio and does nothing without
-   convertible FLAC. Nothing is written.
+   copies only non-audio companions outside skipped subtrees, converts FLAC and probed lossless sources
+   (`IsLosslessAudioCodec`), lists lossy audio in `skippedAudio` and does nothing without a conversion. Nothing is written.
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total
    unknown) and `Conversion planning` (destinations checked out of the known total, with ETA); an early planning
    failure logs the phase as `[stopped]`.
@@ -250,7 +250,7 @@ Per file, `MediaConversionTask::ConvertFile`:
 1. probes the source (`FFmpeg::GetFFprobeMetadataAPI`) and rejects it below 16-bit / 44.1 kHz or if required
    properties are unverifiable (`isAtLeastCDQuality`, K-048). AAC bypasses only the bit-depth check because its
    encoded stream does not establish source PCM depth; it still requires a verified rate of at least 44.1 kHz and
-   emits a lossy-conversion warning. MP3 also requires FLAC codec and mono/stereo unless downmix is enabled;
+   emits a lossy-conversion warning. MP3 also requires a lossless codec (`IsLosslessAudioCodec`; DSD is exempt from the depth check) and mono/stereo unless downmix is enabled;
 2. rejects destinations that alias the source or pre-existing temporaries;
 3. for MP3 or native FLAC sources (`FlacMetadata::AppliesTo`), writes and verifies a metadata sidecar to a
    temporary when the run's `ConversionOptions::sidecarFormat` is not `None` (K-038); with format `None` it
@@ -275,11 +275,13 @@ Per file, `MediaConversionTask::ConvertFile`:
    Other child output stays in the detailed diagnostic log.
    `MediaConversionTask::SetProgressCallback` passes track progress/stages to the shared phase without changing
    process exit checks, verification or installation;
-5. for MP3 output, `Mp3TagMetadata::WriteFromFlac` clears FFmpeg's text properties and writes source FLAC comment
+5. for MP3 output, `Mp3TagMetadata::WriteFromSource` clears FFmpeg's text properties and writes source FLAC comment
    properties into ID3v2.4 using TagLib, avoiding duplicate alias frames. `DESCRIPTION`/`COMMENT` and
    `YEAR`/`DATE` values are combined without deduplication; artwork and chapter frames remain intact. Comments are
    read natively from the FLAC (keeping empty values and order) and pass through `Mp3TagIssues::Resolve` with the
-   run's `ConversionOptions::tagIssues` first;
+   run's `ConversionOptions::tagIssues` first. Non-FLAC lossless sources use TagLib's unified source properties
+   (`Mp3TagMetadata::ReadSourceProperties`, empty values dropped); when TagLib cannot open them, FFmpeg's mapped
+   tags are kept. The audit compares the same TagLib source view (K-088);
 6. verifies output codec, configured rate and FLAC depth, preserved channels (explicit MP3 downmix excepted)
    and duration (±0.15 s);
 7. verifies the archive again (when written) and runs `PreservationAudit::Compare` (K-029); for MP3, the audit

@@ -3,7 +3,8 @@ id: K-067
 kind: decision
 title: "Write and verify mapped MP3 tags through TagLib"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-088
 created: 2026-11-23
 reviewed: 2026-11-24
 cites:
