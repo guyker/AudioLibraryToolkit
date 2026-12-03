@@ -520,7 +520,8 @@ class ConversionTests(unittest.TestCase):
         env = os.environ.copy()
         env["LOCALAPPDATA"] = str(self.work / "local-app-data")
         env["AUDIOLIBRARYTOOLKIT_STATE_DIR"] = str(self.work / "job-state")
-        for key in ("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_ITEMS", "AUDIOLIBRARYTOOLKIT_TEST_EXIT_AFTER_ITEMS"):
+        for key in ("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_ITEMS", "AUDIOLIBRARYTOOLKIT_TEST_EXIT_AFTER_ITEMS",
+                    "AUDIOLIBRARYTOOLKIT_TEST_PAUSE_ON_BEGIN"):
             env.pop(key, None)
         env.update({f"AUDIOLIBRARYTOOLKIT_TEST_{name}": str(value) for name, value in hooks.items()})
         return env
@@ -757,6 +758,30 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         batches = sorted(catalog.glob("media_out_*.json"))
         self.assertEqual(len(batches), 3, batches)
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_scan_pause_stops_cached_record_reuse(self):
+        library, sources = self.job_library(albums=3, tracks=2)
+        config = self.work / "scan-cache-config.json"
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(Incremental=True)
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        common = ("--output-dir", self.output, "--config", config)
+        first = run(ARGS.converter, "scan", library, *common, env=self.job_environment())
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        # Every track is now cached; an album-boundary pause must not walk the rest of the batch.
+        paused = run(ARGS.converter, "scan", library, *common, env=self.job_environment(PAUSE_ON_BEGIN=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["status"], record["completed"]), ("paused", 0), record)
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        catalog = self.output / "catalog-json" / library.name
+        albums = [album for part in catalog.glob("media_out_*.json")
+                  for album in json.loads(part.read_text(encoding="utf-8"))]
+        self.assertEqual(sum(len(album["Tracks"]) for album in albums), 6)
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 

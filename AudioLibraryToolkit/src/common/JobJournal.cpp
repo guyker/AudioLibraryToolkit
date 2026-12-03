@@ -866,6 +866,10 @@ JobRun::~JobRun()
     }
 }
 
+namespace {
+std::size_t testHook(const char* name);
+}
+
 bool JobRun::Begin(const JobBinding& binding, const std::string& operation, const fs::path& input,
     const fs::path& output, std::size_t total, std::size_t completed, std::string& error)
 {
@@ -941,6 +945,7 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
         return false;
     }
     _active = true;
+    if (testHook("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_ON_BEGIN")) PauseController::Request(PauseScope::Album, "user");
     {
         std::lock_guard handlerLock(g_jobStartedMutex);
         if (g_jobStarted) g_jobStarted(_record, binding.resume);

@@ -672,10 +672,16 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
         metadataTargets.reserve(trackList.size());
 
         size_t reusedRecords = 0;
+        bool pauseReached = false;
         for (auto& track : trackList)
         {
             track.diagnostics.clear();
             std::filesystem::path trackPath = albumPath.path() / track.trackPath;
+            // Cached reuse still stats every file, so it must honour a pause like reads and decodes do.
+            if (mayStart && !mayStart(trackPath.lexically_normal())) {
+                pauseReached = true;
+                break;
+            }
 
             if (MediaTrack::IsValidMedia(trackPath)) {
                 const auto cacheKey = CommonUtils::path_to_utf8(trackPath.lexically_normal());
@@ -714,6 +720,8 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
             spdlog::debug("Reused {} unchanged metadata record(s) in album '{}'.",
                 reusedRecords, CommonUtils::path_to_utf8(albumPath.path()));
         }
+        // Later albums cannot start either; the caller drops incomplete tracks before checkpointing.
+        if (pauseReached) break;
         if (!metadataTargets.empty()) {
             const auto settings = AppSettingsJson::AppSetting();
             if (bAsync) {

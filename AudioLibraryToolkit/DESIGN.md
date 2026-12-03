@@ -922,9 +922,10 @@ as usable audio metadata.
   atomically. A new convert/repair run reserves its marker exclusively before taking the job lock inside it; a resume
   checks the marker's `run.json` identity, takes the lock, and only then discards abandoned temporaries. A failed
   conversion closes the journal and lock before renaming its owned folder (open handles block the rename on Windows).
-  Scan metadata/decode claims poll independently of `AlbumsSplitThreshold`: album scope finishes the active album,
-  item scope starts no further reads or decodes. Each completed track at the requested tier is journaled before its
-  progress event; resume overlays those records on batch checkpoints, validates their source fingerprints and tiers,
+  Scan metadata/decode claims, including reuse of cached records, poll independently of `AlbumsSplitThreshold`:
+  album scope finishes the active album, item scope starts no further reads, decodes or cache reuse. Each completed
+  track at the requested tier is journaled before its progress event; resume overlays those records on batch checkpoints,
+  validates their source fingerprints and tiers,
   and reuses them without publishing a partial catalog. Published JSON batching remains unchanged.
   Journal reopening separates an unterminated crash tail before appending the new session. Failure to persist initial
   registry/session state refuses media work; later journal/registry write failures log an error and request a safe stop
