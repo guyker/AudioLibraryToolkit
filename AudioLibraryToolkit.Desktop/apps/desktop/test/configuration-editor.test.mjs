@@ -68,7 +68,7 @@ test("invalid JSON in an editor throws, so nothing is sent", () => {
 
 test("grouped snapshots produce nested patches and keep unknown library fields", () => {
   const configuration = {
-    Version: "1.6.0",
+    Version: "1.7.0",
     Library: { OutDirectory: "out", MediaDirectoryList: [
       { mediaPath: "A", mediaName: "First", isActive: true, custom: 7 },
       { mediaPath: "B", mediaName: "Second", isActive: false },

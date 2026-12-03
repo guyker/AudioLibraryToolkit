@@ -94,7 +94,7 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--max-artwork-size 0\|64-8192] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
+| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `scan <library> [--output-dir] [--full-rescan] [--tier catalog\|integrity\|analysis] [--archive-flac-metadata\|--no-archive-flac-metadata]` | `ApplicationServices::Run` → `ScanFolderAndCreateJSON` | One library; name = folder name; archive flags override configuration |
 | `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
 | `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
@@ -217,7 +217,10 @@ and actionable preservation warnings and errors remain visible.
    (`IsLosslessAudioCodec`) and applies `ConversionOptions::lossySources` to lossy audio: `Skip` lists it in
    `skippedAudio`; `Copy` (and `Transcode` for sources already MP3) plans it as a companion copy
    (`FolderConversionPlan::lossyCopies`); `Transcode` converts other lossy codecs. It does nothing without a
-   conversion or lossy copy. Nothing is written.
+   conversion or lossy copy. Nothing is written. With MP3 `ConversionOptions::replayGain` track/album, execution
+   first measures each source folder's planned sources (album mode also measures up-to-date siblings) in parallel
+   with `DecodeAnalyzer::MeasureLoudness` (BS.1770, ReplayGain 2.0 at -18 LUFS); a failed measurement records
+   `REPLAYGAIN` failures for that folder's files (K-091).
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total
    unknown) and `Conversion planning` (destinations checked out of the known total, with ETA); an early planning
    failure logs the phase as `[stopped]`.
@@ -288,7 +291,8 @@ Per file, `MediaConversionTask::ConvertFile`:
    read natively from the FLAC (keeping empty values and order) and pass through `Mp3TagIssues::Resolve` with the
    run's `ConversionOptions::tagIssues` first. Non-FLAC lossless sources use TagLib's unified source properties
    (`Mp3TagMetadata::ReadSourceProperties`, empty values dropped); when TagLib cannot open them, FFmpeg's mapped
-   tags are kept. The audit compares the same TagLib source view (K-088);
+   tags are kept. The audit compares the same TagLib source view (K-088). Measured ReplayGain tags replace every
+   source `*REPLAYGAIN*`/`R128_*` key, and the audit records the difference as non-fatal `Normalized` (K-091);
 6. verifies output codec, configured rate and FLAC depth, preserved channels (explicit MP3 downmix excepted)
    and duration (±0.15 s);
 7. verifies the archive again (when written) and runs `PreservationAudit::Compare` (K-029); for MP3, the audit
@@ -779,6 +783,7 @@ The template and worker snapshots use the following groups. Leaf names below are
 | `Conversion.ContinueOnError` | false | Record a failed file and convert the rest instead of stopping |
 | `Conversion.Playlists` | false | Write `<folder>.m3u8` in each output folder receiving audio |
 | `Conversion.LossySources` | skip | MP3 handling of lossy sources: `skip`, `copy` unchanged, or `transcode` (MP3 sources copied) |
+| `Conversion.ReplayGain` | off | MP3 ReplayGain tags measured from the source: `off` (copy source tags), `track`, or `album` (per source folder) |
 | `Repair.RepairCategories` | metadata fix; other categories off | Independent category defaults; runtime overrides are not persisted |
 | `Duplicates` | existing matching defaults | All seven duration, naming and partial-match settings; legacy size-percentage name still means duration |
 | `Performance.UseAsyncMetadataReads` | true | Parallel TagLib reads; old async alias accepted |
@@ -827,7 +832,7 @@ no audio. Describes the source, not the output.
 `plannedPlaylists`, `installedPlaylists`, `upToDatePlaylists`},
 `upToDate[]` (relative sources kept in update mode), `skippedUnchangedDirectories[]` {`source` (relative
 directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: `counts.skippedByTagIssue`,
-`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`, `maxArtworkSize` (0 = original artwork),
+`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`, `replayGain`, `maxArtworkSize` (0 = original artwork),
 `counts.copiedLossyAudio`, `copiedLossyAudio[]` (relative lossy sources copied as companions),
 `files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
 (`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,

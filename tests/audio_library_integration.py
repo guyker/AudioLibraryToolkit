@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 from pathlib import Path
 import struct
 import shutil
@@ -3735,6 +3736,48 @@ class ConversionTests(unittest.TestCase):
         apic = [payload for name, payload in id3_frames(self.mp3().read_bytes()) if name == b"APIC"]
         self.assertTrue(any(payload.endswith(large) for payload in apic))
         self.assertEqual(self.audit(self.destination())["maxArtworkSize"], 0)
+
+    def test_mp3_replaygain_album_tags_match_ebur128(self):
+        album = self.source / "Gain"
+        album.mkdir()
+        levels = {"loud.flac": ("440", "-6dB"), "quiet.flac": ("1000", "-24dB")}
+        for name, (frequency, volume) in levels.items():
+            checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                    f"sine=frequency={frequency}:sample_rate=44100:duration=4", "-ac", "2",
+                    "-af", f"volume={volume}", "-sample_fmt", "s16", "-c:a", "flac",
+                    "-metadata", "REPLAYGAIN_TRACK_GAIN=+9.99 dB", album / name)
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+
+        def loudness(*inputs):
+            args = [item for path in inputs for item in ("-i", path)]
+            graph = (f"{''.join(f'[{i}]' for i in range(len(inputs)))}concat=n={len(inputs)}:v=0:a=1,ebur128"
+                     if len(inputs) > 1 else "ebur128")
+            output = checked(ARGS.ffmpeg, "-hide_banner", "-nostats", *args, "-filter_complex", graph,
+                             "-f", "null", "-").stderr
+            return float(re.findall(r"I:\s+(-?[\d.]+) LUFS", output)[-1])
+
+        self.convert("--replaygain", "album")
+        destination = self.destination() / "Gain"
+        album_gains = set()
+        for name in levels:
+            tags = {k.upper(): v for k, v in
+                    self.probe(destination / Path(name).with_suffix(".mp3"))["format"]["tags"].items()}
+            track_gain = float(tags["REPLAYGAIN_TRACK_GAIN"].removesuffix(" dB"))
+            self.assertAlmostEqual(track_gain, -18 - loudness(album / name), delta=0.15, msg=name)
+            self.assertLess(float(tags["REPLAYGAIN_TRACK_PEAK"]), 1.0)
+            album_gains.add(tags["REPLAYGAIN_ALBUM_GAIN"])
+        self.assertEqual(len(album_gains), 1)
+        album_gain = float(album_gains.pop().removesuffix(" dB"))
+        self.assertAlmostEqual(album_gain, -18 - loudness(*(album / name for name in levels)), delta=0.15)
+        report = self.audit(self.destination())
+        self.assertEqual(report["status"], "completed", report)
+        self.assertEqual(report["replayGain"], "album")
+        for entry in report["files"]:
+            self.assertFalse(any(item["fatal"] for item in entry["resources"]), entry)
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
+        result = self.convert("--replaygain", "track", target="flac", success=False)
+        self.assertIn("MP3 options require --to mp3", result.stdout + result.stderr)
 
     def test_convert_playlists_list_converted_tracks_per_folder(self):
         album = self.source / "Album Ä"

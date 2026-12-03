@@ -368,6 +368,7 @@ The unused quality-metrics setting has been removed. `Conversion.ParallelJobs` (
 `Conversion.ContinueOnError` (default `false`) set conversion concurrency and failure handling;
 `Conversion.Playlists` (default `false`) writes a per-folder `.m3u8` playlist.
 `Conversion.LossySources` (`skip`, `copy` or `transcode`; default `skip`) selects how MP3 conversion treats lossy sources.
+`Conversion.ReplayGain` (`off`, `track` or `album`; default `off`) measures MP3 ReplayGain tags from the source.
 
 **After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
 
@@ -585,7 +586,10 @@ warning, except that MP3 sources are copied rather than re-encoded. A folder who
 transcoded is no longer omitted as having nothing to convert. Embedded artwork is copied unchanged unless
 `Tools.FFmpeg.Mp3.MaxArtworkSize` (or `--max-artwork-size N` per run) is above 0: pictures larger than N pixels on
 either side are then scaled to fit (aspect ratio kept; PNG stays PNG, others become JPEG at `ArtworkJpegQuality`)
-and reported as `Normalized` in the audit; smaller pictures stay byte-identical. Tags of non-FLAC sources are read through
+and reported as `Normalized` in the audit; smaller pictures stay byte-identical. `Conversion.ReplayGain` (or
+`--replaygain off|track|album`) measures each source's loudness (ReplayGain 2.0, -18 LUFS reference) and writes
+track tags, plus album tags per source folder in `album` mode, replacing any source ReplayGain/R128 tags; `off`
+copies source tags. `--update` does not retag up-to-date files; use `--overwrite` to retag them. Tags of non-FLAC sources are read through
 TagLib; `.flac-metadata` sidecars apply only to FLAC sources. The default `--to flac` and legacy menu retain their
 existing FLAC conversion behavior.
 

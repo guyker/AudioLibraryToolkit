@@ -45,6 +45,7 @@ struct Result
 // picture fits within it (re-encoded by the configured artwork resize); it is reported as Normalized.
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,
-    const Mp3TagIssues::Resolutions& resolutions = {}, int maxArtworkSize = 0);
+    const Mp3TagIssues::Resolutions& resolutions = {}, int maxArtworkSize = 0,
+    bool recomputedReplayGain = false);
 const char* StatusName(Status status);
 }

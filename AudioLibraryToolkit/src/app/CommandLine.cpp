@@ -53,6 +53,7 @@ const std::string kConfigurationHelp =
     "  ContinueOnError (bool, default false): record a failed file and convert the rest instead of stopping; convert --continue-on-error/--stop-on-error override it.\n"
     "  Playlists (bool, default false): write <folder>.m3u8 listing the converted audio of each output folder; convert --playlists/--no-playlists override it.\n"
     "  LossySources (skip|copy|transcode, default skip): MP3 output of lossy sources such as AAC, MP3 or Ogg; copy keeps them unchanged, transcode re-encodes them (same-codec sources are copied); convert --lossy-sources overrides it.\n"
+    "  ReplayGain (off|track|album, default off): MP3 output: ReplayGain 2.0 tags (-18 LUFS reference) measured from the decoded source; album gain covers each source folder; convert --replaygain overrides it.\n"
     "  DecodeWorkers (integer >=0, default 0): separate full-decode worker cap; 0 uses at most 4 workers.\n"
     "  MinMatchingTracksForDuplicate (integer, default 1): minimum matched tracks for a duplicate pair.\n"
     "  SizeMatchPercentageThreshold (integer, default 1): duplicate track-duration tolerance, in percent of the longer track.\n"
@@ -151,6 +152,12 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         options.conversion.lossySources = policy;
     }, "MP3 output of lossy sources: skip, copy unchanged, or transcode (same-codec sources are copied). Defaults to LossySources.")
         ->check(CLI::IsMember({ "skip", "copy", "transcode" }));
+    auto* replayGain = convert->add_option_function<std::string>("--replaygain", [&options](const std::string& value) {
+        ReplayGainMode mode{};
+        ParseReplayGainMode(value, mode);
+        options.conversion.replayGain = mode;
+    }, "MP3 output: write ReplayGain 2.0 tags measured from the source audio (off, track, or album = per source folder). Defaults to ReplayGain.")
+        ->check(CLI::IsMember({ "off", "track", "album" }));
     convert->add_option_function<int>("--max-artwork-size", [&options](int value) {
         options.conversion.maxArtworkSize = value;
     }, "MP3 output: scale embedded pictures larger than this many pixels to fit (0 keeps originals). Defaults to Tools.FFmpeg.Mp3.MaxArtworkSize.")
@@ -159,13 +166,13 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "Do not write original-metadata sidecars; allowed only when MetadataSidecars policy for the target is optional.");
     add_config_option(convert, options);
     convert->footer(command_footer(
-        "FLAC output: supported inputs become 16-bit/44.1 kHz FLAC with triangular dithering and mapped tags/pictures. Every other regular file in a written folder, including unsupported audio, is copied unchanged, as are folders without audio. A folder subtree containing audio but nothing to convert is skipped and listed in conversion-audit.json; a library without conversions writes only that report. Directory links and unsupported filesystem entries fail instead of being silently omitted. Native FLAC inputs also retain original metadata in .flac.flac-metadata (binary) or .flac.flac-metadata.json sidecars, per MetadataSidecars; source technical fields do not describe the converted audio. MP3 output: FLAC and other lossless inputs (PCM, ALAC, APE, WavPack, TTA, DSD); lossy inputs follow --lossy-sources/LossySources (skip by default). libmp3lame VBR quality 0 by default, ID3v2.4 tags/artwork, an original FLAC metadata sidecar for FLAC inputs (per MetadataSidecars) and unchanged non-audio companion files. MP3 retains 44.1/48 kHz; other accepted rates become 48 kHz. Multichannel MP3 requires --downmix-to-stereo. Converted audio requires verified source depth >=16 and rate >=44100 Hz. Paths are preserved under a separate output directory; sources are never replaced. Existing destinations fail unless --overwrite (replace all) or --update (keep up-to-date files, replace outdated ones) is supplied. By default the run stops at the first failed file and keeps completed outputs; --continue-on-error records failures in conversion-audit.json and converts the rest. Audio files are encoded in parallel (--jobs, ParallelJobs). --playlists writes a UTF-8 <folder>.m3u8 of the converted tracks in each output folder.",
+        "FLAC output: supported inputs become 16-bit/44.1 kHz FLAC with triangular dithering and mapped tags/pictures. Every other regular file in a written folder, including unsupported audio, is copied unchanged, as are folders without audio. A folder subtree containing audio but nothing to convert is skipped and listed in conversion-audit.json; a library without conversions writes only that report. Directory links and unsupported filesystem entries fail instead of being silently omitted. Native FLAC inputs also retain original metadata in .flac.flac-metadata (binary) or .flac.flac-metadata.json sidecars, per MetadataSidecars; source technical fields do not describe the converted audio. MP3 output: FLAC and other lossless inputs (PCM, ALAC, APE, WavPack, TTA, DSD); lossy inputs follow --lossy-sources/LossySources (skip by default). libmp3lame VBR quality 0 by default, ID3v2.4 tags/artwork, an original FLAC metadata sidecar for FLAC inputs (per MetadataSidecars) and unchanged non-audio companion files. MP3 retains 44.1/48 kHz; other accepted rates become 48 kHz. Multichannel MP3 requires --downmix-to-stereo. Converted audio requires verified source depth >=16 and rate >=44100 Hz. Paths are preserved under a separate output directory; sources are never replaced. Existing destinations fail unless --overwrite (replace all) or --update (keep up-to-date files, replace outdated ones) is supplied. By default the run stops at the first failed file and keeps completed outputs; --continue-on-error records failures in conversion-audit.json and converts the rest. Audio files are encoded in parallel (--jobs, ParallelJobs). --playlists writes a UTF-8 <folder>.m3u8 of the converted tracks in each output folder. --replaygain track|album writes ReplayGain 2.0 tags to converted MP3s; --update does not retag up-to-date files (use --overwrite).",
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\"\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\" --update --jobs 4 --continue-on-error\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --config \"D:\\settings\\config.json\""));
-    convert->callback([&options, &targetFormat, quality, downmix] {
+    convert->callback([&options, &targetFormat, quality, downmix, replayGain] {
         options.conversion.target = targetFormat == "mp3" ? AudioTarget::Mp3 : AudioTarget::Flac;
-        if (options.conversion.target != AudioTarget::Mp3 && (quality->count() || downmix->count())) {
+        if (options.conversion.target != AudioTarget::Mp3 && (quality->count() || downmix->count() || replayGain->count())) {
             throw CLI::ValidationError("MP3 options require --to mp3");
         }
         options.action = CommandAction::Convert;

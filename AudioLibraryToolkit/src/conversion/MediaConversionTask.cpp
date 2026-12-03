@@ -819,7 +819,8 @@ int MediaConversionTask::ConvertFile()
     if (_progressCallback) _progressCallback(std::nullopt, "Verifying metadata");
     if (_options.target == AudioTarget::Mp3) {
         std::string tagError;
-        if (!Mp3TagMetadata::WriteFromSource(_sourcePath, _targetTMPPath, _options.tagIssues, tagError)) {
+        if (!Mp3TagMetadata::WriteFromSource(_sourcePath, _targetTMPPath, _options.tagIssues, tagError,
+                _computedReplayGain ? &_replayGainTags : nullptr)) {
             spdlog::error("Cannot write MP3 metadata for '{}': {}",
                 CommonUtils::path_to_utf8(_sourcePath), tagError);
             _audit = {};
@@ -843,7 +844,7 @@ int MediaConversionTask::ConvertFile()
     }
     _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, verifiedArchive,
         _options.target == AudioTarget::Mp3 ? _options.tagIssues : Mp3TagIssues::Resolutions{},
-        _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0);
+        _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0, _computedReplayGain);
     if (!_audit.ok) {
         removeTemporary(_targetTMPPath);
         if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));

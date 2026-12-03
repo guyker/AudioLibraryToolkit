@@ -33,6 +33,28 @@ inline const char* LossySourcePolicyName(LossySourcePolicy policy)
     }
 }
 
+// ReplayGain 2.0 tags computed from the decoded source for lossy outputs: none, per track, or
+// per track plus album (album = source folder).
+enum class ReplayGainMode { Off, Track, Album };
+
+inline bool ParseReplayGainMode(std::string_view text, ReplayGainMode& mode)
+{
+    if (text == "off") mode = ReplayGainMode::Off;
+    else if (text == "track") mode = ReplayGainMode::Track;
+    else if (text == "album") mode = ReplayGainMode::Album;
+    else return false;
+    return true;
+}
+
+inline const char* ReplayGainModeName(ReplayGainMode mode)
+{
+    switch (mode) {
+    case ReplayGainMode::Track: return "track";
+    case ReplayGainMode::Album: return "album";
+    default: return "off";
+    }
+}
+
 struct ResamplerSettings
 {
     std::string Engine{ "swr" };
@@ -97,4 +119,6 @@ struct ConversionOptions
     std::optional<LossySourcePolicy> lossySources{};
     // Unset uses Tools.FFmpeg.Mp3.MaxArtworkSize; resolved into ffmpeg.Mp3 by PrepareConversion.
     std::optional<int> maxArtworkSize{};
+    // Unset uses Conversion.ReplayGain; resolved by PrepareConversion. Applies to lossy targets only.
+    std::optional<ReplayGainMode> replayGain{};
 };

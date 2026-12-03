@@ -252,6 +252,16 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             }
             options.conversion.lossySources = policy;
         }
+        if (params.HasMember("replayGain")) {
+            std::string modeName;
+            ReplayGainMode mode{};
+            if (!getString(params, "replayGain", modeName, true, error)) return false;
+            if (!ParseReplayGainMode(modeName, mode)) {
+                error = "replayGain must be 'off', 'track' or 'album'.";
+                return false;
+            }
+            options.conversion.replayGain = mode;
+        }
         if (params.HasMember("maxArtworkSize")) {
             const auto& value = params["maxArtworkSize"];
             if (!value.IsInt() || value.GetInt() < 0 || value.GetInt() > 8192 ||

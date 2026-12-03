@@ -40,6 +40,12 @@ public:
     const PreservationAudit::Result& GetPreservationAudit() const { return _audit; }
     const char* GetFailureType() const { return _failureType; }
     void SetProgressCallback(ProgressCallback callback) { _progressCallback = std::move(callback); }
+    // Computed ReplayGain tags for an MP3 output; they replace any source gain tags.
+    void SetReplayGain(std::vector<std::pair<std::string, std::string>> tags)
+    {
+        _replayGainTags = std::move(tags);
+        _computedReplayGain = true;
+    }
 
     virtual ~MediaConversionTask() {}
 
@@ -58,6 +64,8 @@ protected:
     PreservationAudit::Result _audit;
     const char* _failureType{ "AUDIO" };
     ProgressCallback _progressCallback;
+    std::vector<std::pair<std::string, std::string>> _replayGainTags;
+    bool _computedReplayGain{ false };
 
     int _status;
 };

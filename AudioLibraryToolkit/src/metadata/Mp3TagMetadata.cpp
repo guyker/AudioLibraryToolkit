@@ -150,9 +150,46 @@ bool Mp3TagMetadata::ReadSourceProperties(const std::filesystem::path& source, T
     return true;
 }
 
+namespace {
+// Replaces every source gain/loudness tag with the computed ReplayGain values.
+void applyReplayGain(TagLib::PropertyMap& properties, const Mp3TagMetadata::ReplayGainTags& replayGain)
+{
+    std::vector<TagLib::String> stale;
+    for (auto property = properties.begin(); property != properties.end(); ++property) {
+        const auto key = property->first.upper();
+        if (key.find("REPLAYGAIN") != -1 || key.startsWith("R128_")) stale.push_back(property->first);
+    }
+    for (const auto& key : stale) properties.erase(key);
+    for (const auto& [key, value] : replayGain) {
+        properties.insert(TagLib::String(key, TagLib::String::UTF8),
+            TagLib::StringList(TagLib::String(value, TagLib::String::UTF8)));
+    }
+}
+
+// Applies ReplayGain to the tags already in the temporary MP3 when the source tags are not rewritten.
+bool retagEncodedOutput(const std::filesystem::path& temporaryMp3,
+    const Mp3TagMetadata::ReplayGainTags* replayGain, std::string& error)
+{
+    if (replayGain == nullptr) return true;
+    TagLib::PropertyMap properties;
+    {
+        std::string utf8Path;
+        const auto name = tagLibFileName(temporaryMp3, utf8Path);
+        TagLib::MPEG::File file(name, false, TagLib::MPEG::Properties::Fast);
+        if (!file.isValid()) {
+            error = "TagLib could not open the temporary MP3 for tag writing.";
+            return false;
+        }
+        if (const auto* tag = file.ID3v2Tag()) properties = tag->properties();
+    }
+    applyReplayGain(properties, *replayGain);
+    return writeProperties(temporaryMp3, properties, error);
+}
+}
+
 bool Mp3TagMetadata::WriteFromSource(const std::filesystem::path& sourcePath,
     const std::filesystem::path& temporaryMp3, const Mp3TagIssues::Resolutions& resolutions,
-    std::string& error)
+    std::string& error, const ReplayGainTags* replayGain)
 {
     ensureTagLibLogListener();
     const ScopedTagLibSource sourceLog(sourcePath);
@@ -164,7 +201,7 @@ bool Mp3TagMetadata::WriteFromSource(const std::filesystem::path& sourcePath,
             error = "Could not read the FLAC source comments: " + error;
             return false;
         }
-        if (source.comments.empty()) return true;
+        if (source.comments.empty()) return retagEncodedOutput(temporaryMp3, replayGain, error);
         for (const auto& [key, value] : Mp3TagIssues::Resolve(source.comments, resolutions)) {
             // ID3v2 cannot store empty text values; unresolved empties are reported by the audit.
             if (value.empty()) continue;
@@ -176,7 +213,7 @@ bool Mp3TagMetadata::WriteFromSource(const std::filesystem::path& sourcePath,
         bool readable = false;
         if (!ReadSourceProperties(sourcePath, sourceTags, readable, error)) return false;
         // TagLib cannot read this container; keep the tags FFmpeg mapped and let the audit compare them.
-        if (!readable) return true;
+        if (!readable) return retagEncodedOutput(temporaryMp3, replayGain, error);
         for (const auto& [key, values] : sourceTags) {
             TagLib::StringList list;
             for (const auto& value : values) {
@@ -187,6 +224,7 @@ bool Mp3TagMetadata::WriteFromSource(const std::filesystem::path& sourcePath,
             }
         }
     }
+    if (replayGain != nullptr) applyReplayGain(properties, *replayGain);
     return writeProperties(temporaryMp3, properties, error);
 }
 

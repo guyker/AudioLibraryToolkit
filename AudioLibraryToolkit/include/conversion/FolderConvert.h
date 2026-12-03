@@ -62,6 +62,7 @@ struct FolderConversionPlan {
     std::size_t workers{ 1 };
     bool playlists{ false };
     LossySourcePolicy lossySources{ LossySourcePolicy::Skip };
+    ReplayGainMode replayGain{ ReplayGainMode::Off };
     ConversionOptions options;
     std::vector<PlannedFileConversion> audio;
     std::vector<PlannedFileConversion> companions;

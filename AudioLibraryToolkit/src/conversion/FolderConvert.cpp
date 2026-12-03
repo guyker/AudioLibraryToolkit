@@ -2,6 +2,7 @@
 #include "MediaConversionTask.h"
 #include "FFmpegRuntime.h"
 #include "MediaConversionAsyncTask.h"
+#include "DecodeAnalyzer.h"
 #include "FlacMetadata.h"
 #include "PlatformUtils.h"
 #include "PreservationAudit.h"
@@ -258,6 +259,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("playlists"); writer.Bool(plan.playlists);
     if (plan.options.target == AudioTarget::Mp3) {
         text("lossySources", LossySourcePolicyName(plan.lossySources));
+        text("replayGain", ReplayGainModeName(plan.replayGain));
         writer.Key("maxArtworkSize"); writer.Int(plan.options.ffmpeg.Mp3.MaxArtworkSize);
     }
     writer.Key("counts"); writer.StartObject();
@@ -623,6 +625,16 @@ int FolderConvert::PrepareConversion(
         options.lossySources = configured;
     }
     plan.lossySources = *options.lossySources;
+    if (!options.replayGain) {
+        ReplayGainMode configured{};
+        if (!ParseReplayGainMode(AppSettingsJson::AppSetting()->ReplayGain, configured)) {
+            spdlog::error("ReplayGain must be off, track or album; got '{}'.",
+                AppSettingsJson::AppSetting()->ReplayGain);
+            return -1;
+        }
+        options.replayGain = configured;
+    }
+    plan.replayGain = options.target == AudioTarget::Mp3 ? *options.replayGain : ReplayGainMode::Off;
     const int jobs = options.jobs >= 0 ? options.jobs : AppSettingsJson::AppSetting()->ParallelJobs;
     if (jobs < 0 || jobs > 16) {
         spdlog::error("Parallel jobs must be 0 (automatic) or 1-16; got {}.", jobs);
@@ -1006,7 +1018,11 @@ int FolderConvert::PrepareConversion(
             if (PreservationAudit::ReadFlacTagSource(source, tagSource, tagError)) {
                 const bool sidecar = options.sidecarFormat != MetadataSidecarFormat::None &&
                     FlacMetadata::AppliesTo(source, options);
-                const auto found = Mp3TagIssues::Detect(tagSource, sidecar);
+                auto found = Mp3TagIssues::Detect(tagSource, sidecar);
+                // Computed ReplayGain replaces the source gain tags, so there is nothing to decide.
+                if (plan.replayGain != ReplayGainMode::Off) {
+                    found.kinds[static_cast<std::size_t>(Mp3TagIssues::Kind::ReplayGain)] = false;
+                }
                 if (found.Any()) plan.tagIssueFiles.push_back({ source, found });
             }
             else {
@@ -1331,9 +1347,92 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             plan.continueOnError ? "; failed files are recorded and skipped" : "");
         if (workers > 1) overallProgress->SetDetail(fmt::format("{} parallel jobs", workers));
     }
+    // ReplayGain pre-pass: measure each source folder before encoding so album values are known.
+    // Album gain also includes up-to-date tracks of the same folder, which are not rewritten.
+    std::vector<std::optional<std::vector<std::pair<std::string, std::string>>>> replayGainTags(plan.audio.size());
+    if (plan.replayGain != ReplayGainMode::Off && !plan.audio.empty()) {
+        struct FolderMeasurement {
+            std::vector<std::size_t> audioIndexes;
+            std::vector<fs::path> upToDate;
+        };
+        std::map<fs::path, FolderMeasurement> folders;
+        for (std::size_t index = 0; index < plan.audio.size(); ++index) {
+            folders[plan.audio[index].source.parent_path()].audioIndexes.push_back(index);
+        }
+        if (plan.replayGain == ReplayGainMode::Album) {
+            for (const auto& source : plan.upToDateAudio) {
+                const auto found = folders.find(source.parent_path());
+                if (found != folders.end()) found->second.upToDate.push_back(source);
+            }
+        }
+        std::vector<const std::pair<const fs::path, FolderMeasurement>*> folderList;
+        for (const auto& entry : folders) folderList.push_back(&entry);
+        spdlog::info("Measuring ReplayGain ({}) for {} audio files in {} folder(s).",
+            ReplayGainModeName(plan.replayGain), plan.audio.size(), folderList.size());
+        overallProgress->SetDetail("Measuring loudness");
+        std::atomic_size_t measuredFolders{ 0 };
+        const std::size_t measureWorkers = std::max<std::size_t>(1, std::min(plan.workers, folderList.size()));
+        BoundedTaskRunner::ForEach(folderList.size(), measureWorkers, [&](std::size_t folderIndex) {
+            if (stopRequested) return;
+            const auto& [folder, measurement] = *folderList[folderIndex];
+            std::vector<LoudnessMeasurement> tracks(measurement.audioIndexes.size());
+            std::string error;
+            fs::path failedSource;
+            for (std::size_t track = 0; track < tracks.size() && error.empty(); ++track) {
+                const auto& source = plan.audio[measurement.audioIndexes[track]].source;
+                if (!DecodeAnalyzer::MeasureLoudness(source, tracks[track], error)) failedSource = source;
+            }
+            std::vector<double> albumBlocks;
+            double albumPeak = 0;
+            if (error.empty() && plan.replayGain == ReplayGainMode::Album) {
+                for (const auto& source : measurement.upToDate) {
+                    LoudnessMeasurement sibling;
+                    if (!DecodeAnalyzer::MeasureLoudness(source, sibling, error)) {
+                        failedSource = source;
+                        break;
+                    }
+                    albumBlocks.insert(albumBlocks.end(), sibling.blocks.begin(), sibling.blocks.end());
+                    albumPeak = std::max(albumPeak, sibling.peak);
+                }
+                for (const auto& track : tracks) {
+                    albumBlocks.insert(albumBlocks.end(), track.blocks.begin(), track.blocks.end());
+                    albumPeak = std::max(albumPeak, track.peak);
+                }
+            }
+            if (!error.empty()) {
+                spdlog::error("ReplayGain measurement failed for '{}': {}",
+                    CommonUtils::path_to_utf8(failedSource.lexically_relative(plan.input)), error);
+                for (const auto index : measurement.audioIndexes) {
+                    recordFailure(files[index], "REPLAYGAIN");
+                    if (plan.continueOnError) overallProgress->Advance();
+                }
+                return;
+            }
+            const auto albumLoudness = plan.replayGain == ReplayGainMode::Album
+                ? LoudnessMeter::IntegratedLoudness(albumBlocks) : std::nullopt;
+            for (std::size_t track = 0; track < tracks.size(); ++track) {
+                const auto trackLoudness = LoudnessMeter::IntegratedLoudness(tracks[track].blocks);
+                std::vector<std::pair<std::string, std::string>> tags;
+                if (trackLoudness) {
+                    tags.emplace_back("REPLAYGAIN_TRACK_GAIN", ReplayGain::FormatGain(*trackLoudness));
+                    tags.emplace_back("REPLAYGAIN_TRACK_PEAK", ReplayGain::FormatPeak(tracks[track].peak));
+                }
+                if (albumLoudness) {
+                    tags.emplace_back("REPLAYGAIN_ALBUM_GAIN", ReplayGain::FormatGain(*albumLoudness));
+                    tags.emplace_back("REPLAYGAIN_ALBUM_PEAK", ReplayGain::FormatPeak(albumPeak));
+                }
+                // An empty list still replaces stale source gain tags (e.g. silent tracks).
+                replayGainTags[measurement.audioIndexes[track]] = std::move(tags);
+            }
+            const auto done = ++measuredFolders;
+            overallProgress->SetDetail(fmt::format("Measuring loudness {}/{} folders", done, folderList.size()));
+        });
+        if (!firstFailure.empty()) return finish(firstFailure);
+    }
     fs::path currentAlbumFolder;
     BoundedTaskRunner::ForEach(plan.audio.size(), workers, [&](std::size_t index) {
         if (stopRequested) return;
+        if (files[index].status == "failed") return;
         try {
             const auto& conversion = plan.audio[index];
             auto& record = files[index];
@@ -1357,6 +1456,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 conversion.source, anchoredOutputPath(relativeTarget, plan.output),
                 anchoredOutputPath(relativeTemporary, plan.output),
                 plan.overwrite || conversion.replace, plan.options, ffmpegExecutable);
+            if (replayGainTags[index]) task->SetReplayGain(*replayGainTags[index]);
             const std::size_t trackNumber = index + 1;
             const auto trackLabel = fmt::format("Track {}/{} ", trackNumber, plan.audio.size());
             const auto trackName = CommonUtils::path_to_utf8(conversion.source.lexically_relative(plan.input));

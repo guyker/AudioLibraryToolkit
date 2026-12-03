@@ -754,7 +754,7 @@ bool isAudioDerivedTag(const std::string& key)
 
 void compareTags(PreservationAudit::Result& result, const Media& source, const Media& output,
     const NativeMetadata* sourceNative, const NativeMetadata* outputNative,
-    bool verifiedArchive, const Mp3TagIssues::Resolutions& resolutions)
+    bool verifiedArchive, const Mp3TagIssues::Resolutions& resolutions, bool recomputedReplayGain)
 {
     TagMap sourceTags = source.tags;
     TagMap outputTags = output.tags;
@@ -873,7 +873,10 @@ void compareTags(PreservationAudit::Result& result, const Media& source, const M
 
         if (equal) {
             std::string detail = "All observed occurrences match.";
-            if (isAudioDerivedTag(key)) {
+            if (isAudioDerivedTag(key) && recomputedReplayGain) {
+                detail += " ReplayGain was recomputed from the source audio and matches.";
+            }
+            else if (isAudioDerivedTag(key)) {
                 detail += " ReplayGain/R128 data is copied metadata and may be stale after audio transformation.";
                 if (resolutions.Get(Mp3TagIssues::Kind::ReplayGain) == Mp3TagIssues::Action::Unresolved) {
                     spdlog::warn("Preservation audit [tags / {}]: ReplayGain/R128 may be stale after transformation.", key);
@@ -889,6 +892,11 @@ void compareTags(PreservationAudit::Result& result, const Media& source, const M
             continue;
         }
 
+        if (recomputedReplayGain && isAudioDerivedTag(key)) {
+            addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
+                "ReplayGain recomputed from the source audio (ReplayGain 2.0, -18 LUFS reference).");
+            continue;
+        }
         const std::string detail = sourceValues.empty()
             ? "Output contains tag occurrences not present in the source."
             : (outputValues.empty() ? "One or more source tag occurrences are absent from output."
@@ -1219,7 +1227,7 @@ bool ReadFlacTagSource(const std::filesystem::path& flac, Mp3TagIssues::FlacTagS
 
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,
-    const Mp3TagIssues::Resolutions& resolutions, int maxArtworkSize)
+    const Mp3TagIssues::Resolutions& resolutions, int maxArtworkSize, bool recomputedReplayGain)
 {
     Result result;
     Media sourceMedia;
@@ -1310,7 +1318,7 @@ Result Compare(const std::filesystem::path& source,
                 "only observed fields, chapters and attached pictures are compared.");
         }
         compareTags(result, sourceMedia, outputMedia, sourceNative, outputNative,
-            hasVerifiedFlacArchive, resolutions);
+            hasVerifiedFlacArchive, resolutions, recomputedReplayGain);
         comparePictures(result, sourceMedia.pictures, outputMedia.pictures, hasVerifiedFlacArchive, maxArtworkSize);
         compareChapters(result, sourceMedia.chapters, outputMedia.chapters, hasVerifiedFlacArchive);
         if (sourceNative != nullptr) {

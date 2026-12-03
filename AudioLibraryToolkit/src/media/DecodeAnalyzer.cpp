@@ -1123,3 +1123,95 @@ void DecodeAnalyzer::Analyze(const std::filesystem::path& filePath,
         });
     }
 }
+
+bool DecodeAnalyzer::MeasureLoudness(const std::filesystem::path& path, LoudnessMeasurement& measurement,
+    std::string& error)
+{
+    measurement = {};
+    FormatPtr format;
+    int result = openInput(path, format);
+    if (result < 0) {
+        error = "Cannot open audio stream: " + ffmpegError(result);
+        return false;
+    }
+    result = avformat_find_stream_info(format.get(), nullptr);
+    if (result < 0) {
+        error = "Cannot read audio stream information: " + ffmpegError(result);
+        return false;
+    }
+    const int streamIndex = av_find_best_stream(format.get(), AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (streamIndex < 0) {
+        error = "No decodable audio stream was found: " + ffmpegError(streamIndex);
+        return false;
+    }
+    const AVStream* stream = format->streams[streamIndex];
+    const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (decoder == nullptr) {
+        error = "No decoder is available for this audio codec.";
+        return false;
+    }
+    CodecPtr codec(avcodec_alloc_context3(decoder));
+    if (!codec || avcodec_parameters_to_context(codec.get(), stream->codecpar) < 0 ||
+        (result = avcodec_open2(codec.get(), decoder, nullptr)) < 0) {
+        error = "Cannot initialize audio decoder.";
+        return false;
+    }
+    const int channels = codec->ch_layout.nb_channels;
+    const int sampleRate = codec->sample_rate;
+    if (channels <= 0 || sampleRate <= 0) {
+        error = "Decoder reported an invalid channel count or sample rate.";
+        return false;
+    }
+    // BS.1770 channel weights: LFE excluded, surround channels +1.5 dB.
+    AVChannelLayout layout{};
+    if (codec->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) av_channel_layout_default(&layout, channels);
+    else av_channel_layout_copy(&layout, &codec->ch_layout);
+    std::vector<double> weights(static_cast<std::size_t>(channels), 1.0);
+    for (int index = 0; index < channels; ++index) {
+        switch (av_channel_layout_channel_from_index(&layout, static_cast<unsigned>(index))) {
+        case AV_CHAN_LOW_FREQUENCY:
+        case AV_CHAN_LOW_FREQUENCY_2:
+            weights[static_cast<std::size_t>(index)] = 0.0;
+            break;
+        case AV_CHAN_SIDE_LEFT:
+        case AV_CHAN_SIDE_RIGHT:
+        case AV_CHAN_BACK_LEFT:
+        case AV_CHAN_BACK_RIGHT:
+        case AV_CHAN_SURROUND_DIRECT_LEFT:
+        case AV_CHAN_SURROUND_DIRECT_RIGHT:
+            weights[static_cast<std::size_t>(index)] = 1.41;
+            break;
+        default:
+            break;
+        }
+    }
+    av_channel_layout_uninit(&layout);
+    PacketPtr packet(av_packet_alloc());
+    FramePtr frame(av_frame_alloc());
+    if (!packet || !frame) {
+        error = "Unable to allocate loudness analysis state.";
+        return false;
+    }
+    LoudnessMeter meter(sampleRate, std::move(weights));
+    std::vector<double> samples(static_cast<std::size_t>(channels));
+    DecodeFailure failure;
+    error = decodePackets(*format, *codec, streamIndex, *packet, *frame, false, failure,
+        [](const AVPacket&) { return true; },
+        [&](const AVFrame& decoded, std::string& frameError) {
+            if (decoded.ch_layout.nb_channels != channels || decoded.sample_rate != sampleRate) {
+                frameError = "The audio stream changes its channel count or sample rate.";
+                return;
+            }
+            const auto sampleFormat = static_cast<AVSampleFormat>(decoded.format);
+            for (int sample = 0; sample < decoded.nb_samples; ++sample) {
+                for (int channel = 0; channel < channels; ++channel) {
+                    samples[static_cast<std::size_t>(channel)] = readSample(decoded, sampleFormat, channel, sample);
+                }
+                meter.AddFrame(samples.data());
+            }
+        });
+    if (!error.empty()) return false;
+    measurement.blocks = meter.TakeBlocks();
+    measurement.peak = meter.SamplePeak();
+    return true;
+}

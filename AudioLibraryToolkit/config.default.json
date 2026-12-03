@@ -1,5 +1,5 @@
 {
-  "Version": "1.6.0",
+  "Version": "1.7.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -35,7 +35,8 @@
     "Playlists": false,
     // MP3 output of lossy sources (for example AAC, MP3, Ogg): skip, copy unchanged, or transcode
     // (sources already in the target codec are copied, never re-encoded).
-    "LossySources": "skip"
+    "LossySources": "skip",
+    "ReplayGain": "off"
   },
   "Repair": {
     // metadata/integrity: off, detect, fix; container/decode: off, detect.

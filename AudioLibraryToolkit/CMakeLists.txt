@@ -31,6 +31,7 @@ add_library(AudioLibraryToolkitCore STATIC
     src/duplicates/DuplicateMatcher.cpp
     src/duplicates/DuplicateReview.cpp
     src/media/DecodeAnalyzer.cpp
+    src/media/LoudnessMeter.cpp
     src/media/MediaAlbum.cpp
     src/media/MediaTrack.cpp
     src/metadata/FlacMetadata.cpp

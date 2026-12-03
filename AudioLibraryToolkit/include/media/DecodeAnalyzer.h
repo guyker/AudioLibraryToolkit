@@ -1,5 +1,6 @@
 #pragma once
 
+#include "LoudnessMeter.h"
 #include "MediaRecord.h"
 
 #include <cstdint>
@@ -28,6 +29,9 @@ public:
     static RepairPcmProof Prove(const std::filesystem::path& path, bool flac,
         std::optional<std::uint64_t> frameOffset = {}, bool retainPartialPcm = false);
     static std::optional<std::string> FileSha256(const std::filesystem::path& path);
+    // Decodes the best audio stream and measures BS.1770 loudness blocks and sample peak.
+    static bool MeasureLoudness(const std::filesystem::path& path, LoudnessMeasurement& measurement,
+        std::string& error);
 
     // While alive, Prove on this thread reports its input byte fraction (0..1), throttled.
     class ScopedProgress

@@ -229,7 +229,7 @@ constexpr ConfigFieldGroup configFieldGroups[] {
     { "ScanFlacMetadataArchives", "Scan" }, { "RecursionDirectorySearchDepth", "Scan" },
     { "AlbumsSplitThreshold", "Scan" }, { "JsonBatchTargetBytes", "Scan" },
     { "MetadataSidecars", "Conversion" }, { "TagIssueResolution", "Conversion" },
-    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" }, { "LossySources", "Conversion" },
+    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" }, { "LossySources", "Conversion" }, { "ReplayGain", "Conversion" },
     { "RepairCategories", "Repair" },
     { "MinMatchingTracksForDuplicate", "Duplicates" }, { "SizeMatchPercentageThreshold", "Duplicates" },
     { "DuplicateDurationToleranceSeconds", "Duplicates" }, { "DuplicateFuzzyNames", "Duplicates" },
@@ -1550,6 +1550,7 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("ContinueOnError", ContinueOnError, allocator);
     doc.AddMember("Playlists", Playlists, allocator);
     doc.AddMember("LossySources", rapidjson::Value(LossySources.c_str(), allocator), allocator);
+    doc.AddMember("ReplayGain", rapidjson::Value(ReplayGain.c_str(), allocator), allocator);
     doc.AddMember("MetadataScanMaxThreads", MetadataScanMaxThreads, allocator);
     doc.AddMember("DecodeWorkers", DecodeWorkers, allocator);
     rapidjson::Value catalogExtensions(rapidjson::kArrayType);
@@ -1759,6 +1760,13 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
             return false;
         }
     }
+    if (doc.HasMember("ReplayGain")) {
+        ReplayGainMode mode;
+        if (!doc["ReplayGain"].IsString() || !ParseReplayGainMode(doc["ReplayGain"].GetString(), mode)) {
+            spdlog::error("ReplayGain must be off, track or album.");
+            return false;
+        }
+    }
     if (doc.HasMember("UseFFmpegLibraryAPI")) {
         spdlog::warn("UseFFmpegLibraryAPI is deprecated and ignored; metadata re-probes always use FFmpeg libraries.");
     }
@@ -1929,6 +1937,9 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
     }
     if (doc.HasMember("LossySources")) {
         LossySources = doc["LossySources"].GetString();
+    }
+    if (doc.HasMember("ReplayGain")) {
+        ReplayGain = doc["ReplayGain"].GetString();
     }
     if (doc.HasMember("MetadataScanMaxThreads")) {
         MetadataScanMaxThreads = doc["MetadataScanMaxThreads"].GetInt();

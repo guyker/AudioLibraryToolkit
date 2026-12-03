@@ -164,6 +164,7 @@ function operationParameters(
         ...(options.target === "mp3" ? { mp3Quality: Number(options.mp3Quality) } : {}),
         ...(options.target === "mp3" ? { lossySources: String(options.lossySources) as "skip" | "copy" | "transcode" } : {}),
         ...(options.target === "mp3" ? { maxArtworkSize: Number(options.maxArtworkSize) } : {}),
+        ...(options.target === "mp3" ? { replayGain: String(options.replayGain) as "off" | "track" | "album" } : {}),
         ...(options.target === "mp3" && Object.keys(tagIssueResolutions).length > 0
           ? { tagIssueResolutions }
           : {}),
@@ -256,6 +257,7 @@ export function App() {
     playlists: false,
     lossySources: "skip",
     maxArtworkSize: 0,
+    replayGain: "off",
   });
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
@@ -669,7 +671,9 @@ export function App() {
     const playlists = configurationValue(configuration, "Playlists");
     const lossySources = configurationValue(configuration, "LossySources");
     const maxArtworkSize = configurationValue(configuration, "Tools.FFmpeg.Mp3.MaxArtworkSize");
+    const replayGain = configurationValue(configuration, "ReplayGain");
     setOptions((current) => ({ ...current,
+      ...(replayGain === "off" || replayGain === "track" || replayGain === "album" ? { replayGain } : {}),
       ...(typeof maxArtworkSize === "number" ? { maxArtworkSize } : {}),
       ...(lossySources === "skip" || lossySources === "copy" || lossySources === "transcode" ? { lossySources } : {}),
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
@@ -891,6 +895,7 @@ export function App() {
               `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n` +
               `Folder playlists: ${options.playlists === true ? "write .m3u8" : "none"}\n` +
               (options.target === "mp3" ? `Lossy sources: ${options.lossySources === "copy" ? "copy unchanged" : options.lossySources === "transcode" ? "transcode (MP3 sources copied)" : "skip"}\n` : "") +
+              (options.target === "mp3" ? `ReplayGain: ${options.replayGain === "album" ? "track and album tags" : options.replayGain === "track" ? "track tags" : "off (source tags copied)"}\n` : "") +
               (options.target === "mp3" ? `Embedded artwork: ${Number(options.maxArtworkSize) > 0 ? `resize to fit ${options.maxArtworkSize} px` : "keep original"}\n` : "") +
               "\n"
             : "") +
@@ -1607,6 +1612,16 @@ export function App() {
                         <option value="skip">Skip</option>
                         <option value="copy">Copy unchanged</option>
                         <option value="transcode">Transcode to MP3 (MP3 files are copied)</option>
+                      </select>
+                    </label>
+                  )}
+                  {options.target === "mp3" && (
+                    <label className="field">
+                      <span>ReplayGain</span>
+                      <select value={String(options.replayGain)} onChange={(event) => setOption("replayGain", event.target.value)}>
+                        <option value="off">Off (copy source tags)</option>
+                        <option value="track">Track gain</option>
+                        <option value="album">Track and album gain</option>
                       </select>
                     </label>
                   )}

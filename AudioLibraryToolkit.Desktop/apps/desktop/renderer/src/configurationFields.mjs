@@ -10,7 +10,7 @@ export const configurationGroups = {
   "Library & paths": ["OutDirectory", "MediaDirectoryList"],
   Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
     "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
-  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources"],
+  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain"],
   Repair: ["RepairCategories"],
   Duplicates: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
@@ -131,6 +131,19 @@ export const configurationFields = {
       "stays complete. transcode: it is re-encoded to MP3, which loses some further quality; files that are " +
       "already MP3 are copied instead. Lossless sources are always converted. A conversion can choose " +
       "differently for one run.",
+  },
+  ReplayGain: {
+    control: "select",
+    options: [
+      { value: "off", label: "off - copy source ReplayGain tags" },
+      { value: "track", label: "track - measure each track" },
+      { value: "album", label: "album - measure each track and its folder" },
+    ],
+    help: "Loudness tags written to converted MP3 files, measured from the source audio (ReplayGain 2.0, " +
+      "-18 LUFS reference). off (default): source ReplayGain tags are copied as they are. track: each file gets " +
+      "track gain and peak. album: each file also gets album gain and peak for its source folder. Measured tags " +
+      "replace any in the source. Updating keeps up-to-date files unchanged; replace all outputs to retag them. " +
+      "A conversion can choose differently for one run.",
   },
   RepairCategories: {
     control: "modes",

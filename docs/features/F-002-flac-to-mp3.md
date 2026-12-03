@@ -22,6 +22,8 @@ example AAC, MP3, Ogg Vorbis, Opus) follows `LossySources`/`--lossy-sources`/wor
 re-encodes it to MP3 with a lossy-quality warning, but copies MP3 sources unchanged. Copied lossy tracks appear in
 folder playlists. Embedded artwork is copied byte-identical unless `Tools.FFmpeg.Mp3.MaxArtworkSize` /
 `--max-artwork-size` / worker `maxArtworkSize` is above 0, which scales only larger pictures to fit (K-090).
+`ReplayGain`/`--replaygain`/worker `replayGain` `track` or `album` measures the source audio (ReplayGain 2.0,
+-18 LUFS) and writes track, and per source folder album, gain/peak tags replacing source gain tags (K-091).
 Companions are copied, except that the topmost folders containing audio but no conversion or lossy
 copy (for example MP3-only albums under `skip`) are omitted with all their files and listed in
 `conversion-audit.json` (`skippedUnchangedDirectories`), as in F-001. Preparation reports the same discovery and planning
@@ -96,6 +98,8 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 - [x] `--max-artwork-size 500` scales a 1600x1200 cover to 500x375, keeps a small cover byte-identical and audits the
       resize as non-fatal `Normalized`; without it the original bytes remain
       (`test_mp3_max_artwork_size_resizes_only_oversized_pictures`).
+- [x] `--replaygain album` writes track and album gain/peak matching FFmpeg `ebur128` within 0.1 dB and replaces a
+      stale source tag (`test_mp3_replaygain_album_tags_match_ebur128`).
 - [ ] 5.1 source without downmix fails; with downmix produces stereo.
 - [ ] `--mp3-quality 10` is rejected by the CLI (`app/CommandLine.cpp#ParseCommandLine`).
 

@@ -107,6 +107,7 @@ export interface WorkerOperationParameters {
   continueOnError?: boolean;
   playlists?: boolean;
   lossySources?: "skip" | "copy" | "transcode";
+  replayGain?: "off" | "track" | "album";
   maxArtworkSize?: number;
   noMetadataSidecar?: boolean;
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;
