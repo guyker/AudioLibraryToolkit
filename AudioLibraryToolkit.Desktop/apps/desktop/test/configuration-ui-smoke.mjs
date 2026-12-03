@@ -9,14 +9,27 @@ import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selectio
 function installBridge(profiles, repeatedSources = false) {
   let operationResult;
   let operationEvent;
+  const flacSettings = (extraEncoderOptions) => ({
+    SampleRateMode: "fixed", SampleRateHz: 44100, BitDepthMode: "fixed", BitsPerSample: 16,
+    Channels: { Downmix: "keep", MatrixEncoding: "none", CenterMixLevel: 0.707107, SurroundMixLevel: 0.707107,
+      LfeMixLevel: 0, AssumeLayout: "auto" },
+    CompressionLevel: -1, Encoder: { FrameSize: 0 }, ExtraEncoderOptions: extraEncoderOptions, ExistingFlac: "reencode",
+    Sources: { ExtraFormats: [], LossySources: "copy", Hdcd: false, RemovePreEmphasis: false, DsdSampleRateHz: 0,
+      DsdGainDb: 0, DsdLowPassHz: 0 },
+    Tags: { NormalizeKeys: false, EncoderTag: "keep", ReplayGain: "keep" },
+    Cue: "keep",
+    Artwork: { MaxSize: 0, JpegQuality: 2, FrontCoverOnly: false, EmbedFolderArt: false },
+    Resampler: { Engine: "swr", DitherMethod: "triangular", FilterSize: 32, PhaseShift: 10,
+      LinearInterpolation: true, ExactRational: true, Cutoff: 0, Precision: 20 },
+  });
   let snapshot = { path: "generated-config.json", revision: "fixture", exists: true, configuration: {
-    Version: "1.10.0",
+    Version: "1.11.0",
     Library: { OutDirectory: "C:\\generated-output", MediaDirectoryList: [
       { mediaPath: "C:\\fixture\\First", mediaName: "First", isActive: true },
       { mediaPath: "C:\\fixture\\Second", mediaName: "Second", isActive: false, custom: 7 },
     ] },
     Scan: { ScanTier: "analysis", ScanFlacMetadataArchives: true },
-    Tools: { FFmpeg: { Flac: { BitsPerSample: 16, ExtraEncoderOptions: { lpc_type: 2 } },
+    Tools: { FFmpeg: { Flac: flacSettings({ lpc_type: 2 }),
       Mp3: { VbrQuality: 6 } } },
   } };
   if (repeatedSources)
@@ -64,7 +77,7 @@ function installBridge(profiles, repeatedSources = false) {
       return {
         Library: { OutDirectory: "", MediaDirectoryList: [] },
         Scan: { ScanTier: "catalog", ScanFlacMetadataArchives: false },
-        Tools: { FFmpeg: { Flac: { BitsPerSample: 16, ExtraEncoderOptions: {} }, Mp3: { VbrQuality: 0 } } },
+        Tools: { FFmpeg: { Flac: flacSettings({}), Mp3: { VbrQuality: 0 } } },
       };
     },
     validateBackendConfiguration: async () => copy(),
@@ -152,7 +165,7 @@ async function settingsTabsLayout(expectedWidth) {
 }
 
 function assertSettingsTabsFit(layout) {
-  assert.equal(layout.groups.length, 10);
+  assert.equal(layout.groups.length, 12);
   assert.ok(layout.scrollWidth <= layout.clientWidth, JSON.stringify(layout));
   assert.ok(layout.groups.every((group) => group.visible), JSON.stringify(layout));
   assert.ok(Math.abs(layout.tabWidth - layout.availableWidth) < 1, "Settings tabs do not fill the page width");
@@ -276,7 +289,7 @@ async function exercise() {
   button("Validate and save backend settings").click();
   await until(() => window.savedPatch?.Library);
   const libraryPatch = structuredClone(window.savedPatch);
-  button("FFmpeg & formats").click();
+  button("FLAC output").click();
   const bits = await until(() => document.getElementById("config-Tools.FFmpeg.Flac.BitsPerSample"));
   bits.value = "24";
   bits.dispatchEvent(new Event("change", { bubbles: true }));
@@ -289,7 +302,7 @@ async function exercise() {
   const scanTier = await until(() => document.getElementById("config-ScanTier"));
   scanTier.value = "integrity";
   scanTier.dispatchEvent(new Event("change", { bubbles: true }));
-  button("FFmpeg & formats").click();
+  button("FLAC output").click();
   await until(() => document.getElementById("config-Tools.FFmpeg.Flac.BitsPerSample"));
   window.rejectRestore = true;
   button("Restore defaults").click();
@@ -446,7 +459,84 @@ async function exerciseRepeatedSources() {
     saved: window.saveCount, confirmations: window.runPrompts };
 }
 
-const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 30000);
+const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 45000);
+
+async function exerciseFlacSession() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`FLAC session UI timed out: ${document.body.innerText.slice(0, 1500)}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
+  const field = (key) => document.getElementById(`session-Tools.FFmpeg.Flac.${key}`);
+  const input = (element, value) => {
+    const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const choose = (select, value) => {
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const status = () => document.querySelector(".session-settings-status")?.textContent;
+  const target = () => [...document.querySelectorAll(".operation-form select")]
+    .find((select) => [...select.options].some((option) => option.value === "opus"));
+  const previewOnce = async (expected) => {
+    button("Preview operation").click();
+    await until(() => window.operations.length === expected);
+    await until(() => button("Start conversion"));
+    return structuredClone(window.operation.parameters);
+  };
+  await until(() => document.querySelector(".run-source-list input:checked"));
+  choose(target(), "mp3");
+  await until(() => !document.querySelector(".session-settings"));
+  const hiddenForLossy = true;
+  choose(target(), "flac");
+  await until(() => document.querySelector(".session-settings"));
+  const sections = [...document.querySelectorAll(".session-group > summary > span")].map((item) => item.textContent);
+  const savedValues = { compression: field("CompressionLevel").value, cue: field("Cue").value,
+    encoder: JSON.parse(field("ExtraEncoderOptions").value), resampler: field("Resampler.Engine").value };
+  const untouchedStatus = status();
+  const resetDisabledInitially = button("Use saved values").disabled;
+  const untouchedParameters = await previewOnce(1);
+
+  input(field("CompressionLevel"), "8");
+  choose(field("Cue"), "split");
+  choose(field("Resampler.Engine"), "soxr");
+  await until(() => status().startsWith("3 settings differ"));
+  const editedBadge = [...document.querySelectorAll(".session-group > summary > small")].map((item) => item.textContent);
+  input(field("ExtraEncoderOptions"), "{");
+  await until(() => document.querySelector(".session-settings-error"));
+  const invalidMessage = document.querySelector(".session-settings-error").textContent;
+  button("Preview operation").click();
+  await until(() => document.body.innerText.includes("Fix the FLAC settings for this run first"));
+  const blockedWhileInvalid = window.operations.length === 1;
+  input(field("ExtraEncoderOptions"), '{"lpc_type": 2}');
+  await until(() => !document.querySelector(".session-settings-error"));
+  const editedParameters = await previewOnce(2);
+  button("Start conversion").click();
+  await until(() => window.operations.length === 3);
+  const runPrompt = window.runPrompts.at(-1);
+  const runParameters = structuredClone(window.operation.parameters);
+
+  choose(target(), "mp3");
+  await until(() => !document.querySelector(".session-settings"));
+  const lossyParameters = await previewOnce(4);
+  choose(target(), "flac");
+  await until(() => document.querySelector(".session-settings"));
+  const keptWhenReturning = status().startsWith("3 settings differ");
+  button("Use saved values").click();
+  await until(() => status() === "Using the saved FLAC settings.");
+  const restoredValues = { compression: field("CompressionLevel").value, cue: field("Cue").value,
+    engine: field("Resampler.Engine").value };
+  const restoredParameters = await previewOnce(5);
+  return { hiddenForLossy, sections, savedValues, untouchedStatus, resetDisabledInitially, untouchedParameters,
+    editedBadge, invalidMessage, blockedWhileInvalid, editedParameters, runPrompt, runParameters, lossyParameters,
+    keptWhenReturning, restoredValues, restoredParameters, saves: window.saveCount };
+}
 app.whenReady().then(async () => {
   const directory = mkdtempSync(join(tmpdir(), "configuration-ui-"));
   const preload = join(directory, "fixture.cjs");
@@ -526,7 +616,7 @@ app.whenReady().then(async () => {
   assert.ok(result.cancelled && result.failedRestorePreservesDraft && result.restoreDidNotSave && result.otherPagePreserved);
   assert.deepEqual(result.restoredFormatPatch, {
     Scan: { ScanTier: "integrity" },
-    Tools: { FFmpeg: { Flac: { BitsPerSample: 16 }, Mp3: { VbrQuality: 0 } } },
+    Tools: { FFmpeg: { Flac: { BitsPerSample: 16 } } },
   });
   assert.ok(result.libraryResetDraftOnly && result.emptyConvertBlocked && result.emptyScanBlocked && result.connectionCleared);
   assert.ok(result.allDisabledBlocked && result.profileResetDraftOnly);
@@ -547,7 +637,34 @@ app.whenReady().then(async () => {
     assert.deepEqual(request.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\First"]);
   assert.equal(repeated.saved, 0);
   assert.ok(repeated.confirmations.some((prompt) => prompt.includes("Each entry will run separately")));
-  console.log("Configuration UI: wrapping settings tabs, compact library rows, page defaults and configured-only sources passed.");
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
+  });`);
+  const flacWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "flac-session-smoke", backgroundThrottling: false } });
+  await flacWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const flacSession = await flacWindow.webContents.executeJavaScript(`(${exerciseFlacSession})()`);
+  assert.ok(flacSession.hiddenForLossy);
+  assert.deepEqual(flacSession.sections, ["Sample rate", "Bit depth", "Channels", "Encoder", "Existing FLAC files",
+    "Sources and decoding", "Tags", "Cue sheets", "Artwork", "FLAC resampler"]);
+  assert.deepEqual(flacSession.savedValues, { compression: "-1", cue: "keep", encoder: { lpc_type: 2 }, resampler: "swr" });
+  assert.equal(flacSession.untouchedStatus, "Using the saved FLAC settings.");
+  assert.ok(flacSession.resetDisabledInitially);
+  assert.equal(flacSession.untouchedParameters.flac, undefined);
+  assert.match(flacSession.invalidMessage, /is not valid JSON/);
+  assert.ok(flacSession.blockedWhileInvalid);
+  assert.deepEqual(flacSession.editedBadge.sort(), ["1 edited", "1 edited", "1 edited"]);
+  assert.deepEqual(flacSession.editedParameters.flac,
+    { CompressionLevel: 8, Cue: "split", Resampler: { Engine: "soxr" } });
+  assert.deepEqual(flacSession.runParameters.flac, flacSession.editedParameters.flac);
+  assert.ok(flacSession.runPrompt.includes("FLAC settings changed for this run only") &&
+    flacSession.runPrompt.includes("8") && flacSession.runPrompt.includes("split") && flacSession.runPrompt.includes("soxr"));
+  assert.equal(flacSession.lossyParameters.flac, undefined);
+  assert.ok(flacSession.keptWhenReturning);
+  assert.deepEqual(flacSession.restoredValues, { compression: "-1", cue: "keep", engine: "swr" });
+  assert.equal(flacSession.restoredParameters.flac, undefined);
+  assert.equal(flacSession.saves, 0);
+  console.log("Configuration UI: wrapping settings tabs, compact library rows, page defaults, configured-only sources and session-only FLAC settings passed.");
   clearTimeout(timeout);
   app.exit(0);
 }).catch((error) => { console.error(error); app.exit(1); });

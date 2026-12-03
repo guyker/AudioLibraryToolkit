@@ -98,6 +98,8 @@ export interface WorkerOperationParameters {
   outputDirectory?: string;
   configPath?: string;
   target?: "flac" | "mp3" | "opus" | "aac";
+  /** Convert to FLAC: a partial `Tools.FFmpeg.Flac` object that overrides the configured settings for this run only. */
+  flac?: Record<string, unknown>;
   mp3Quality?: number;
   /** Convert: Opus (6-510) or AAC (32-512) bitrate in kbit/s; only valid for those targets. */
   bitrate?: number;

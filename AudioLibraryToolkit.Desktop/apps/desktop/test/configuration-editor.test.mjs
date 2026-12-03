@@ -97,7 +97,7 @@ test("restoring one page resets its values and JSON drafts but preserves other u
   const state = configurationEditorState(configuration);
   state.draft.OutDirectory = "unsaved-output";
   state.text.CatalogExtensions = "["; // An invalid draft on another page must not block this reset.
-  const restored = restoreConfigurationGroup("FFmpeg & formats", state, {
+  const restored = restoreConfigurationGroup("FLAC output", state, {
     Tools: { FFmpeg: { Flac: { BitsPerSample: 16, ExtraEncoderOptions: {} } } },
   });
   assert.equal(restored.draft["Tools.FFmpeg.Flac.BitsPerSample"], 16);
@@ -105,7 +105,7 @@ test("restoring one page resets its values and JSON drafts but preserves other u
   assert.equal(restored.draft.OutDirectory, "unsaved-output");
   assert.equal(restored.text.CatalogExtensions, "[");
   assert.equal(state.draft["Tools.FFmpeg.Flac.BitsPerSample"], 24);
-  assert.throws(() => restoreConfigurationGroup("FFmpeg & formats", state, {}), /did not provide a default/);
+  assert.throws(() => restoreConfigurationGroup("FLAC output", state, {}), /did not provide a default/);
   assert.throws(() => restoreConfigurationGroup("missing", state, {}), /Unknown settings page/);
 });
 

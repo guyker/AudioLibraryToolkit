@@ -26,9 +26,14 @@ import { configuredLibraries, configuredLibraryPath, configuredLibraryRows, libr
 import {
   configurationFields,
   configurationGroups,
+  configurationSections,
+  fieldLabel,
   type ConfigurationFieldDescriptor,
   type ConfigurationOption,
 } from "./configurationFields.mjs";
+import {
+  buildFlacOverrides, describeFlacOverrides, flacSessionSections, flacSessionText, flacSessionValue,
+} from "./flacOverrides.mjs";
 import {
   duplicateFindParameters,
   duplicateMoveParameters,
@@ -180,6 +185,7 @@ function operationParameters(
   outputDirectory: string,
   options: Record<string, string | boolean | number>,
   tagIssueResolutions: Partial<Record<TagIssueKind, TagIssueAction>>,
+  flacOverrides: Record<string, unknown> = {},
 ): WorkerOperationParameters {
   const output = outputDirectory ? { outputDirectory } : {};
   switch (screen) {
@@ -188,6 +194,7 @@ function operationParameters(
         inputPath,
         ...output,
         target: options.target as ConvertTarget,
+        ...(options.target === "flac" && Object.keys(flacOverrides).length > 0 ? { flac: flacOverrides } : {}),
         ...(options.target === "mp3" ? { mp3Quality: Number(options.mp3Quality) } : {}),
         ...(options.target === "opus" ? { bitrate: Number(options.opusBitrate) } : {}),
         ...(options.target === "aac" ? { bitrate: Number(options.aacBitrate) } : {}),
@@ -293,6 +300,9 @@ export function App() {
     replayGain: "off",
   });
   const [conversionPreset, setConversionPreset] = useState("");
+  // FLAC settings edited for this session only; anything not listed follows the saved configuration.
+  const [flacSession, setFlacSession] = useState<Record<string, unknown>>({});
+  const [flacSessionJson, setFlacSessionJson] = useState<Record<string, string>>({});
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
   const [duplicateReport, setDuplicateReport] = useState<DuplicateReport | null>(null);
@@ -357,6 +367,9 @@ export function App() {
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
   const sourceRows = configuredLibraryRows(sourceLibraries);
   const presets = conversionPresets(configurationValue(configurationSnapshot?.configuration ?? {}, "Presets"));
+  const flacOverrideResult = useMemo(
+    () => buildFlacOverrides(configurationSnapshot?.configuration ?? {}, flacSession, flacSessionJson),
+    [configurationSnapshot, flacSession, flacSessionJson]);
   const selectedRows = sourceRows.filter(({ key, library }) => library.mediaPath?.trim() &&
     (sourceOverrides[key] ?? library.isActive !== false));
   const selectedSources = selectedRows.map(({ library }) => library.mediaPath!);
@@ -586,7 +599,8 @@ export function App() {
   useEffect(() => {
     previewVersionRef.current++;
     setPreviewReady(false);
-  }, [screen, inputPath, selectedSourcesKey, outputDirectory, options, tagIssueResolutions, configurationSnapshot]);
+  }, [screen, inputPath, selectedSourcesKey, outputDirectory, options, tagIssueResolutions, configurationSnapshot,
+    flacOverrideResult]);
 
   useEffect(() => {
     cancelDuplicatePreparation();
@@ -716,6 +730,8 @@ export function App() {
     const playlists = configurationValue(configuration, "Playlists");
     const splitCueSheets = configurationValue(configuration, "SplitCueSheets");
     setConversionPreset("");
+    setFlacSession({});
+    setFlacSessionJson({});
     setOptions((current) => ({ ...current,
       ...configuredConvertDefaults(configuration),
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
@@ -914,10 +930,15 @@ export function App() {
         : "Choose an input directory before starting.");
       return;
     }
+    if (selectedOperation === "convert" && options.target === "flac" && flacOverrideResult.errors.length > 0) {
+      setErrorMessage(`Fix the FLAC settings for this run first: ${flacOverrideResult.errors.join(" ")}`);
+      return;
+    }
     const outputOverride = outputDirectory.trim() === configuredOutputDirectory.trim()
       ? "" : outputDirectory.trim();
     const parameters = operationParameters(
-      selectedOperation, inputPath.trim(), outputOverride, { ...options, reportPath }, tagIssueResolutions);
+      selectedOperation, inputPath.trim(), outputOverride, { ...options, reportPath }, tagIssueResolutions,
+      flacOverrideResult.overrides);
     const previewable = selectedOperation === "convert" || selectedOperation === "repair";
     const mode = previewable && !previewReady ? "preview" : "run";
     if (mode === "run" && isMutating(selectedOperation, parameters)) {
@@ -941,6 +962,8 @@ export function App() {
               (isLossyTarget(options.target) ? `ReplayGain: ${options.replayGain === "album" ? "track and album tags" : options.replayGain === "track" ? "track tags" : "off (source tags copied)"}\n` : "") +
               (isLossyTarget(options.target) ? `Cue sheets: ${options.splitCueSheets === true ? "split single-file albums into tracks" : "copy unchanged"}\n` : "") +
               (options.target === "mp3" ? `Embedded artwork: ${Number(options.maxArtworkSize) > 0 ? `resize to fit ${options.maxArtworkSize} px` : "keep original"}\n` : "") +
+              (options.target === "flac" && flacOverrideResult.changes.length > 0
+                ? `FLAC settings changed for this run only:\n${describeFlacOverrides(flacOverrideResult.changes).map((line) => `  ${line}`).join("\n")}\n` : "") +
               "\n"
             : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
@@ -1509,16 +1532,41 @@ export function App() {
                 </div>
                 {configurationSnapshot ? (
                   <>
-                    {configurationGroups[configurationTab].filter((key) => key in configurationDraft).map((key) => (
-                      <ConfigurationField
-                        key={key}
-                        name={key}
-                        value={configurationDraft[key]}
-                        textValue={configurationText[key] ?? ""}
-                        onValueChange={(value) => setConfigurationValue(key, value)}
-                        onTextChange={(value) => setConfigurationText((current) => ({ ...current, [key]: value }))}
-                      />
-                    ))}
+                    {configurationSections[configurationTab].map((section, index) => {
+                      const keys = section.keys.filter((key) => key in configurationDraft);
+                      if (section.keys.length > 0 && keys.length === 0) return null;
+                      const headingId = `configuration-section-${index}`;
+                      return (
+                        <section className="configuration-section" key={section.title ?? index}
+                          aria-labelledby={section.title ? headingId : undefined}>
+                          {section.title && <h4 id={headingId}>{section.title}</h4>}
+                          {(section.note || section.link) && (
+                            <p className="configuration-section-note">
+                              {section.note}
+                              {section.link && (
+                                <>
+                                  {section.note ? " " : ""}
+                                  <button type="button" className="link-button"
+                                    onClick={() => setConfigurationTab(section.link!.tab)}>
+                                    {section.link.label}
+                                  </button>
+                                </>
+                              )}
+                            </p>
+                          )}
+                          {keys.map((key) => (
+                            <ConfigurationField
+                              key={key}
+                              name={key}
+                              value={configurationDraft[key]}
+                              textValue={configurationText[key] ?? ""}
+                              onValueChange={(value) => setConfigurationValue(key, value)}
+                              onTextChange={(value) => setConfigurationText((current) => ({ ...current, [key]: value }))}
+                            />
+                          ))}
+                        </section>
+                      );
+                    })}
                     <div className="configuration-actions">
                       <button className="primary-button" onClick={() => void saveBackendConfiguration()} title={buttonHelp.saveBackend} type="button">
                         Validate and save backend settings
@@ -1723,6 +1771,18 @@ export function App() {
                   <CheckField label="Disable optional metadata sidecars" checked={options.noMetadataSidecar === true} onChange={(value) => setOption("noMetadataSidecar", value)} />
                 </div>
               )}
+              {selectedOperation === "convert" && options.target === "flac" && configurationSnapshot && (
+                <FlacSessionSettings
+                  configuration={configurationSnapshot.configuration}
+                  values={flacSession}
+                  text={flacSessionJson}
+                  changeCount={flacOverrideResult.changes.length}
+                  errors={flacOverrideResult.errors}
+                  onValueChange={(key, value) => setFlacSession((current) => ({ ...current, [key]: value }))}
+                  onTextChange={(key, value) => setFlacSessionJson((current) => ({ ...current, [key]: value }))}
+                  onReset={() => { setFlacSession({}); setFlacSessionJson({}); }}
+                />
+              )}
               {selectedOperation === "convert" && isLossyTarget(options.target) && (
                 <section className="tag-resolution">
                   <div className="section-heading">
@@ -1924,17 +1984,21 @@ function OptionList({ options, current }: { options: readonly ConfigurationOptio
 }
 
 function ConfigurationField({
-  name, value, textValue, onValueChange, onTextChange,
+  name, value, textValue, onValueChange, onTextChange, idPrefix = "config", showKey = true,
 }: {
   name: string;
   value: unknown;
   textValue: string;
   onValueChange: (value: unknown) => void;
   onTextChange: (value: string) => void;
+  idPrefix?: string;
+  showKey?: boolean;
 }) {
   const descriptor = (configurationFields as Record<string, ConfigurationFieldDescriptor | undefined>)[name];
   const help = descriptor?.help;
-  const id = `config-${name}`;
+  const label = fieldLabel(name);
+  const keyName = showKey ? name : undefined;
+  const id = `${idPrefix}-${name}`;
   const describedBy = help ? `${id}-help` : undefined;
   if (descriptor?.control === "modes") {
     return <ModeGroup id={id} name={name} descriptor={descriptor} value={value} onValueChange={onValueChange} />;
@@ -1942,7 +2006,7 @@ function ConfigurationField({
   if (descriptor?.control === "libraries") {
     return (
       <div className="configuration-field">
-        <FieldHeading id={id} label={name} help={help} />
+        <FieldHeading id={id} label={label} keyName={keyName} help={help} />
         <LibraryEditor value={value} onChange={onValueChange} />
       </div>
     );
@@ -1950,7 +2014,7 @@ function ConfigurationField({
   if (descriptor?.control === "json" || complexConfigurationKeys.has(name)) {
     return (
       <div className="field configuration-field">
-        <FieldHeading id={id} htmlFor={id} label={name} help={help} />
+        <FieldHeading id={id} htmlFor={id} label={label} keyName={keyName} help={help} />
         <textarea
           id={id}
           aria-describedby={describedBy}
@@ -1964,8 +2028,9 @@ function ConfigurationField({
   if (typeof value === "boolean") {
     return (
       <div className="check-row configuration-field">
-        <CheckField label={name} checked={value} describedBy={describedBy} onChange={(checked) => onValueChange(checked)} />
-        {help && <HelpTip id={`${id}-help`} label={name} text={help} />}
+        <CheckField label={label} checked={value} describedBy={describedBy} onChange={(checked) => onValueChange(checked)} />
+        {keyName && <small className="field-key">{keyName}</small>}
+        {help && <HelpTip id={`${id}-help`} label={label} text={help} />}
       </div>
     );
   }
@@ -1973,7 +2038,7 @@ function ConfigurationField({
     const current = typeof value === "string" || typeof value === "number" ? String(value) : "";
     return (
       <div className="field configuration-field">
-        <FieldHeading id={id} htmlFor={id} label={name} help={help} />
+        <FieldHeading id={id} htmlFor={id} label={label} keyName={keyName} help={help} />
         <select id={id} aria-describedby={describedBy} value={current}
           onChange={(event) => onValueChange(typeof value === "number" ? Number(event.target.value) : event.target.value)}>
           <OptionList options={descriptor.options} current={current} />
@@ -1984,7 +2049,7 @@ function ConfigurationField({
   if (typeof value === "number") {
     return (
       <div className="field configuration-field">
-        <FieldHeading id={id} htmlFor={id} label={name} help={help} />
+        <FieldHeading id={id} htmlFor={id} label={label} keyName={keyName} help={help} />
         <input
           id={id}
           aria-describedby={describedBy}
@@ -2000,7 +2065,7 @@ function ConfigurationField({
   }
   return (
     <div className="field configuration-field">
-      <FieldHeading id={id} htmlFor={id} label={name} help={help} />
+      <FieldHeading id={id} htmlFor={id} label={label} keyName={keyName} help={help} />
       <input
         id={id}
         aria-describedby={describedBy}
@@ -2008,6 +2073,67 @@ function ConfigurationField({
         onChange={(event) => onValueChange(event.target.value)}
       />
     </div>
+  );
+}
+
+function FlacSessionSettings({ configuration, values, text, changeCount, errors, onValueChange, onTextChange, onReset }: {
+  configuration: Record<string, unknown>;
+  values: Record<string, unknown>;
+  text: Record<string, string>;
+  changeCount: number;
+  errors: readonly string[];
+  onValueChange: (key: string, value: unknown) => void;
+  onTextChange: (key: string, value: string) => void;
+  onReset: () => void;
+}) {
+  const editedKeys = new Set([...Object.keys(values), ...Object.keys(text)]);
+  return (
+    <section className="session-settings" aria-labelledby="flac-session-title">
+      <div className="session-settings-heading">
+        <div>
+          <h3 id="flac-session-title">FLAC settings for this run</h3>
+          <p>
+            Each value starts from your saved FLAC settings. Changes here apply only to this run and are never
+            saved to the configuration.
+          </p>
+        </div>
+        <button type="button" className="quiet-button compact-button" disabled={editedKeys.size === 0} onClick={onReset}>
+          Use saved values
+        </button>
+      </div>
+      <p className="session-settings-status" role="status">
+        {changeCount === 0 ? "Using the saved FLAC settings." :
+          `${changeCount} ${changeCount === 1 ? "setting differs" : "settings differ"} from the saved configuration.`}
+      </p>
+      {errors.length > 0 && <p className="session-settings-error" role="alert">{errors.join(" ")}</p>}
+      {flacSessionSections.map((section) => {
+        const keys = section.keys.filter((key) => flacSessionValue(configuration, values, key) !== undefined);
+        if (keys.length === 0) return null;
+        const edited = keys.filter((key) => editedKeys.has(key)).length;
+        return (
+          <details className="session-group" key={section.title}>
+            <summary>
+              <span>{section.title}</span>
+              {edited > 0 && <small>{edited} edited</small>}
+            </summary>
+            <div className="session-group-fields">
+              {keys.map((key) => (
+                <ConfigurationField
+                  key={key}
+                  name={key}
+                  idPrefix="session"
+                  showKey={false}
+                  value={flacSessionValue(configuration, values, key)}
+                  textValue={flacSessionText(configuration, text, key)}
+                  onValueChange={(value) => onValueChange(key, value)}
+                  onTextChange={(value) => onTextChange(key, value)}
+                />
+              ))}
+            </div>
+          </details>
+        );
+      })}
+    </section>
   );
 }
 
@@ -2022,7 +2148,7 @@ function ModeGroup({ id, name, descriptor, value, onValueChange }: {
     ? value as Record<string, unknown> : {};
   return (
     <div className="configuration-field mode-group" role="group" aria-labelledby={`${id}-title`}>
-      <FieldHeading id={id} label={name} help={descriptor.help} />
+      <FieldHeading id={id} label={fieldLabel(name)} keyName={name} help={descriptor.help} />
       {descriptor.members?.map((member) => {
         const memberId = `${id}-${member.key}`;
         const selected = typeof current[member.key] === "string" ? current[member.key] as string : "";

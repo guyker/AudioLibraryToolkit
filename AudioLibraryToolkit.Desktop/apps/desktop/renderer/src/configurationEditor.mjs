@@ -1,8 +1,8 @@
 import { configurationGroups } from "./configurationFields.mjs";
 
 const fieldGroups = {
-  "Library & paths": "Library", Scanning: "Scan", Conversion: "Conversion", Repair: "Repair",
-  Duplicates: "Duplicates", Performance: "Performance", Logging: "Logging",
+  "Library & paths": "Library", Scanning: "Scan", Conversion: "Conversion", "Lossy output": "Conversion",
+  Repair: "Repair", Duplicates: "Duplicates", Performance: "Performance", Logging: "Logging",
 };
 export const configurationPaths = Object.fromEntries(Object.entries(configurationGroups).flatMap(
   ([group, keys]) => keys.map((key) => [key, key.startsWith("Tools.") ? key : `${fieldGroups[group]}.${key}`]),
@@ -20,7 +20,7 @@ export function configurationValue(configuration, key) {
 // Keys whose values are edited as JSON text instead of a scalar control.
 export const complexConfigurationKeys = new Set([
   "CatalogExtensions", "MetadataSidecars", "Tools.FFmpeg.Flac.ExtraEncoderOptions",
-  "Tools.FFmpeg.Mp3.ExtraEncoderOptions", "Presets",
+  "Tools.FFmpeg.Flac.Sources.ExtraFormats", "Tools.FFmpeg.Mp3.ExtraEncoderOptions", "Presets",
 ]);
 
 // Every loaded, created or saved snapshot must go through this one function so the draft and the JSON

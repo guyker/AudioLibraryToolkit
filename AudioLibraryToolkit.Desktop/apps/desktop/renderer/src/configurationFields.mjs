@@ -6,47 +6,83 @@ const off = { value: "off", label: "Off - skip this check" };
 const detect = { value: "detect", label: "Detect only - report findings" };
 const fix = { value: "fix", label: "Detect and fix" };
 
-export const configurationGroups = {
-  "Library & paths": ["OutDirectory", "MediaDirectoryList"],
-  Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
-    "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
-  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain", "SplitCueSheets", "Presets"],
-  Repair: ["RepairCategories"],
-  Duplicates: [
+// A settings tab is a list of sections. A section may have a title, a short note and a link to another tab.
+// Keys starting with `Tools.` are stored under that path; every other key lives under the tab's own prefix.
+const flac = (key) => `Tools.FFmpeg.Flac.${key}`;
+const resamplerKeys = (format) => ["Engine", "DitherMethod", "FilterSize", "PhaseShift", "LinearInterpolation",
+  "ExactRational", "Cutoff", "Precision"].map((key) => `Tools.FFmpeg.${format}.Resampler.${key}`);
+
+export const configurationSections = {
+  "Library & paths": [{ keys: ["OutDirectory", "MediaDirectoryList"] }],
+  Scanning: [
+    { title: "Scan defaults", keys: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions"] },
+    { title: "Large libraries", keys: ["AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"] },
+    { title: "Audio analysis", note: "Used by the analysis scan depth.",
+      keys: ["Tools.FFmpeg.Analysis.SilenceThresholdDbfs", "Tools.FFmpeg.Analysis.TruePeak"] },
+  ],
+  Conversion: [
+    { title: "Run behaviour", note: "These apply to every output format. Format-specific settings are on the " +
+      "FLAC output, Lossy output and FFmpeg tabs.", keys: ["ParallelJobs", "ContinueOnError", "Playlists"] },
+    { title: "Metadata sidecars", keys: ["MetadataSidecars"] },
+    { title: "Presets", keys: ["Presets"] },
+  ],
+  "FLAC output": [
+    { title: "Sample rate", note: "Resampler quality and dither are set on the FFmpeg tab.",
+      link: { tab: "FFmpeg", label: "Open FFmpeg settings" },
+      keys: [flac("SampleRateMode"), flac("SampleRateHz")] },
+    { title: "Bit depth", keys: [flac("BitDepthMode"), flac("BitsPerSample")] },
+    { title: "Channels", keys: ["Downmix", "MatrixEncoding", "CenterMixLevel", "SurroundMixLevel", "LfeMixLevel",
+      "AssumeLayout"].map((key) => flac(`Channels.${key}`)) },
+    { title: "Encoder", keys: [flac("CompressionLevel"), flac("Encoder.FrameSize"), flac("ExtraEncoderOptions")] },
+    { title: "Existing FLAC files", keys: [flac("ExistingFlac")] },
+    { title: "Sources and decoding", keys: ["Sources.ExtraFormats", "Sources.LossySources", "Sources.Hdcd",
+      "Sources.RemovePreEmphasis", "Sources.DsdSampleRateHz", "Sources.DsdGainDb", "Sources.DsdLowPassHz"].map(flac) },
+    { title: "Tags", keys: ["Tags.NormalizeKeys", "Tags.EncoderTag", "Tags.ReplayGain"].map(flac) },
+    { title: "Cue sheets", keys: [flac("Cue")] },
+    { title: "Artwork", keys: ["Artwork.MaxSize", "Artwork.JpegQuality", "Artwork.FrontCoverOnly",
+      "Artwork.EmbedFolderArt"].map(flac) },
+    { title: "Sidecars", note: "Original FLAC metadata files written next to converted audio are configured once " +
+      "for all formats.", link: { tab: "Conversion", label: "Open Conversion settings" }, keys: [] },
+  ],
+  "Lossy output": [
+    { title: "Lossy conversions", note: "Shared by MP3, Opus and AAC.",
+      keys: ["LossySources", "ReplayGain", "SplitCueSheets", "TagIssueResolution"] },
+    { title: "MP3", keys: ["SampleRateHz", "FallbackSampleRateHz", "VbrQuality", "MaxArtworkSize",
+      "ArtworkJpegQuality", "ExtraEncoderOptions"].map((key) => `Tools.FFmpeg.Mp3.${key}`) },
+    { title: "Opus", keys: ["BitrateKbps", "Vbr", "CompressionLevel"].map((key) => `Tools.FFmpeg.Opus.${key}`) },
+    { title: "AAC", keys: ["BitrateKbps", "SampleRateHz", "FallbackSampleRateHz"].map((key) => `Tools.FFmpeg.Aac.${key}`) },
+  ],
+  FFmpeg: [
+    { title: "Program", keys: ["Tools.FFmpeg.Executable"] },
+    { title: "Metadata probe", keys: ["Tools.FFmpeg.Probe.SizeBytes", "Tools.FFmpeg.Probe.AnalyzeDurationMicroseconds"] },
+    { title: "FLAC resampler", keys: resamplerKeys("Flac") },
+    { title: "MP3 resampler", keys: resamplerKeys("Mp3") },
+    { title: "Opus resampler", keys: resamplerKeys("Opus") },
+    { title: "AAC resampler", keys: resamplerKeys("Aac") },
+  ],
+  Repair: [{ keys: ["RepairCategories"] }],
+  Duplicates: [{ keys: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
     "DuplicateDurationToleranceSeconds", "DuplicateFuzzyNames",
     "DuplicateStripEditionText", "DuplicatePartialMatches", "DuplicatePartialMinCoverage",
-  ],
-  Performance: [
-    "UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers",
-  ],
-  Logging: ["LogLevel"],
-  "FFmpeg & formats": [
-    "Tools.FFmpeg.Executable", "Tools.FFmpeg.Flac.SampleRateHz", "Tools.FFmpeg.Flac.BitsPerSample",
-    "Tools.FFmpeg.Flac.CompressionLevel", "Tools.FFmpeg.Flac.ExtraEncoderOptions",
-    "Tools.FFmpeg.Mp3.SampleRateHz", "Tools.FFmpeg.Mp3.FallbackSampleRateHz",
-    "Tools.FFmpeg.Mp3.VbrQuality", "Tools.FFmpeg.Mp3.MaxArtworkSize", "Tools.FFmpeg.Mp3.ArtworkJpegQuality",
-    "Tools.FFmpeg.Mp3.ExtraEncoderOptions",
-    "Tools.FFmpeg.Opus.BitrateKbps", "Tools.FFmpeg.Opus.Vbr", "Tools.FFmpeg.Opus.CompressionLevel",
-    "Tools.FFmpeg.Aac.BitrateKbps", "Tools.FFmpeg.Aac.SampleRateHz", "Tools.FFmpeg.Aac.FallbackSampleRateHz",
-    ...["Flac", "Mp3", "Opus", "Aac"].flatMap((format) => [
-      "Engine", "DitherMethod", "FilterSize", "PhaseShift", "LinearInterpolation",
-      "ExactRational", "Cutoff", "Precision",
-    ].map((key) => `Tools.FFmpeg.${format}.Resampler.${key}`)),
-    "Tools.FFmpeg.Analysis.SilenceThresholdDbfs",
-    "Tools.FFmpeg.Analysis.TruePeak", "Tools.FFmpeg.Probe.SizeBytes",
-    "Tools.FFmpeg.Probe.AnalyzeDurationMicroseconds",
-  ],
+  ] }],
+  Performance: [{ keys: ["UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers"] }],
+  Logging: [{ keys: ["LogLevel"] }],
 };
+
+export const configurationGroups = Object.fromEntries(Object.entries(configurationSections)
+  .map(([tab, sections]) => [tab, sections.flatMap((section) => section.keys)]));
 
 export const configurationFields = {
   OutDirectory: {
+    label: "Output folder",
     control: "text",
     help: "Folder where the toolkit writes everything it generates: converted audio, scan and duplicate reports, " +
       "repair output and catalog databases. Required before any operation that produces output. Source libraries " +
       "are never written to, so choose a folder outside every library.",
   },
   MediaDirectoryList: {
+    label: "Source libraries",
     control: "libraries",
     help: "Edit every configured source library: name, folder and active state. The source selector lists all " +
       "entries; inactive entries are unavailable until enabled here. Blank names use the folder name. " +
@@ -304,18 +340,223 @@ Object.assign(configurationFields, {
       "choose its default. This does not disable full decoding or integrity verification.",
   },
   "Tools.FFmpeg.Executable": {
+    label: "FFmpeg executable",
     control: "text",
     help: "Use bundled, or an absolute FFmpeg executable path. No PATH lookup. An external override is warned " +
       "and checked for encoder/progress capabilities before any conversion output is created.",
   },
-  "Tools.FFmpeg.Flac.SampleRateHz": {
-    control: "number", min: 8000, max: 655350, step: 1,
-    help: "FLAC output sample rate in Hz (default 44100). Changing it resamples the signal; verification checks " +
-      "this exact rate before installation. Channel count is preserved.",
+  "Tools.FFmpeg.Flac.SampleRateMode": {
+    control: "select",
+    options: [
+      { value: "fixed", label: "fixed - convert every file to the rate below" },
+      { value: "keep", label: "keep - keep each file's own rate" },
+      { value: "cap", label: "cap - keep the rate, but never above the rate below" },
+      { value: "family", label: "family - stay in the 44.1 kHz or 48 kHz family" },
+    ],
+    help: "How the FLAC output sample rate is chosen. fixed (default): every file is resampled to the sample rate " +
+      "setting. keep: the source rate is preserved. cap: the source rate is preserved unless it is higher than the " +
+      "setting, which then becomes the limit. family: the file stays in its 44.1 kHz or 48 kHz family and gets the " +
+      "highest rate of that family not above the setting; sources outside both families keep their rate.",
   },
-  "Tools.FFmpeg.Flac.BitsPerSample": select(["16", "24"],
-    "FLAC output depth: 16 (default) or 24 bits. Bit-depth reduction uses the selected dithering. " +
-    "Increasing depth cannot recover precision absent in the source."),
+  "Tools.FFmpeg.Flac.SampleRateHz": {
+    label: "Sample rate (Hz)",
+    control: "number", min: 8000, max: 655350, step: 1,
+    help: "The rate in Hz that the sample-rate mode works from (default 44100). fixed: the exact output rate. " +
+      "cap and family: the highest rate allowed. keep: not used. A different output rate resamples the audio; " +
+      "verification checks the final rate before the file is installed. The channel count is preserved.",
+  },
+  "Tools.FFmpeg.Flac.BitDepthMode": {
+    control: "select",
+    options: [
+      { value: "fixed", label: "fixed - convert every file to the depth below" },
+      { value: "keep", label: "keep - keep 16/24-bit sources" },
+      { value: "cap", label: "cap - keep the depth, but never above the depth below" },
+    ],
+    help: "How the FLAC output bit depth is chosen. fixed (default): every file is written at the bit depth " +
+      "setting. keep: 16- and 24-bit sources keep their depth; 32-bit and floating-point sources become 24-bit. " +
+      "cap: the source depth is kept unless it is above the setting. Reducing the depth applies the dither " +
+      "method of the FLAC resampler.",
+  },
+  "Tools.FFmpeg.Flac.BitsPerSample": {
+    label: "Bit depth",
+    ...select(["16", "24"],
+      "The depth that the bit-depth mode works from: 16 (default) or 24 bits. fixed: the exact output depth. " +
+      "cap: the highest depth allowed. keep: not used. Increasing the depth cannot recover precision that the " +
+      "source does not contain."),
+  },
+  "Tools.FFmpeg.Flac.Channels.Downmix": {
+    control: "select",
+    options: [
+      { value: "keep", label: "keep - keep the source channel layout" },
+      { value: "stereo", label: "stereo - fold multichannel audio down to stereo" },
+    ],
+    help: "keep (default): every file keeps its channels. stereo: files with more than two channels are mixed " +
+      "down to stereo using the mix levels below; mono and stereo files are unchanged.",
+  },
+  "Tools.FFmpeg.Flac.Channels.MatrixEncoding": {
+    control: "select",
+    options: [
+      { value: "none", label: "none - plain stereo downmix" },
+      { value: "dolby", label: "dolby - Dolby Surround matrix" },
+      { value: "dplii", label: "dplii - Dolby Pro Logic II matrix" },
+    ],
+    help: "Only used when the downmix is stereo. none (default): a plain mix. dolby or dplii: the surround " +
+      "channels are matrix-encoded into the stereo pair so a surround decoder can recover them.",
+  },
+  "Tools.FFmpeg.Flac.Channels.CenterMixLevel": {
+    control: "number", min: 0, max: 1, step: "any",
+    help: "Gain of the centre channel in a stereo downmix, from 0 to 1 (default 0.707107, -3 dB). Only used when " +
+      "the downmix is stereo.",
+  },
+  "Tools.FFmpeg.Flac.Channels.SurroundMixLevel": {
+    control: "number", min: 0, max: 1, step: "any",
+    help: "Gain of the surround channels in a stereo downmix, from 0 to 1 (default 0.707107, -3 dB). Only used " +
+      "when the downmix is stereo.",
+  },
+  "Tools.FFmpeg.Flac.Channels.LfeMixLevel": {
+    control: "number", min: 0, max: 1, step: "any",
+    help: "Gain of the low-frequency effects channel in a stereo downmix, from 0 to 1 (default 0, the LFE channel " +
+      "is left out). Only used when the downmix is stereo.",
+  },
+  "Tools.FFmpeg.Flac.Channels.AssumeLayout": select(["auto", "mono", "stereo", "2.1", "3.0", "3.1", "4.0", "quad",
+    "4.1", "5.0", "5.1", "6.0", "6.1", "7.0", "7.1"],
+  "auto (default) trusts the layout stored in each file. Pick the layout the channels really are to relabel " +
+    "files whose layout is wrong or missing, for example a 6-channel rip stored without a layout. It applies " +
+    "only to files with that many channels; other files are unchanged."),
+  "Tools.FFmpeg.Flac.Encoder.FrameSize": {
+    label: "Block size (samples)",
+    control: "number", min: 0, max: 65535, step: 1,
+    help: "Samples per FLAC block. 0 (default) keeps FFmpeg's choice; otherwise 16-65535, typically 4096 or 4608.",
+  },
+  "Tools.FFmpeg.Flac.ExistingFlac": {
+    label: "Source files that are already FLAC",
+    control: "select",
+    options: [
+      { value: "reencode", label: "reencode - convert like any other source" },
+      { value: "copy-matching", label: "copy-matching - copy files that already match" },
+      { value: "keep-format", label: "keep-format - only recompress, keep rate, depth and channels" },
+    ],
+    help: "What happens to source files that already are FLAC. reencode (default): they are converted with the " +
+      "settings on this tab. copy-matching: a file whose rate, depth and channels already match, and that needs no " +
+      "other change, is copied instead of re-encoded (tag and ReplayGain settings still apply); other files are " +
+      "converted. keep-format: files are recompressed with the encoder settings but keep their own rate, depth " +
+      "and channels.",
+  },
+  "Tools.FFmpeg.Flac.Sources.ExtraFormats": {
+    label: "Additional lossless source formats",
+    control: "json",
+    help: "More lossless formats to accept as sources, beyond the ones a FLAC conversion already reads: a JSON " +
+      "array of lowercase extensions with a leading dot. Supported: .aif .aiff .aifc .tta .shn .tak .w64 .caf " +
+      ".rf64 .mlp .thd .mka. Every file is probed first; a file that cannot be read as lossless audio is " +
+      "copied as it is. Default []. Saving replaces the whole list.",
+  },
+  "Tools.FFmpeg.Flac.Sources.LossySources": {
+    label: "Lossy source files",
+    control: "select",
+    options: [
+      { value: "copy", label: "copy - copy lossy files unchanged" },
+      { value: "skip", label: "skip - leave lossy files out" },
+    ],
+    help: "What a FLAC conversion does with lossy audio such as MP3, AAC, Ogg Vorbis or Opus found in the source " +
+      "tree. copy (default): it is copied unchanged. skip: it is left out and listed in conversion-audit.json. " +
+      "Lossy audio is never transcoded to FLAC.",
+  },
+  "Tools.FFmpeg.Flac.Sources.Hdcd": {
+    label: "Decode HDCD",
+    control: "boolean",
+    help: "Decode HDCD-encoded 16-bit, 44.1 kHz stereo sources to their 20-bit audio, written as 24-bit FLAC. " +
+      "Only turn it on for discs known to be HDCD; other audio passes through unchanged. Default: off.",
+  },
+  "Tools.FFmpeg.Flac.Sources.RemovePreEmphasis": {
+    label: "Remove CD pre-emphasis",
+    control: "boolean",
+    help: "Apply CD de-emphasis to 44.1 kHz sources. Only turn it on for discs whose pre-emphasis flag is known to " +
+      "be set; applying it to other audio dulls the treble. Default: off.",
+  },
+  "Tools.FFmpeg.Flac.Sources.DsdSampleRateHz": {
+    label: "DSD sample rate (Hz)",
+    control: "number", min: 0, max: 705600, step: 1,
+    help: "PCM sample rate for DSD sources. 0 (default) follows the sample-rate mode; otherwise 8000-705600 Hz.",
+  },
+  "Tools.FFmpeg.Flac.Sources.DsdGainDb": {
+    label: "DSD gain (dB)",
+    control: "number", min: -24, max: 24, step: "any",
+    help: "Gain in dB applied to DSD sources, from -24 to 24 (default 0).",
+  },
+  "Tools.FFmpeg.Flac.Sources.DsdLowPassHz": {
+    label: "DSD low-pass (Hz)",
+    control: "number", min: 0, max: 96000, step: 1,
+    help: "Low-pass filter in Hz that removes the ultrasonic noise of DSD before the rate conversion. 0 (default) " +
+      "turns it off.",
+  },
+  "Tools.FFmpeg.Flac.Tags.NormalizeKeys": {
+    label: "Normalise tag names",
+    control: "boolean",
+    help: "Rename alias tag names (TRACK, DISC, ALBUM ARTIST, YEAR and similar) to the standard Vorbis names such " +
+      "as TRACKNUMBER, DISCNUMBER, ALBUMARTIST and DATE. Tag names are written in upper case. Default: off, " +
+      "tag names are kept as they are.",
+  },
+  "Tools.FFmpeg.Flac.Tags.EncoderTag": {
+    label: "Encoder tag",
+    control: "select",
+    options: [
+      { value: "keep", label: "keep - keep the encoder tag FFmpeg writes" },
+      { value: "remove", label: "remove - drop the encoder tag" },
+    ],
+    help: "keep (default): the ENCODER tag that FFmpeg generates stays. remove: it is dropped; a minimal FFmpeg " +
+      "vendor string remains in the file because the FLAC format requires one.",
+  },
+  "Tools.FFmpeg.Flac.Tags.ReplayGain": {
+    label: "ReplayGain tags",
+    control: "select",
+    options: [
+      { value: "keep", label: "keep - copy the existing tags" },
+      { value: "strip", label: "strip - remove the tags" },
+      { value: "track", label: "track - measure each track" },
+      { value: "album", label: "album - measure each track and its folder" },
+    ],
+    help: "keep (default): existing ReplayGain tags are copied as they are. strip: they are removed. track or " +
+      "album: they are measured again from the converted audio (ReplayGain 2.0, -18 LUFS); album also writes " +
+      "album gain and peak for the source folder. Use strip or a new measurement after a bit-depth or " +
+      "channel change.",
+  },
+  "Tools.FFmpeg.Flac.Cue": {
+    label: "Cue sheets",
+    control: "select",
+    options: [
+      { value: "keep", label: "keep - leave the .cue file beside the output" },
+      { value: "embed", label: "embed - also store the cue text in the file" },
+      { value: "split", label: "split - cut the image into one FLAC file per track" },
+    ],
+    help: "How a single-image album (one audio file plus a .cue sheet) is handled. keep (default): the image is " +
+      "converted as one file and the .cue is copied. embed: the cue text is also stored in the CUESHEET tag; " +
+      "the .cue is still copied. split: the image is cut into one tagged file per track named '01 - Title' " +
+      "and the .cue is not copied. Unreadable or multi-file sheets are reported and kept as normal files.",
+  },
+  "Tools.FFmpeg.Flac.Artwork.MaxSize": {
+    label: "Maximum picture size (pixels)",
+    control: "number", min: 0, max: 8192, step: 1,
+    help: "Scale embedded pictures larger than this many pixels (either side) to fit, keeping the aspect ratio. " +
+      "0 (default) keeps the original artwork bytes. Allowed: 0 or 64-8192.",
+  },
+  "Tools.FFmpeg.Flac.Artwork.JpegQuality": {
+    label: "Resized JPEG quality",
+    control: "number", min: 1, max: 31, step: 1,
+    help: "JPEG quality for resized artwork (FFmpeg mjpeg -q:v): 1 is best, 31 is smallest; default 2. PNG " +
+      "artwork stays PNG.",
+  },
+  "Tools.FFmpeg.Flac.Artwork.FrontCoverOnly": {
+    label: "Keep only the front cover",
+    control: "boolean",
+    help: "When a file has several embedded pictures, keep only the front cover (or the first picture if none is " +
+      "marked as the front cover). Default: off, all pictures are kept.",
+  },
+  "Tools.FFmpeg.Flac.Artwork.EmbedFolderArt": {
+    label: "Embed folder artwork",
+    control: "boolean",
+    help: "Embed a cover, folder, front or albumart image file from the album folder into tracks that have no " +
+      "embedded picture at all. Default: off.",
+  },
   "Tools.FFmpeg.Flac.CompressionLevel": {
     control: "number", min: -1, max: 12, step: 1,
     help: "FLAC compression level: -1 leaves FFmpeg's default unchanged; 0-12 selects an explicit level. " +
@@ -425,4 +666,18 @@ for (const format of ["Flac", "Mp3", "Opus", "Aac"]) {
       help: "soxr resampling precision in bits (15-33, default 20). Higher precision costs CPU time. " +
         "This option is not passed when the selected engine is swr." },
   });
+}
+
+const knownWords = { Flac: "FLAC", Mp3: "MP3", Aac: "AAC", Dsd: "DSD", Hdcd: "HDCD", Json: "JSON", Vbr: "VBR", Lfe: "LFE" };
+const unitWords = { Hz: "Hz", Kbps: "kbit/s", Bytes: "bytes", Seconds: "seconds", Microseconds: "microseconds",
+  Db: "dB", Dbfs: "dBFS" };
+
+// The name shown for a setting: its descriptor label, otherwise its last key segment in words.
+export function fieldLabel(key) {
+  const configured = configurationFields[key]?.label;
+  if (configured) return configured;
+  const tokens = key.split(".").at(-1).match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+\d*|\d+/g) ?? [key];
+  const unit = tokens.length > 1 && tokens.at(-1) in unitWords ? unitWords[tokens.pop()] : "";
+  const text = tokens.map((token, index) => knownWords[token] ?? (index === 0 ? token : token.toLowerCase())).join(" ");
+  return unit ? `${text} (${unit})` : text;
 }
