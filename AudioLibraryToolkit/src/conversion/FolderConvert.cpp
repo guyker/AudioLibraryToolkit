@@ -189,6 +189,18 @@ bool writeTextOutput(const fs::path& target, std::string_view contents, bool ove
     return MediaConversionTask::InstallOutputFile(temporary, target, overwrite);
 }
 
+// UTF-8 extended M3U with entries relative to the playlist folder; omitted targets are excluded.
+std::string playlistText(const std::vector<PlannedFileConversion>& tracks, const std::set<fs::path>& omitted)
+{
+    std::string text = "#EXTM3U\n";
+    for (const auto& track : tracks) {
+        if (omitted.contains(track.target)) continue;
+        text += CommonUtils::path_to_utf8(track.target.filename());
+        text += '\n';
+    }
+    return text;
+}
+
 struct FileAudit {
     const PlannedFileConversion* file;
     const char* kind;
@@ -207,10 +219,12 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         writer.Key(key);
         writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
     };
-    std::size_t installedAudio = 0, installedCompanions = 0, failed = 0;
+    std::size_t installedAudio = 0, installedCompanions = 0, installedPlaylists = 0, failed = 0;
     for (const auto& entry : files) {
         if (entry.status == "installed") {
-            if (std::string_view(entry.kind) == "audio") ++installedAudio;
+            const std::string_view kind(entry.kind);
+            if (kind == "audio") ++installedAudio;
+            else if (kind == "playlist") ++installedPlaylists;
             else ++installedCompanions;
         }
         else if (entry.status == "failed") {
@@ -229,6 +243,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("updateMode"); writer.Bool(plan.update);
     writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
     writer.Key("parallelJobs"); writer.Uint64(plan.workers);
+    writer.Key("playlists"); writer.Bool(plan.playlists);
     writer.Key("counts"); writer.StartObject();
     writer.Key("plannedAudio"); writer.Uint64(plan.audio.size());
     writer.Key("plannedCompanions"); writer.Uint64(plan.companions.size());
@@ -237,6 +252,9 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("failed"); writer.Uint64(failed);
     writer.Key("upToDateAudio"); writer.Uint64(plan.upToDateAudio.size());
     writer.Key("upToDateCompanions"); writer.Uint64(plan.upToDateCompanions.size());
+    writer.Key("plannedPlaylists"); writer.Uint64(plan.playlistFiles.size());
+    writer.Key("installedPlaylists"); writer.Uint64(installedPlaylists);
+    writer.Key("upToDatePlaylists"); writer.Uint64(plan.upToDatePlaylists.size());
     writer.Key("skippedAudio"); writer.Uint64(plan.skippedAudio.size());
     writer.Key("plannedDirectories"); writer.Uint64(plan.directories.size());
     writer.Key("skippedUnchangedDirectories"); writer.Uint64(plan.skippedDirectories.size());
@@ -541,6 +559,10 @@ void FolderConvert::ApplyTagIssueResolutions(FolderConversionPlan& plan, const M
         }
         return false;
     });
+    for (auto& playlist : plan.playlistFiles) {
+        std::erase_if(playlist.tracks, [&](const PlannedFileConversion& track) { return skipped.contains(track.source); });
+    }
+    std::erase_if(plan.playlistFiles, [](const PlannedPlaylist& playlist) { return playlist.tracks.empty(); });
 }
 
 int FolderConvert::PrepareConversion(
@@ -557,6 +579,7 @@ int FolderConvert::PrepareConversion(
         return -1;
     }
     plan.continueOnError = options.continueOnError.value_or(AppSettingsJson::AppSetting()->ContinueOnError);
+    plan.playlists = options.playlists.value_or(AppSettingsJson::AppSetting()->Playlists);
     const int jobs = options.jobs >= 0 ? options.jobs : AppSettingsJson::AppSetting()->ParallelJobs;
     if (jobs < 0 || jobs > 16) {
         spdlog::error("Parallel jobs must be 0 (automatic) or 1-16; got {}.", jobs);
@@ -850,6 +873,8 @@ int FolderConvert::PrepareConversion(
 
     ScopedPhaseProgress planning("Conversion planning",
         plan.directories.size() + audio.size() + companions.size(), "destinations", "", "conversion.planning");
+    // Playlists: audio destinations grouped by output folder.
+    std::map<fs::path, std::vector<PlannedFileConversion>> playlistTracks;
     for (const auto& directory : plan.directories) {
         planning.Advance();
         const auto canonical = fs::weakly_canonical(directory, ec);
@@ -897,6 +922,7 @@ int FolderConvert::PrepareConversion(
             (wantsSidecar && !preflight(FlacMetadata::SidecarPath(target, options.sidecarFormat), source, sidecarExisted))) {
             return -1;
         }
+        if (plan.playlists) playlistTracks[target.parent_path()].push_back({ source, target });
         bool replace = false;
         if (plan.update && (targetExisted || sidecarExisted)) {
             const bool current = targetExisted && isUpToDate(source, target, false) &&
@@ -948,6 +974,42 @@ int FolderConvert::PrepareConversion(
         }
         plan.companions.push_back({ entry.path(), target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
     }
+    for (auto& [folder, tracks] : playlistTracks) {
+        std::sort(tracks.begin(), tracks.end(), [](const auto& left, const auto& right) {
+            return left.target.filename() < right.target.filename();
+        });
+        auto name = folder.filename();
+        if (name.empty()) name = outputRoot.filename();
+        if (name.empty()) name = "playlist";
+        fs::path target = folder / name;
+        target += ".m3u8";
+        const auto canonicalTarget = fs::weakly_canonical(target, ec);
+        if (ec) {
+            spdlog::error("Cannot resolve playlist destination: {}", CommonUtils::path_to_utf8(target));
+            return -1;
+        }
+        if (plannedTargets.contains(canonicalTarget)) {
+            spdlog::warn("Playlist not written: '{}' is already a planned destination (for example a copied source playlist).",
+                CommonUtils::path_to_utf8(target));
+            continue;
+        }
+        const auto relativeFolder = folder.lexically_relative(outputRoot);
+        const fs::path sourceFolder = relativeFolder == "." ? inputRoot : inputRoot / relativeFolder;
+        bool existed = false;
+        if (!preflight(target, sourceFolder, existed)) return -1;
+        bool replace = false;
+        if (plan.update && existed) {
+            std::ifstream current(target, std::ios::binary);
+            const std::string contents{ std::istreambuf_iterator<char>(current), std::istreambuf_iterator<char>() };
+            if (current.is_open() && contents == playlistText(tracks, {})) {
+                plan.upToDatePlaylists.push_back(target);
+                continue;
+            }
+            replace = true;
+        }
+        plan.playlistFiles.push_back({ { sourceFolder, target,
+            makeTemporaryOutputPath(target, ++nextTemporaryId), replace }, std::move(tracks) });
+    }
     planning.Finish();
     return 0;
 }
@@ -995,10 +1057,10 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         return -1;
     }
     if (progress) progress->actualOutput = plan.output;
-    if (plan.audio.empty() && plan.directories.empty() && plan.companions.empty()) {
+    if (plan.audio.empty() && plan.directories.empty() && plan.companions.empty() && plan.playlistFiles.empty()) {
         if (plan.update) {
             spdlog::info("Update: all {} destinations are up to date; nothing to convert.",
-                plan.upToDateAudio.size() + plan.upToDateCompanions.size());
+                plan.upToDateAudio.size() + plan.upToDateCompanions.size() + plan.upToDatePlaylists.size());
             if (progress) progress->upToDate += plan.upToDateAudio.size() + plan.upToDateCompanions.size();
         }
         return 0;
@@ -1012,15 +1074,16 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         }
     }
     std::vector<FileAudit> files;
-    files.reserve(plan.audio.size() + plan.companions.size());
+    files.reserve(plan.audio.size() + plan.companions.size() + plan.playlistFiles.size());
     for (const auto& file : plan.audio) files.push_back({ &file, "audio" });
     for (const auto& file : plan.companions) files.push_back({ &file, "companion" });
+    for (const auto& playlist : plan.playlistFiles) files.push_back({ &playlist.file, "playlist" });
     PlatformUtils::ScopedCurrentDirectory outputDirectory;
     bool owned = false;
     if (!outputDirectory.EnterValidatedDirectory(plan.output, plan.input, true, &owned)) {
         return -1;
     }
-    const std::size_t totalFiles = plan.audio.size() + plan.companions.size();
+    const std::size_t totalFiles = plan.audio.size() + plan.companions.size() + plan.playlistFiles.size();
     spdlog::info("Conversion started: {} audio files, {} companion files, {} unchanged audio folders.",
         plan.audio.size(), plan.companions.size(), plan.skippedDirectories.size());
     std::unique_ptr<ScopedPhaseProgress> localProgress;
@@ -1356,6 +1419,40 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         overallProgress->Advance();
     }
 
+    // Playlists list the destinations that exist after this run; failed audio is omitted.
+    std::set<fs::path> failedTargets;
+    for (std::size_t index = 0; index < plan.audio.size(); ++index) {
+        if (files[index].status == "failed") failedTargets.insert(plan.audio[index].target);
+    }
+    for (const auto& playlist : plan.playlistFiles) {
+        auto& record = files[current++];
+        const auto relativeTarget = playlist.file.target.lexically_relative(plan.output);
+        if (relativeTarget.empty() || *relativeTarget.begin() == "..") {
+            spdlog::error("Playlist destination escaped the anchored library.");
+            return finish("IO");
+        }
+        const auto contents = playlistText(playlist.tracks, failedTargets);
+        if (contents == "#EXTM3U\n") {
+            record.status = "skipped";
+            spdlog::warn("Playlist not written; no audio in its folder converted: {}",
+                CommonUtils::path_to_utf8(relativeTarget));
+            overallProgress->Advance();
+            continue;
+        }
+        if (!writeTextOutput(anchoredOutputPath(relativeTarget, plan.output), contents,
+                plan.overwrite || playlist.file.replace)) {
+            recordFailure(record, "IO");
+            if (!firstFailure.empty()) return finish(firstFailure);
+            overallProgress->Advance();
+            continue;
+        }
+        record.status = "installed";
+        record.resources.entries.push_back({ PreservationAudit::Status::Preserved,
+            "playlist", "contents", "Playlist contents matched after writing, before installation.", false });
+        spdlog::debug("Wrote playlist: {}", CommonUtils::path_to_utf8(relativeTarget));
+        overallProgress->Advance();
+    }
+
     }
     catch (const fs::filesystem_error& error) {
         spdlog::error("Conversion filesystem failure: {}", error.what());
@@ -1370,7 +1467,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     ScopedPhaseProgress finalization("Conversion final verification", files.size(),
         "outputs verified", "", "conversion.finalization");
     for (auto& record : files) {
-        if (plan.continueOnError && record.status == "failed") {
+        if ((plan.continueOnError && record.status == "failed") || record.status == "skipped") {
             finalization.Advance();
             continue;
         }

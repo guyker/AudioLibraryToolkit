@@ -1,5 +1,5 @@
 {
-  "Version": "1.3.0",
+  "Version": "1.4.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -30,7 +30,9 @@
     // Concurrent audio encodes: 0 automatic (hardware threads, at most 8), or 1-16.
     "ParallelJobs": 0,
     // false stops at the first failed file; true records it and converts the rest.
-    "ContinueOnError": false
+    "ContinueOnError": false,
+    // true writes <folder name>.m3u8 (UTF-8, relative entries) in each output folder with converted audio.
+    "Playlists": false
   },
   "Repair": {
     // metadata/integrity: off, detect, fix; container/decode: off, detect.

@@ -237,6 +237,11 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             if (!getBool(params, "continueOnError", continueOnError, error)) return false;
             options.conversion.continueOnError = continueOnError;
         }
+        if (params.HasMember("playlists")) {
+            bool playlists = false;
+            if (!getBool(params, "playlists", playlists, error)) return false;
+            options.conversion.playlists = playlists;
+        }
         if (params.HasMember("jobs")) {
             if (!params["jobs"].IsInt() || params["jobs"].GetInt() < 0 ||
                 params["jobs"].GetInt() > 16) {

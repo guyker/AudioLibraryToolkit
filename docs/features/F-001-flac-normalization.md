@@ -33,7 +33,10 @@ list kept files as up to date. Audio is encoded by `ParallelJobs` workers (`--jo
 threads, at most 8). By default the first failed file stops the run; with `ContinueOnError` or `--continue-on-error`
 failed audio or companion files are recorded and the rest are converted, ending `completed-with-errors` with exit
 code 1.
-If planned destinations already exist, the console identifies the output folder and conflict count, explains that
+With `Playlists`, `--playlists` or worker `playlists`, each output folder receiving audio (planned or up to date) gets
+`<folder name>.m3u8` (the library root uses the output folder's name): `#EXTM3U` plus UTF-8 file names sorted by
+name, omitting tracks that failed. It is written through verify-then-install, kept when unchanged in update mode,
+skipped with a warning when a copied source file already uses that name, and not written when no track remains. the console identifies the output folder and conflict count, explains that
 it may contain previous run results, and suggests a different output root or explicit overwrite. Duplicate output
 paths from different source items are reported separately and cannot be fixed by overwrite. Full conflict paths
 are in the session log, not listed on the console (F-010). Unrelated files or an empty existing output folder alone

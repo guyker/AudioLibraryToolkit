@@ -170,6 +170,7 @@ function operationParameters(
         update: options.existingOutput === "update",
         jobs: Number(options.convertJobs),
         continueOnError: options.continueOnError === true,
+        playlists: options.playlists === true,
         noMetadataSidecar: options.noMetadataSidecar === true,
       };
     case "scan":
@@ -250,6 +251,7 @@ export function App() {
     existingOutput: "stop",
     convertJobs: 0,
     continueOnError: false,
+    playlists: false,
   });
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
@@ -660,9 +662,11 @@ export function App() {
     const quality = configurationValue(configuration, "Tools.FFmpeg.Mp3.VbrQuality");
     const convertJobs = configurationValue(configuration, "ParallelJobs");
     const continueOnError = configurationValue(configuration, "ContinueOnError");
+    const playlists = configurationValue(configuration, "Playlists");
     setOptions((current) => ({ ...current,
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
       ...(typeof continueOnError === "boolean" ? { continueOnError } : {}),
+      ...(typeof playlists === "boolean" ? { playlists } : {}),
       ...(typeof tier === "string" ? { tier } : {}),
       ...(typeof archive === "boolean" ? { archiveFlacMetadata: archive } : {}),
       ...(typeof quality === "number" ? { mp3Quality: quality } : {}),
@@ -876,7 +880,8 @@ export function App() {
           (usesConfiguredSources && repeatedSourceWarning ? `${repeatedSourceWarning}\n\n` : "") +
           (selectedOperation === "convert"
             ? `Existing output files: ${options.existingOutput === "update" ? "update (keep current, convert new and changed)" : options.existingOutput === "replace" ? "replace all" : "stop before writing"}\n` +
-              `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n\n`
+              `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n` +
+              `Folder playlists: ${options.playlists === true ? "write .m3u8" : "none"}\n\n`
             : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
       if (!accepted) return;
@@ -1601,6 +1606,7 @@ export function App() {
                     </select>
                   </label>
                   <CheckField label="Continue after a failed file" checked={options.continueOnError === true} onChange={(value) => setOption("continueOnError", value)} />
+                  <CheckField label="Write a playlist (.m3u8) in each album folder" checked={options.playlists === true} onChange={(value) => setOption("playlists", value)} />
                   <CheckField label="Disable optional metadata sidecars" checked={options.noMetadataSidecar === true} onChange={(value) => setOption("noMetadataSidecar", value)} />
                 </div>
               )}

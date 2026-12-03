@@ -365,7 +365,8 @@ See [F-007](../docs/features/F-007-configuration.md#ffmpeg-tuning) for every tun
 Desktop Settings exposes these groups and edits all source names, folders and active states; its operation source
 selector lists every entry and disables inactive ones. A changed operation output root is only a runtime override.
 The unused quality-metrics setting has been removed. `Conversion.ParallelJobs` (0-16, `0` automatic) and
-`Conversion.ContinueOnError` (default `false`) set conversion concurrency and failure handling.
+`Conversion.ContinueOnError` (default `false`) set conversion concurrency and failure handling;
+`Conversion.Playlists` (default `false`) writes a per-folder `.m3u8` playlist.
 
 **After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
 
@@ -447,7 +448,8 @@ Existing destinations cause an error unless `--overwrite` is
 specified; `--update` instead keeps destinations not older than their source (companions must also match in size)
 and replaces older ones, never deleting outputs whose source was removed. `--jobs N` (0-16) sets parallel encodes
 and `--continue-on-error` records failed files, converts the rest and exits 1 with audit status
-`completed-with-errors`. `scan` replaces the generated JSON output for that library only after a new scan completes. Incremental
+`completed-with-errors`. `--playlists` (or `Conversion.Playlists`) writes a UTF-8 `<folder>.m3u8` with relative
+entries in each output folder receiving audio; failed tracks are omitted. `scan` replaces the generated JSON output for that library only after a new scan completes. Incremental
 scans reuse metadata when file path, size, and modification time are unchanged; pass
 `--full-rescan` to force rereads. `--tier` accepts `catalog` (default), `integrity`, or `analysis`; configure the
 menu/default tier with `ScanTier`. `CatalogExtensions` selects accepted scan formats; only FLAC and MP3 are enabled

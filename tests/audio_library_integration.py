@@ -3630,6 +3630,42 @@ class ConversionTests(unittest.TestCase):
         self.assertTrue((destination / "corrupt.mp3").is_file())
         self.assertEqual(self.audit(destination)["status"], "completed")
 
+    def test_convert_playlists_list_converted_tracks_per_folder(self):
+        album = self.source / "Album Ä"
+        album.mkdir()
+        for name in ("b track.flac", "a track.flac"):
+            (album / name).write_bytes(self.fixture.read_bytes())
+        (album / "corrupt.flac").write_bytes(self.fixture.read_bytes()[:50])
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+        self.convert("--playlists", "--continue-on-error", success=False)
+        destination = self.destination()
+        playlist = destination / "Album Ä" / "Album Ä.m3u8"
+        self.assertEqual(playlist.read_text(encoding="utf-8"), "#EXTM3U\na track.mp3\nb track.mp3\n")
+        root_playlist = destination / f"{destination.name}.m3u8"
+        self.assertEqual(root_playlist.read_text(encoding="utf-8"), f"#EXTM3U\n{self.mp3().name}\n")
+        report = self.audit(destination)
+        self.assertTrue(report["playlists"])
+        self.assertEqual(report["counts"]["plannedPlaylists"], 2)
+        self.assertEqual(report["counts"]["installedPlaylists"], 2)
+        self.assertEqual(report["counts"]["installedCompanions"], 0)
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
+        (album / "corrupt.flac").write_bytes(self.fixture.read_bytes())
+        self.convert("--update", "--playlists")
+        self.assertEqual(playlist.read_text(encoding="utf-8"),
+                         "#EXTM3U\na track.mp3\nb track.mp3\ncorrupt.mp3\n")
+        report = self.audit(destination)
+        self.assertEqual(report["counts"]["upToDatePlaylists"], 1)
+        self.assertEqual(report["counts"]["installedPlaylists"], 1)
+
+        stamp = playlist.stat().st_mtime_ns
+        result = run(ARGS.converter, "convert", self.source, "--output-dir", self.output, "--config", self.config,
+                     "--to", "mp3", "--update", "--playlists",
+                     env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Update: all 6 destinations are up to date", result.stdout)
+        self.assertEqual(playlist.stat().st_mtime_ns, stamp)
+
     def test_menu_offers_update_when_existing_destinations_block(self):
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
         self.assertEqual(self.legacy(libraries, "1\nRUN\n").returncode, 0)

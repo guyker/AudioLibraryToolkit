@@ -12,7 +12,8 @@ denotes the library root. While running, a
 Reports also record `updateMode`, `continueOnError` and `parallelJobs`, the counts `failed`, `upToDateAudio` and
 `upToDateCompanions`, and `upToDate[]` (sources kept in update mode). In continue mode each failed file has
 `status: failed` with its `errorType`; the report `status` becomes `completed-with-errors`, the marker is removed and
-the folder is not renamed.
+the folder is not renamed. Reports record `playlists` and the counts `plannedPlaylists`, `installedPlaylists` and
+`upToDatePlaylists`; playlist files have `kind: playlist` (`status: skipped` when every track failed).
 For FLAC-to-MP3 conversion, TagLib writes mapped FLAC comments to ID3v2.4 and the audit reads the resulting ID3
 properties directly through TagLib, including repeated values and their key spellings; FFmpeg's flattened tag
 dictionary is not used for MP3 tag comparison. Unsupported FLAC metadata still requires a verified sidecar or a

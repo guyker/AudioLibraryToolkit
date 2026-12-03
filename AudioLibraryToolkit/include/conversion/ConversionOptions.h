@@ -65,4 +65,6 @@ struct ConversionOptions
     // Unset runtime choices use Conversion.ContinueOnError / Conversion.ParallelJobs.
     std::optional<bool> continueOnError{};
     int jobs{ -1 }; // -1 configured; 0 automatic; otherwise 1-16 parallel audio encodes.
+    // Unset uses Conversion.Playlists: write an .m3u8 per output folder containing audio.
+    std::optional<bool> playlists{};
 };

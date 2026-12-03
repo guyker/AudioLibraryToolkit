@@ -32,6 +32,13 @@ struct PlannedFileConversion {
     bool replace{ false };
 };
 
+// A generated per-folder playlist; file.source is the album source folder.
+struct PlannedPlaylist {
+    PlannedFileConversion file;
+    // Audio destinations in playlist order (planned and up-to-date); failed ones are omitted when written.
+    std::vector<PlannedFileConversion> tracks;
+};
+
 // A source subtree omitted from FLAC output because it contains audio but nothing to convert.
 struct SkippedDirectory {
     fs::path source;
@@ -53,9 +60,12 @@ struct FolderConversionPlan {
     bool update{ false };
     bool continueOnError{ false };
     std::size_t workers{ 1 };
+    bool playlists{ false };
     ConversionOptions options;
     std::vector<PlannedFileConversion> audio;
     std::vector<PlannedFileConversion> companions;
+    std::vector<PlannedPlaylist> playlistFiles;
+    std::vector<fs::path> upToDatePlaylists;
     std::vector<fs::path> directories;
     std::vector<SkippedDirectory> skippedDirectories;
     std::vector<fs::path> skippedAudio;

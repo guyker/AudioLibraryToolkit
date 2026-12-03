@@ -10,7 +10,7 @@ export const configurationGroups = {
   "Library & paths": ["OutDirectory", "MediaDirectoryList"],
   Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
     "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
-  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError"],
+  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists"],
   Repair: ["RepairCategories"],
   Duplicates: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
@@ -111,6 +111,12 @@ export const configurationFields = {
     help: "Off (default): a conversion stops at the first file that cannot be converted and keeps the incomplete " +
       "output for inspection. On: the failed file is recorded in conversion-audit.json and the remaining files are " +
       "still converted; the run then finishes as completed with errors. Missing or unreadable folders always stop.",
+  },
+  Playlists: {
+    control: "boolean",
+    help: "On: each output folder that receives converted audio also gets a playlist named after the folder " +
+      "(<folder>.m3u8, UTF-8) listing its tracks in file-name order. Tracks that fail are left out. Off (default): " +
+      "no playlists are written. A conversion can choose differently for one run.",
   },
   RepairCategories: {
     control: "modes",
