@@ -43,6 +43,7 @@ import { DuplicateIcon } from "./DuplicateIcon";
 import { HelpTip } from "./HelpTip";
 import { subscribeToLogs } from "./logStream.mjs";
 import { mapInSlices } from "./mapInSlices.mjs";
+import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
 
 type Screen = WorkerOperation | "settings";
 type RunState = "idle" | "running" | "succeeded" | "failed" | "cancelled";
@@ -145,6 +146,24 @@ function mediaLibraryPath(configuration: Record<string, unknown>): string {
 type ConvertTarget = "flac" | "mp3" | "opus" | "aac";
 
 const targetNames: Record<ConvertTarget, string> = { flac: "FLAC", mp3: "MP3", opus: "Opus", aac: "AAC" };
+
+// Convert-form values taken from the configuration; a preset falls back to these for settings it omits.
+function configuredConvertDefaults(configuration: Record<string, unknown>): Record<string, string | number> {
+  const quality = configurationValue(configuration, "Tools.FFmpeg.Mp3.VbrQuality");
+  const opusBitrate = configurationValue(configuration, "Tools.FFmpeg.Opus.BitrateKbps");
+  const aacBitrate = configurationValue(configuration, "Tools.FFmpeg.Aac.BitrateKbps");
+  const maxArtworkSize = configurationValue(configuration, "Tools.FFmpeg.Mp3.MaxArtworkSize");
+  const replayGain = configurationValue(configuration, "ReplayGain");
+  const lossySources = configurationValue(configuration, "LossySources");
+  return {
+    ...(typeof quality === "number" ? { mp3Quality: quality } : {}),
+    ...(typeof opusBitrate === "number" ? { opusBitrate } : {}),
+    ...(typeof aacBitrate === "number" ? { aacBitrate } : {}),
+    ...(typeof maxArtworkSize === "number" ? { maxArtworkSize } : {}),
+    ...(replayGain === "off" || replayGain === "track" || replayGain === "album" ? { replayGain } : {}),
+    ...(lossySources === "skip" || lossySources === "copy" || lossySources === "transcode" ? { lossySources } : {}),
+  };
+}
 
 function isLossyTarget(target: unknown): boolean {
   return target === "mp3" || target === "opus" || target === "aac";
@@ -271,6 +290,7 @@ export function App() {
     maxArtworkSize: 0,
     replayGain: "off",
   });
+  const [conversionPreset, setConversionPreset] = useState("");
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
   const [duplicateReport, setDuplicateReport] = useState<DuplicateReport | null>(null);
@@ -334,6 +354,7 @@ export function App() {
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
   const sourceRows = configuredLibraryRows(sourceLibraries);
+  const presets = conversionPresets(configurationValue(configurationSnapshot?.configuration ?? {}, "Presets"));
   const selectedRows = sourceRows.filter(({ key, library }) => library.mediaPath?.trim() &&
     (sourceOverrides[key] ?? library.isActive !== false));
   const selectedSources = selectedRows.map(({ library }) => library.mediaPath!);
@@ -618,7 +639,16 @@ export function App() {
   }
 
   function setOption(name: string, value: string | boolean | number) {
+    if (presetOptionKeys.has(name)) setConversionPreset("");
     setOptions((current) => ({ ...current, [name]: value }));
+  }
+
+  function chooseConversionPreset(name: string) {
+    setConversionPreset(name);
+    const preset = presets.find((candidate) => candidate.name === name);
+    if (!preset) return;
+    const configured = configuredConvertDefaults(configurationSnapshot?.configuration ?? {});
+    setOptions((current) => ({ ...current, ...presetFormOptions(preset, { ...current, ...configured }) }));
   }
 
   async function pickDirectory(setValue: (value: string) => void) {
@@ -677,27 +707,17 @@ export function App() {
     if (source) setAudioInputPath(source);
     const tier = configurationValue(configuration, "ScanTier");
     const archive = configurationValue(configuration, "ScanFlacMetadataArchives");
-    const quality = configurationValue(configuration, "Tools.FFmpeg.Mp3.VbrQuality");
     const convertJobs = configurationValue(configuration, "ParallelJobs");
     const continueOnError = configurationValue(configuration, "ContinueOnError");
     const playlists = configurationValue(configuration, "Playlists");
-    const lossySources = configurationValue(configuration, "LossySources");
-    const maxArtworkSize = configurationValue(configuration, "Tools.FFmpeg.Mp3.MaxArtworkSize");
-    const replayGain = configurationValue(configuration, "ReplayGain");
-    const opusBitrate = configurationValue(configuration, "Tools.FFmpeg.Opus.BitrateKbps");
-    const aacBitrate = configurationValue(configuration, "Tools.FFmpeg.Aac.BitrateKbps");
+    setConversionPreset("");
     setOptions((current) => ({ ...current,
-      ...(typeof opusBitrate === "number" ? { opusBitrate } : {}),
-      ...(typeof aacBitrate === "number" ? { aacBitrate } : {}),
-      ...(replayGain === "off" || replayGain === "track" || replayGain === "album" ? { replayGain } : {}),
-      ...(typeof maxArtworkSize === "number" ? { maxArtworkSize } : {}),
-      ...(lossySources === "skip" || lossySources === "copy" || lossySources === "transcode" ? { lossySources } : {}),
+      ...configuredConvertDefaults(configuration),
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
       ...(typeof continueOnError === "boolean" ? { continueOnError } : {}),
       ...(typeof playlists === "boolean" ? { playlists } : {}),
       ...(typeof tier === "string" ? { tier } : {}),
       ...(typeof archive === "boolean" ? { archiveFlacMetadata: archive } : {}),
-      ...(typeof quality === "number" ? { mp3Quality: quality } : {}),
     }));
     setConfigurationDraft(editor.draft);
     setConfigurationText(editor.text);
@@ -1608,6 +1628,15 @@ export function App() {
               )}
               {selectedOperation === "convert" && (
                 <div className="field-grid">
+                  {presets.length > 0 && (
+                    <label className="field">
+                      <span>Preset</span>
+                      <select value={conversionPreset} onChange={(event) => chooseConversionPreset(event.target.value)}>
+                        <option value="">Custom</option>
+                        {presets.map((preset) => <option value={preset.name} key={preset.name}>{preset.name} ({describePreset(preset)})</option>)}
+                      </select>
+                    </label>
+                  )}
                   <label className="field">
                     <span>Output format</span>
                     <select value={String(options.target)} onChange={(event) => setOption("target", event.target.value)}>

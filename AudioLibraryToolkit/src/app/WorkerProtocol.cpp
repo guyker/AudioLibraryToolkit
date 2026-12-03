@@ -214,6 +214,14 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
                 return false;
             }
         }
+        options.conversion.targetSpecified = params.HasMember("target");
+        if (params.HasMember("preset")) {
+            if (!getString(params, "preset", options.conversion.preset, true, error)) return false;
+            if (options.conversion.preset.empty()) {
+                error = "preset must be a non-empty configured preset name.";
+                return false;
+            }
+        }
         if (params.HasMember("bitrate")) {
             if (!params["bitrate"].IsInt() || params["bitrate"].GetInt() < 6 ||
                 params["bitrate"].GetInt() > 512) {

@@ -117,9 +117,11 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     auto* bitrate = convert->add_option("--bitrate", options.conversion.bitrate,
         "Opus (6-510) or AAC (32-512) bitrate in kbps. Defaults to Tools.FFmpeg.Opus/Aac.BitrateKbps.")
         ->check(CLI::Range(6, 512));
-    quality->needs(target);
-    downmix->needs(target);
-    bitrate->needs(target);
+    auto* preset = convert->add_option("--preset", options.conversion.preset,
+        "Apply a named Conversion.Presets entry (target, quality or bitrate, ReplayGain, ...); explicit options override it.")
+        ->check([](const std::string& value) {
+            return value.empty() ? "preset name must not be empty" : std::string{};
+        });
     convert->add_option("input-dir", options.inputPath,
         "Directory tree to convert (FLAC, APE, DSF, DFF, DSD, WV, WAV, M2TS, and M4A).")
         ->required()
@@ -175,26 +177,35 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "FLAC output: supported inputs become 16-bit/44.1 kHz FLAC with triangular dithering and mapped tags/pictures. Every other regular file in a written folder, including unsupported audio, is copied unchanged, as are folders without audio. A folder subtree containing audio but nothing to convert is skipped and listed in conversion-audit.json; a library without conversions writes only that report. Directory links and unsupported filesystem entries fail instead of being silently omitted. Native FLAC inputs also retain original metadata in .flac.flac-metadata (binary) or .flac.flac-metadata.json sidecars, per MetadataSidecars; source technical fields do not describe the converted audio. MP3 output: FLAC and other lossless inputs (PCM, ALAC, APE, WavPack, TTA, DSD); lossy inputs follow --lossy-sources/LossySources (skip by default). libmp3lame VBR quality 0 by default, ID3v2.4 tags/artwork, an original FLAC metadata sidecar for FLAC inputs (per MetadataSidecars) and unchanged non-audio companion files. MP3 retains 44.1/48 kHz; other accepted rates become 48 kHz. Multichannel MP3 requires --downmix-to-stereo. Converted audio requires verified source depth >=16 and rate >=44100 Hz. Paths are preserved under a separate output directory; sources are never replaced. Existing destinations fail unless --overwrite (replace all) or --update (keep up-to-date files, replace outdated ones) is supplied. By default the run stops at the first failed file and keeps completed outputs; --continue-on-error records failures in conversion-audit.json and converts the rest. Audio files are encoded in parallel (--jobs, ParallelJobs). --playlists writes a UTF-8 <folder>.m3u8 of the converted tracks in each output folder. --replaygain track|album writes ReplayGain 2.0 tags to converted MP3s; --update does not retag up-to-date files (use --overwrite).",
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\"\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\" --update --jobs 4 --continue-on-error\n"
+        "  AudioLibraryToolkit convert \"D:\\Music\" --preset portable-mp3 --output-dir \"E:\\Converted\"\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --config \"D:\\settings\\config.json\""));
-    convert->callback([&options, &targetFormat, quality, downmix, replayGain, bitrate] {
+    convert->callback([&options, &targetFormat, target, preset, quality, downmix, replayGain, bitrate] {
         ParseAudioTarget(targetFormat, options.conversion.target);
-        const auto target = options.conversion.target;
-        if (quality->count() && target != AudioTarget::Mp3) {
+        options.conversion.targetSpecified = target->count() > 0;
+        options.action = CommandAction::Convert;
+        if (!target->count() && (quality->count() || downmix->count() || bitrate->count() || replayGain->count())) {
+            if (!preset->count()) {
+                throw CLI::ValidationError(
+                    "--mp3-quality, --downmix-to-stereo, --bitrate and --replaygain require --to or --preset");
+            }
+            return; // Validated against the preset's target once the configuration is loaded.
+        }
+        const auto selected = options.conversion.target;
+        if (quality->count() && selected != AudioTarget::Mp3) {
             throw CLI::ValidationError("--mp3-quality requires --to mp3");
         }
-        if ((downmix->count() || replayGain->count()) && !IsLossyTarget(target)) {
+        if ((downmix->count() || replayGain->count()) && !IsLossyTarget(selected)) {
             throw CLI::ValidationError("--downmix-to-stereo and --replaygain require --to mp3, opus or aac");
         }
         if (bitrate->count()) {
-            if (target != AudioTarget::Opus && target != AudioTarget::Aac) {
+            if (selected != AudioTarget::Opus && selected != AudioTarget::Aac) {
                 throw CLI::ValidationError("--bitrate requires --to opus or --to aac");
             }
-            if ((target == AudioTarget::Opus && options.conversion.bitrate > 510) ||
-                (target == AudioTarget::Aac && options.conversion.bitrate < 32)) {
+            if ((selected == AudioTarget::Opus && options.conversion.bitrate > 510) ||
+                (selected == AudioTarget::Aac && options.conversion.bitrate < 32)) {
                 throw CLI::ValidationError("--bitrate is outside the target range (Opus 6-510, AAC 32-512 kbps)");
             }
         }
-        options.action = CommandAction::Convert;
     });
 
     auto* repair = app.add_subcommand("repair",

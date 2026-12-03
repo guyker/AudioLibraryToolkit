@@ -148,7 +148,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.8.0";
+	static constexpr const char* ConfigVersion = "1.9.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -182,6 +182,17 @@ struct AppSettingsJson
 	bool Playlists{ false }; // write <folder>.m3u8 in each converted output folder
 	std::string LossySources{ "skip" }; // lossy targets: skip, copy or transcode lossy sources
 	std::string ReplayGain{ "off" }; // lossy targets: off, track or album ReplayGain 2.0 tags
+	// Named run defaults (convert --preset / worker preset); explicit run choices take precedence.
+	std::vector<ConversionPreset> Presets{
+		{ "portable-mp3", AudioTarget::Mp3, 2, std::nullopt, 600, true, ReplayGainMode::Album, std::nullopt },
+		{ "phone-opus", AudioTarget::Opus, std::nullopt, 128, std::nullopt, true, ReplayGainMode::Album, std::nullopt },
+		{ "apple-aac", AudioTarget::Aac, std::nullopt, 256, std::nullopt, std::nullopt, ReplayGainMode::Album, std::nullopt },
+	};
+	const ConversionPreset* FindPreset(std::string_view name) const
+	{
+		for (const auto& preset : Presets) if (preset.Name == name) return &preset;
+		return nullptr;
+	}
 	std::vector<std::string> CatalogExtensions{ ".flac", ".mp3" };
 	double DuplicateDurationToleranceSeconds{ 2.0 }; // minimum absolute duplicate duration tolerance
 	bool DuplicateFuzzyNames{ false };

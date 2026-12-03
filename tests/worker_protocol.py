@@ -439,6 +439,12 @@ def main():
         assert cleared["configuration"]["Tools"]["FFmpeg"]["Mp3"]["ExtraEncoderOptions"] == {}
         assert cleared["configuration"]["Tools"]["FFmpeg"]["Mp3"]["VbrQuality"] == 4
 
+        # A preset set is replaced as a whole; removed presets must not survive or be merged back.
+        only_preset = {"car": {"Target": "mp3", "Mp3Quality": 2}}
+        _, presets_saved = save_patch(nested_config, cleared["revision"], {"Presets": only_preset}, "presets-save")
+        assert presets_saved["status"] == "succeeded", presets_saved
+        assert read_snapshot(nested_config, "presets-read")["configuration"]["Conversion"]["Presets"] == only_preset
+
         # Members and objects missing from the file are added with the file's own layout.
         sparse_config = root / "sparse.json"
         sparse_config.write_text('{ "OutDirectory": "old-output" }\n', encoding="utf-8")

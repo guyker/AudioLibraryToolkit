@@ -48,6 +48,8 @@ older ones; it cannot be combined with `overwrite`. `jobs` sets concurrent encod
 `replayGain` (`off`|`track`|`album`, lossy targets only; invalid values are rejected) defaults to `ReplayGain`.
 `maxArtworkSize` (integer 0 or 64-8192, MP3 only) scales larger embedded pictures to fit and defaults to
 `Tools.FFmpeg.Mp3.MaxArtworkSize`; 0 keeps original artwork.
+`preset` (string) names a `Conversion.Presets` entry. It fills only the options the request omits, including
+`target`; an explicit `target` different from the preset's, or an unknown preset name, fails the request.
 `bitrate` defaults to `Tools.FFmpeg.Opus.BitrateKbps` or `Tools.FFmpeg.Aac.BitrateKbps` and is rejected for FLAC/MP3.
 A run that finishes with recorded failures reports `completed.status` `failed` (exit code 1) while its verified
 outputs stay installed; `conversion-audit.json` has `status: completed-with-errors` and lists each failed file.

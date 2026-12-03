@@ -208,4 +208,53 @@ struct ConversionOptions
     // Opus/AAC kbps; -1 uses the target profile's BitrateKbps (resolved by PrepareConversion).
     // Kept last so positional initializers of the leading members stay valid.
     int bitrate{ -1 };
+    // Conversion.Presets entry to apply; empty for none. targetSpecified is false when the run
+    // left the target to the preset (CLI without --to, worker without target).
+    std::string preset{};
+    bool targetSpecified{ true };
 };
+
+// Named run defaults from Conversion.Presets. Unset members leave the configured defaults in place.
+struct ConversionPreset
+{
+    std::string Name;
+    AudioTarget Target{ AudioTarget::Flac };
+    std::optional<int> Mp3Quality{};
+    std::optional<int> BitrateKbps{};
+    std::optional<int> MaxArtworkSize{};
+    std::optional<bool> DownmixToStereo{};
+    std::optional<ReplayGainMode> ReplayGain{};
+    std::optional<LossySourcePolicy> LossySources{};
+};
+
+// Fills the run choices the caller left unset from the preset; explicit choices win. A run that
+// names a different target than the preset is rejected rather than silently mixing settings.
+inline bool ApplyConversionPreset(const ConversionPreset& preset, ConversionOptions& options, std::string& error)
+{
+    if (options.targetSpecified && options.target != preset.Target) {
+        error = "Preset '" + preset.Name + "' converts to " + AudioTargetKey(preset.Target) +
+            "; omit the target or choose " + AudioTargetKey(preset.Target) + ".";
+        return false;
+    }
+    options.target = preset.Target;
+    options.targetSpecified = true;
+    if (options.mp3Quality == -1 && preset.Mp3Quality) options.mp3Quality = *preset.Mp3Quality;
+    if (options.bitrate == -1 && preset.BitrateKbps) options.bitrate = *preset.BitrateKbps;
+    if (!options.maxArtworkSize && preset.MaxArtworkSize) options.maxArtworkSize = preset.MaxArtworkSize;
+    if (!options.replayGain && preset.ReplayGain) options.replayGain = preset.ReplayGain;
+    if (!options.lossySources && preset.LossySources) options.lossySources = preset.LossySources;
+    if (preset.DownmixToStereo.value_or(false)) options.downmixToStereo = true;
+    if (options.mp3Quality != -1 && options.target != AudioTarget::Mp3) {
+        error = "An MP3 quality applies only to MP3 output.";
+        return false;
+    }
+    if (options.downmixToStereo && !IsLossyTarget(options.target)) {
+        error = "Downmixing to stereo applies only to lossy targets.";
+        return false;
+    }
+    if (options.replayGain.value_or(ReplayGainMode::Off) != ReplayGainMode::Off && !IsLossyTarget(options.target)) {
+        error = "ReplayGain tagging applies only to lossy targets.";
+        return false;
+    }
+    return true;
+}

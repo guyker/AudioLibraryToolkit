@@ -433,7 +433,7 @@ class ConversionTests(unittest.TestCase):
         env = os.environ.copy()
         env["LOCALAPPDATA"] = str(self.work / "local-app-data")
         result = run(ARGS.converter, "convert", self.source, "--output-dir", self.output,
-                     "--config", config or self.config, "--to", target, *extra, env=env)
+                     "--config", config or self.config, *(("--to", target) if target else ()), *extra, env=env)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
         self.assertNotIn("Completion summary:", result.stdout)
@@ -3820,6 +3820,41 @@ class ConversionTests(unittest.TestCase):
                 ("opus", ("--mp3-quality", "2"), "--mp3-quality requires --to mp3")):
             result = self.convert(*arguments, target=target, success=False)
             self.assertIn(message, result.stdout + result.stderr)
+
+    def test_conversion_presets_fill_unset_options_and_reject_conflicts(self):
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings["Presets"] = {
+            "small-opus": {"Target": "opus", "BitrateKbps": 64, "ReplayGain": "track", "LossySources": "copy"},
+            "lossless": {"Target": "flac"},
+        }
+        config = self.work / "preset-config.json"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+
+        result = self.convert("--preset", "small-opus", target=None, config=config)
+        self.assertIn("Conversion preset 'small-opus' (opus)", result.stdout + result.stderr)
+        report = self.audit(self.destination("opus"))
+        self.assertEqual((report["target"], report["bitrateKbps"], report["replayGain"], report["lossySources"]),
+                         ("Opus", 64, "track", "copy"))
+
+        self.convert("--preset", "small-opus", "--bitrate", "96", "--replaygain", "off", "--overwrite",
+                     target="opus", config=config)
+        report = self.audit(self.destination("opus"))
+        self.assertEqual((report["bitrateKbps"], report["replayGain"]), (96, "off"))
+
+        for arguments, target, message in (
+                (("--preset", "small-opus"), "aac", "Preset 'small-opus' converts to opus"),
+                (("--preset", "missing"), None, "unknown preset 'missing'. Configured presets: small-opus, lossless"),
+                (("--preset", "lossless", "--bitrate", "96"), None, "A bitrate applies only to Opus and AAC"),
+                (("--bitrate", "96"), None, "require --to or --preset")):
+            with self.subTest(arguments=arguments):
+                result = self.convert(*arguments, target=target, config=config, success=False)
+                self.assertIn(message, result.stdout + result.stderr)
+        self.assertFalse(self.destination("aac").exists())
+
+        settings["Presets"] = {"bad": {"Target": "flac", "BitrateKbps": 64}}
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        result = self.convert(target="flac", config=config, success=False)
+        self.assertIn("Presets.bad.BitrateKbps applies only to Target opus or aac", result.stdout + result.stderr)
 
     def picture_payloads(self, path):
         info = self.probe(path)

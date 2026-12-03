@@ -10,7 +10,7 @@ export const configurationGroups = {
   "Library & paths": ["OutDirectory", "MediaDirectoryList"],
   Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
     "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
-  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain"],
+  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain", "Presets"],
   Repair: ["RepairCategories"],
   Duplicates: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
@@ -127,12 +127,12 @@ export const configurationFields = {
     options: [
       { value: "skip", label: "skip - leave lossy sources out" },
       { value: "copy", label: "copy - copy lossy sources unchanged" },
-      { value: "transcode", label: "transcode - re-encode lossy sources to MP3" },
+      { value: "transcode", label: "transcode - re-encode lossy sources" },
     ],
-    help: "What an MP3 conversion does with lossy source audio such as AAC, MP3, Ogg Vorbis or Opus. skip " +
+    help: "What an MP3, Opus or AAC conversion does with lossy source audio such as AAC, MP3, Ogg Vorbis or Opus. skip " +
       "(default): it is left out and listed in conversion-audit.json. copy: it is copied unchanged so the album " +
-      "stays complete. transcode: it is re-encoded to MP3, which loses some further quality; files that are " +
-      "already MP3 are copied instead. Lossless sources are always converted. A conversion can choose " +
+      "stays complete. transcode: it is re-encoded to the output format, which loses some further quality; files " +
+      "already in that format are copied instead. Lossless sources are always converted. A conversion can choose " +
       "differently for one run.",
   },
   ReplayGain: {
@@ -142,11 +142,19 @@ export const configurationFields = {
       { value: "track", label: "track - measure each track" },
       { value: "album", label: "album - measure each track and its folder" },
     ],
-    help: "Loudness tags written to converted MP3 files, measured from the source audio (ReplayGain 2.0, " +
-      "-18 LUFS reference). off (default): source ReplayGain tags are copied as they are. track: each file gets " +
+    help: "Loudness tags written to converted MP3, Opus and AAC files, measured from the source audio (ReplayGain " +
+      "2.0, -18 LUFS reference; Opus files get the equivalent R128 gain tags). off (default): source ReplayGain tags are copied as they are. track: each file gets " +
       "track gain and peak. album: each file also gets album gain and peak for its source folder. Measured tags " +
       "replace any in the source. Updating keeps up-to-date files unchanged; replace all outputs to retag them. " +
       "A conversion can choose differently for one run.",
+  },
+  Presets: {
+    control: "json",
+    help: "Named conversion settings you can pick in the conversion form or with convert --preset (JSON object of " +
+      "name -> settings). Each preset needs Target (\"flac\", \"mp3\", \"opus\" or \"aac\") and may set Mp3Quality " +
+      "(0-9, MP3), BitrateKbps (Opus 6-510, AAC 32-512), MaxArtworkSize (0 or 64-8192, MP3), DownmixToStereo, " +
+      "ReplayGain and LossySources (lossy targets). A preset fills only the settings a run does not choose itself. " +
+      "Names use letters, digits, '-', '_' and '.'. An empty object removes all presets.",
   },
   RepairCategories: {
     control: "modes",

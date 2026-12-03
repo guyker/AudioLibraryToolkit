@@ -148,6 +148,22 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 return 1;
             }
             auto conversion = options.conversion;
+            if (!conversion.preset.empty()) {
+                const auto* preset = settings->FindPreset(conversion.preset);
+                if (!preset) {
+                    std::string names;
+                    for (const auto& configured : settings->Presets) {
+                        names += (names.empty() ? "" : ", ") + configured.Name;
+                    }
+                    return configurationFailure("Configuration error: unknown preset '" + conversion.preset +
+                        "'. Configured presets: " + (names.empty() ? "none" : names) + ".");
+                }
+                std::string presetError;
+                if (!ApplyConversionPreset(*preset, conversion, presetError)) {
+                    return configurationFailure("Configuration error: " + presetError);
+                }
+                spdlog::info("Conversion preset '{}' ({}).", preset->Name, AudioTargetKey(preset->Target));
+            }
             std::string sidecarError;
             const auto sidecarFormat = settings->MetadataSidecars.Resolve(
                 conversion.target, options.noMetadataSidecar, sidecarError);
@@ -162,7 +178,9 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                         options.overwrite, conversion, plan) != 0) {
                     return 1;
                 }
-                std::cout << "Conversion preview:\n"
+                std::cout << "Conversion preview:\n";
+                if (!conversion.preset.empty()) std::cout << "  Preset: " << conversion.preset << '\n';
+                std::cout
                     << "  Source: " << pathToUtf8(plan.input) << '\n'
                     << "  Output: " << pathToUtf8(plan.output) << '\n'
                     << "  Audio conversions: " << plan.audio.size() << '\n'

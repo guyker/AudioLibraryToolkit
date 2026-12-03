@@ -45,6 +45,11 @@ target profile (`Tools.FFmpeg.Opus`/`Aac.BitrateKbps`) or `--bitrate`/worker `bi
 channels) unless downmixed. Tags and pictures are written by TagLib; Opus pictures never pass through FFmpeg because
 the Ogg muxer rejects picture streams. Opus gain uses R128 tags (K-092). Artwork resizing remains MP3-only.
 
+**Conversion presets.** `Conversion.Presets` names reusable bundles of a target and its options. `--preset` or worker
+`preset` fills only the run options left unset, so explicit options win; a conflicting explicit target or an unknown
+name is rejected before any work. The Desktop Convert page pre-fills its form from a chosen preset and sends the
+resulting explicit options.
+
 **Tag issues.** Preparation detects tag issues that MP3 cannot carry unchanged: empty values, numeric (ID3v1) genres,
 values containing NUL, FLAC-only blocks (application, cuesheet, seektable, reserved) and ReplayGain tags. Empty
 values and FLAC-only blocks are not reported when a verified sidecar is enabled. Each issue type offers choices with
@@ -64,6 +69,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
   `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
 - Menu option 6 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToMP3` (prompts in `app/AudioLibraryToolkitMain.cpp#ConfigureManualMp3`)
 - `AudioLibraryToolkit convert <input> --to opus|aac [--bitrate N]` (same remaining options).
+- `AudioLibraryToolkit convert <input> --preset <name>` (`Conversion.Presets`; explicit options win).
 - Worker `convert` with `target: "mp3"`, `"opus"` or `"aac"` → `app/WorkerProtocol.cpp#makeOptions` → `app/ApplicationServices.cpp#ApplicationServices::Run` (F-012).
 - `include/conversion/ConversionOptions.h#ConversionOptions`, `conversion/MediaConversionTask.cpp#conversionArguments`,
   `metadata/FlacMetadata.cpp#FlacMetadata::Save`, `metadata/Mp3TagMetadata.cpp#Mp3TagMetadata::WriteFromSource`,
@@ -108,6 +114,8 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
       (`test_mp3_max_artwork_size_resizes_only_oversized_pictures`).
 - [x] `--replaygain album` writes track and album gain/peak matching FFmpeg `ebur128` within 0.1 dB and replaces a
       stale source tag (`test_mp3_replaygain_album_tags_match_ebur128`).
+- [x] `--preset` fills only unset options, an explicit option wins and a conflicting `--to` or unknown preset is
+  rejected (`test_conversion_presets_fill_unset_options_and_reject_conflicts`).
 - [ ] 5.1 source without downmix fails; with downmix produces stereo.
 - [ ] `--mp3-quality 10` is rejected by the CLI (`app/CommandLine.cpp#ParseCommandLine`).
 

@@ -1,5 +1,5 @@
 {
-  "Version": "1.8.0",
+  "Version": "1.9.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -38,7 +38,16 @@
     // MP3, Opus and AAC output of lossy sources (for example AAC, MP3, Ogg): skip, copy unchanged, or transcode
     // (sources already in the target codec are copied, never re-encoded).
     "LossySources": "skip",
-    "ReplayGain": "off"
+    // Lossy targets: off, track, or album (one gain per source folder) ReplayGain 2.0 tags (Opus: R128 gain tags).
+    "ReplayGain": "off",
+    // Named presets for convert --preset / the Desktop preset list. Each needs Target (flac, mp3, opus, aac) and may set
+    // Mp3Quality (mp3), BitrateKbps (opus 6-510, aac 32-512), MaxArtworkSize (mp3), DownmixToStereo, ReplayGain and
+    // LossySources (lossy targets). A preset fills only values the run does not set; replaces these defaults when present.
+    "Presets": {
+      "portable-mp3": { "Target": "mp3", "Mp3Quality": 2, "MaxArtworkSize": 600, "DownmixToStereo": true, "ReplayGain": "album" },
+      "phone-opus": { "Target": "opus", "BitrateKbps": 128, "DownmixToStereo": true, "ReplayGain": "album" },
+      "apple-aac": { "Target": "aac", "BitrateKbps": 256, "ReplayGain": "album" }
+    }
   },
   "Repair": {
     // metadata/integrity: off, detect, fix; container/decode: off, detect.

@@ -110,6 +110,8 @@ export interface WorkerOperationParameters {
   playlists?: boolean;
   lossySources?: "skip" | "copy" | "transcode";
   replayGain?: "off" | "track" | "album";
+  /** Convert: a configured `Conversion.Presets` name; fills only the options this request omits. */
+  preset?: string;
   maxArtworkSize?: number;
   noMetadataSidecar?: boolean;
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;

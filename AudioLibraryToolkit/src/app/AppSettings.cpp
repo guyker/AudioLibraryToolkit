@@ -229,7 +229,7 @@ constexpr ConfigFieldGroup configFieldGroups[] {
     { "ScanFlacMetadataArchives", "Scan" }, { "RecursionDirectorySearchDepth", "Scan" },
     { "AlbumsSplitThreshold", "Scan" }, { "JsonBatchTargetBytes", "Scan" },
     { "MetadataSidecars", "Conversion" }, { "TagIssueResolution", "Conversion" },
-    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" }, { "LossySources", "Conversion" }, { "ReplayGain", "Conversion" },
+    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" }, { "LossySources", "Conversion" }, { "ReplayGain", "Conversion" }, { "Presets", "Conversion" },
     { "RepairCategories", "Repair" },
     { "MinMatchingTracksForDuplicate", "Duplicates" }, { "SizeMatchPercentageThreshold", "Duplicates" },
     { "DuplicateDurationToleranceSeconds", "Duplicates" }, { "DuplicateFuzzyNames", "Duplicates" },
@@ -238,6 +238,96 @@ constexpr ConfigFieldGroup configFieldGroups[] {
     { "UseAsyncMetadataReads", "Performance" }, { "MetadataScanMaxThreads", "Performance" },
     { "DecodeWorkers", "Performance" }, { "LogLevel", "Logging" }, { "FFmpeg", "Tools" }
 };
+
+bool readConversionPresets(const rapidjson::Value& value, std::vector<ConversionPreset>& presets)
+{
+    if (!value.IsObject()) {
+        spdlog::error("Presets must be an object of named presets.");
+        return false;
+    }
+    std::vector<ConversionPreset> parsed;
+    for (auto member = value.MemberBegin(); member != value.MemberEnd(); ++member) {
+        ConversionPreset preset;
+        preset.Name.assign(member->name.GetString(), member->name.GetStringLength());
+        const auto where = "Presets." + preset.Name;
+        const bool validName = !preset.Name.empty() && preset.Name.size() <= 40 &&
+            std::all_of(preset.Name.begin(), preset.Name.end(), [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    c == '-' || c == '_' || c == '.';
+            });
+        if (!validName) {
+            spdlog::error("Preset names must be 1-40 letters, digits, '-', '_' or '.'; got '{}'.", preset.Name);
+            return false;
+        }
+        const auto& body = member->value;
+        if (!body.IsObject() || !body.HasMember("Target") || !body["Target"].IsString() ||
+            !ParseAudioTarget(body["Target"].GetString(), preset.Target)) {
+            spdlog::error("{} must be an object with Target flac, mp3, opus or aac.", where);
+            return false;
+        }
+        const auto target = preset.Target;
+        for (auto field = body.MemberBegin(); field != body.MemberEnd(); ++field) {
+            const std::string_view key(field->name.GetString(), field->name.GetStringLength());
+            const auto& item = field->value;
+            const auto fail = [&](const std::string& rule) {
+                spdlog::error("{}.{} {}", where, key, rule);
+                return false;
+            };
+            if (key == "Target") continue;
+            if (key == "Mp3Quality") {
+                if (target != AudioTarget::Mp3) return fail("applies only to Target mp3.");
+                if (!item.IsInt() || item.GetInt() < 0 || item.GetInt() > 9) return fail("must be 0-9.");
+                preset.Mp3Quality = item.GetInt();
+            }
+            else if (key == "BitrateKbps") {
+                if (target != AudioTarget::Opus && target != AudioTarget::Aac) {
+                    return fail("applies only to Target opus or aac.");
+                }
+                const int low = target == AudioTarget::Opus ? 6 : 32;
+                const int high = target == AudioTarget::Opus ? 510 : 512;
+                if (!item.IsInt() || item.GetInt() < low || item.GetInt() > high) {
+                    return fail("must be " + std::to_string(low) + "-" + std::to_string(high) + " kbps.");
+                }
+                preset.BitrateKbps = item.GetInt();
+            }
+            else if (key == "MaxArtworkSize") {
+                if (target != AudioTarget::Mp3) return fail("applies only to Target mp3.");
+                if (!item.IsInt() || (item.GetInt() != 0 && (item.GetInt() < 64 || item.GetInt() > 8192))) {
+                    return fail("must be 0 (keep original) or 64-8192.");
+                }
+                preset.MaxArtworkSize = item.GetInt();
+            }
+            else if (key == "DownmixToStereo") {
+                if (!IsLossyTarget(target)) return fail("applies only to lossy targets.");
+                if (!item.IsBool()) return fail("must be true or false.");
+                preset.DownmixToStereo = item.GetBool();
+            }
+            else if (key == "ReplayGain") {
+                ReplayGainMode mode{};
+                if (!IsLossyTarget(target)) return fail("applies only to lossy targets.");
+                if (!item.IsString() || !ParseReplayGainMode(item.GetString(), mode)) {
+                    return fail("must be off, track or album.");
+                }
+                preset.ReplayGain = mode;
+            }
+            else if (key == "LossySources") {
+                LossySourcePolicy policy{};
+                if (!IsLossyTarget(target)) return fail("applies only to lossy targets.");
+                if (!item.IsString() || !ParseLossySourcePolicy(item.GetString(), policy)) {
+                    return fail("must be skip, copy or transcode.");
+                }
+                preset.LossySources = policy;
+            }
+            else {
+                return fail("is not a preset setting (Target, Mp3Quality, BitrateKbps, MaxArtworkSize, "
+                    "DownmixToStereo, ReplayGain, LossySources).");
+            }
+        }
+        parsed.push_back(std::move(preset));
+    }
+    presets = std::move(parsed);
+    return true;
+}
 
 bool flattenConfiguration(rapidjson::Document& doc)
 {
@@ -675,7 +765,8 @@ bool patchObjectText(const std::string& source, const rapidjson::Value& patch, c
         }
         const auto& span = members[existing->second];
         std::string replacement;
-        if (member->value.IsObject() && source[span.valueStart] == '{' && key != "ExtraEncoderOptions") {
+        if (member->value.IsObject() && source[span.valueStart] == '{' && key != "ExtraEncoderOptions" &&
+            key != "Presets") {
             if (!patchObjectText(source.substr(span.valueStart, span.valueEnd - span.valueStart), member->value,
                     lineIndent(source, span.keyStart, childIndent), lineBreak, replacement)) {
                 return false;
@@ -800,7 +891,8 @@ bool mergeMissingSettings(rapidjson::Value& installed, const rapidjson::Value& d
                 error = "Incompatible configuration type for " + key + ".";
                 return false;
             }
-            if (!value.IsObject()) continue;
+            // A user's preset set is replaced as a whole, never topped up with the default presets.
+            if (!value.IsObject() || member.name == "Presets") continue;
             addition.SetObject();
             if (!mergeMissingSettings(value, member.value, addition, allocator, key + ".", error)) return false;
             if (addition.ObjectEmpty()) continue;
@@ -1583,6 +1675,24 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("Playlists", Playlists, allocator);
     doc.AddMember("LossySources", rapidjson::Value(LossySources.c_str(), allocator), allocator);
     doc.AddMember("ReplayGain", rapidjson::Value(ReplayGain.c_str(), allocator), allocator);
+    rapidjson::Value presetsObj(rapidjson::kObjectType);
+    for (const auto& preset : Presets) {
+        rapidjson::Value presetObj(rapidjson::kObjectType);
+        presetObj.AddMember("Target", rapidjson::StringRef(AudioTargetKey(preset.Target)), allocator);
+        if (preset.Mp3Quality) presetObj.AddMember("Mp3Quality", *preset.Mp3Quality, allocator);
+        if (preset.BitrateKbps) presetObj.AddMember("BitrateKbps", *preset.BitrateKbps, allocator);
+        if (preset.MaxArtworkSize) presetObj.AddMember("MaxArtworkSize", *preset.MaxArtworkSize, allocator);
+        if (preset.DownmixToStereo) presetObj.AddMember("DownmixToStereo", *preset.DownmixToStereo, allocator);
+        if (preset.ReplayGain) {
+            presetObj.AddMember("ReplayGain", rapidjson::StringRef(ReplayGainModeName(*preset.ReplayGain)), allocator);
+        }
+        if (preset.LossySources) {
+            presetObj.AddMember("LossySources",
+                rapidjson::StringRef(LossySourcePolicyName(*preset.LossySources)), allocator);
+        }
+        presetsObj.AddMember(rapidjson::Value(preset.Name.c_str(), allocator), presetObj, allocator);
+    }
+    doc.AddMember("Presets", presetsObj, allocator);
     doc.AddMember("MetadataScanMaxThreads", MetadataScanMaxThreads, allocator);
     doc.AddMember("DecodeWorkers", DecodeWorkers, allocator);
     rapidjson::Value catalogExtensions(rapidjson::kArrayType);
@@ -1836,6 +1946,8 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
     }
     if (doc.HasMember("FFmpeg") && !readFFmpegSettings(doc["FFmpeg"], FFmpeg)) return false;
     FLACSettings.ffmpeg_exe_name = FFmpeg.Executable;
+
+    if (doc.HasMember("Presets") && !readConversionPresets(doc["Presets"], Presets)) return false;
 
     if (doc.HasMember("MetadataSidecars")) {
         const auto& sidecarObj = doc["MetadataSidecars"];

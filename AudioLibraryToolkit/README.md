@@ -370,7 +370,8 @@ The unused quality-metrics setting has been removed. `Conversion.ParallelJobs` (
 `Conversion.ContinueOnError` (default `false`) set conversion concurrency and failure handling;
 `Conversion.Playlists` (default `false`) writes a per-folder `.m3u8` playlist.
 `Conversion.LossySources` (`skip`, `copy` or `transcode`; default `skip`) selects how MP3 conversion treats lossy sources.
-`Conversion.ReplayGain` (`off`, `track` or `album`; default `off`) measures MP3 ReplayGain tags from the source.
+`Conversion.ReplayGain` (`off`, `track` or `album`; default `off`) measures ReplayGain tags from the source for lossy targets.
+`Conversion.Presets` names reusable conversion bundles for `--preset` (see Conversion presets).
 
 **After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
 
@@ -613,6 +614,15 @@ downmixed. Tags and pictures are written through TagLib (Vorbis comments and `ME
 atoms and `covr` for AAC); `MaxArtworkSize` applies only to MP3. ReplayGain writes `R128_TRACK_GAIN`/`R128_ALBUM_GAIN`
 (Q7.8, -23 LUFS reference) for Opus and `REPLAYGAIN_*` tags for AAC. Sidecars follow
 `MetadataSidecars.ConvertToOpus`/`ConvertToAac`.
+
+### Conversion presets
+
+`Conversion.Presets` maps a name (1-40 letters, digits, `-`, `_` or `.`) to a `Target` and optional `Mp3Quality`,
+`BitrateKbps` (Opus/AAC), `MaxArtworkSize` (MP3), `DownmixToStereo`, `ReplayGain` and `LossySources` (lossy targets).
+The defaults are `portable-mp3` (MP3 V2, 600 px artwork, stereo), `phone-opus` (Opus 128 kbit/s, stereo) and
+`apple-aac` (AAC 256 kbit/s); all three write album ReplayGain. `convert <input> --preset phone-opus` uses the preset's target and values; any
+option given on the command line wins, and `--to` must match the preset's target. A `Presets` object in the file
+replaces the defaults as a whole, so removing a preset removes it.
 
 Standard and custom tags, chapters and supported embedded pictures are mapped to **ID3v2.4**.
 Pictures are copied without image re-encoding, including their types/descriptions. Xing/LAME timing
