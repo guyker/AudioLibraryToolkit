@@ -3699,6 +3699,43 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual([Path(p).name for p in report["copiedLossyAudio"]], ["already.mp3"])
         self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
 
+    def test_mp3_max_artwork_size_resizes_only_oversized_pictures(self):
+        large_path = self.work / "large.jpg"
+        checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1600x1200", "-frames:v", "1",
+                "-pix_fmt", "yuvj420p", large_path)
+        large = large_path.read_bytes()
+        source = self.fixture.read_bytes()
+        metadata, offset = blocks(source)
+        metadata = [(kind, payload) for kind, payload in metadata if kind != 6]
+        metadata += [(6, picture(large, 3, "Front", b"image/jpeg", (1600, 1200, 24))),
+                     (6, picture(self.image, 4, "Back"))]
+        self.track.write_bytes(b"fLaC" + b"".join(
+            bytes([kind | (128 if index == len(metadata) - 1 else 0)]) +
+            len(payload).to_bytes(3, "big") + payload
+            for index, (kind, payload) in enumerate(metadata)) + source[offset:])
+        self.original_hash = hashlib.sha256(self.track.read_bytes()).digest()
+
+        self.convert("--max-artwork-size", "500")
+        sizes = sorted((s["width"], s["height"]) for s in self.probe(self.mp3())["streams"]
+                       if s.get("disposition", {}).get("attached_pic"))
+        self.assertEqual(sizes, sorted([png_descriptor(self.image)[:2], (500, 375)]))
+        apic = [payload for name, payload in id3_frames(self.mp3().read_bytes()) if name == b"APIC"]
+        self.assertTrue(any(payload.endswith(self.image) for payload in apic))
+        self.assertFalse(any(payload.endswith(large) for payload in apic))
+        report = self.audit(self.destination())
+        self.assertEqual(report["status"], "completed", report)
+        self.assertEqual(report["maxArtworkSize"], 500)
+        resources = report["files"][0]["resources"]
+        self.assertTrue(any(item["resource"] == "picture-payload" and item["status"] == "Normalized" and
+                            "resized" in item["detail"] for item in resources), resources)
+        self.assertFalse(any(item["fatal"] for item in resources))
+
+        shutil.rmtree(self.output)
+        self.convert()
+        apic = [payload for name, payload in id3_frames(self.mp3().read_bytes()) if name == b"APIC"]
+        self.assertTrue(any(payload.endswith(large) for payload in apic))
+        self.assertEqual(self.audit(self.destination())["maxArtworkSize"], 0)
+
     def test_convert_playlists_list_converted_tracks_per_folder(self):
         album = self.source / "Album Ä"
         album.mkdir()

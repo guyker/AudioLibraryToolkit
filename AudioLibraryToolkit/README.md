@@ -582,7 +582,10 @@ Vorbis, Opus) follow `Conversion.LossySources`, overridden per run by `--lossy-s
 `skip` (default) lists them in the audit's `skippedAudio`; `copy` copies them unchanged (verified byte-for-byte,
 listed in `copiedLossyAudio`) so an album stays complete; `transcode` re-encodes them to MP3 with a lossy-quality
 warning, except that MP3 sources are copied rather than re-encoded. A folder whose lossy audio is copied or
-transcoded is no longer omitted as having nothing to convert. Tags of non-FLAC sources are read through
+transcoded is no longer omitted as having nothing to convert. Embedded artwork is copied unchanged unless
+`Tools.FFmpeg.Mp3.MaxArtworkSize` (or `--max-artwork-size N` per run) is above 0: pictures larger than N pixels on
+either side are then scaled to fit (aspect ratio kept; PNG stays PNG, others become JPEG at `ArtworkJpegQuality`)
+and reported as `Normalized` in the audit; smaller pictures stay byte-identical. Tags of non-FLAC sources are read through
 TagLib; `.flac-metadata` sidecars apply only to FLAC sources. The default `--to flac` and legacy menu retain their
 existing FLAC conversion behavior.
 

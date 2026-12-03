@@ -920,7 +920,7 @@ bool sameDescriptor(const Picture& left, const Picture& right)
 }
 
 void comparePictures(PreservationAudit::Result& result, const std::vector<Picture>& sourcePictures,
-    const std::vector<Picture>& outputPictures, bool verifiedArchive)
+    const std::vector<Picture>& outputPictures, bool verifiedArchive, int maxArtworkSize)
 {
     std::vector<bool> used(outputPictures.size(), false);
     for (std::size_t sourceIndex = 0; sourceIndex < sourcePictures.size(); ++sourceIndex) {
@@ -965,6 +965,28 @@ void comparePictures(PreservationAudit::Result& result, const std::vector<Pictur
         }
         if (match == outputPictures.size()) {
             match = descriptorMatch != outputPictures.size() ? descriptorMatch : payloadMatch;
+        }
+        if (match == outputPictures.size() && maxArtworkSize > 0) {
+            const auto limit = static_cast<std::uint32_t>(maxArtworkSize);
+            const bool oversized = sourcePicture.width == 0 || sourcePicture.height == 0 ||
+                sourcePicture.width > limit || sourcePicture.height > limit;
+            for (std::size_t outputIndex = 0; oversized && outputIndex < outputPictures.size(); ++outputIndex) {
+                const auto& candidate = outputPictures[outputIndex];
+                if (used[outputIndex] || !candidate.supported || candidate.width == 0 || candidate.height == 0 ||
+                    candidate.width > limit || candidate.height > limit) continue;
+                if (sourcePicture.descriptorsVerified && candidate.descriptorsVerified &&
+                    (sourcePicture.type != candidate.type || sourcePicture.description != candidate.description)) continue;
+                used[outputIndex] = true;
+                addEntry(result, PreservationAudit::Status::Normalized, "picture-payload",
+                    "picture[" + std::to_string(sourceIndex) + "]",
+                    "Image resized from " + std::to_string(sourcePicture.width) + "x" +
+                    std::to_string(sourcePicture.height) + " to " + std::to_string(candidate.width) + "x" +
+                    std::to_string(candidate.height) + " to fit the " + std::to_string(maxArtworkSize) +
+                    " px artwork limit.");
+                match = outputIndex;
+                break;
+            }
+            if (match != outputPictures.size()) continue;
         }
         if (match == outputPictures.size()) {
             addEntry(result, PreservationAudit::Status::MissingOrChanged, "picture-payload",
@@ -1197,7 +1219,7 @@ bool ReadFlacTagSource(const std::filesystem::path& flac, Mp3TagIssues::FlacTagS
 
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,
-    const Mp3TagIssues::Resolutions& resolutions)
+    const Mp3TagIssues::Resolutions& resolutions, int maxArtworkSize)
 {
     Result result;
     Media sourceMedia;
@@ -1289,7 +1311,7 @@ Result Compare(const std::filesystem::path& source,
         }
         compareTags(result, sourceMedia, outputMedia, sourceNative, outputNative,
             hasVerifiedFlacArchive, resolutions);
-        comparePictures(result, sourceMedia.pictures, outputMedia.pictures, hasVerifiedFlacArchive);
+        comparePictures(result, sourceMedia.pictures, outputMedia.pictures, hasVerifiedFlacArchive, maxArtworkSize);
         compareChapters(result, sourceMedia.chapters, outputMedia.chapters, hasVerifiedFlacArchive);
         if (sourceNative != nullptr) {
             compareOpaqueBlocks(result, *sourceNative, outputNative, hasVerifiedFlacArchive,

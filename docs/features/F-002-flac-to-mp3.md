@@ -20,7 +20,9 @@ its tags are read through TagLib and verified against the same view, and no side
 example AAC, MP3, Ogg Vorbis, Opus) follows `LossySources`/`--lossy-sources`/worker `lossySources`: `skip`
 (default) reports it in `skippedAudio`; `copy` copies it unchanged and lists it in `copiedLossyAudio`; `transcode`
 re-encodes it to MP3 with a lossy-quality warning, but copies MP3 sources unchanged. Copied lossy tracks appear in
-folder playlists. Companions are copied, except that the topmost folders containing audio but no conversion or lossy
+folder playlists. Embedded artwork is copied byte-identical unless `Tools.FFmpeg.Mp3.MaxArtworkSize` /
+`--max-artwork-size` / worker `maxArtworkSize` is above 0, which scales only larger pictures to fit (K-090).
+Companions are copied, except that the topmost folders containing audio but no conversion or lossy
 copy (for example MP3-only albums under `skip`) are omitted with all their files and listed in
 `conversion-audit.json` (`skippedUnchangedDirectories`), as in F-001. Preparation reports the same discovery and planning
 progress as FLAC conversion (F-001). Execution also shares F-001's overall installed-file and current-track progress:
@@ -91,6 +93,9 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
       `skippedAudio` and produces no output (`test_mp3_converts_lossless_non_flac_sources_and_skips_lossy`).
 - [x] `--lossy-sources copy` copies AAC, MP3 and Opus sources unchanged and lists them in the playlist; `transcode`
       re-encodes AAC/Opus to MP3 and copies the MP3 source (`test_mp3_lossy_source_policy_copies_or_transcodes`).
+- [x] `--max-artwork-size 500` scales a 1600x1200 cover to 500x375, keeps a small cover byte-identical and audits the
+      resize as non-fatal `Normalized`; without it the original bytes remain
+      (`test_mp3_max_artwork_size_resizes_only_oversized_pictures`).
 - [ ] 5.1 source without downmix fails; with downmix produces stereo.
 - [ ] `--mp3-quality 10` is rejected by the CLI (`app/CommandLine.cpp#ParseCommandLine`).
 

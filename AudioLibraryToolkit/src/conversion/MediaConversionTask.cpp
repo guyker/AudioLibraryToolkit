@@ -304,6 +304,8 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
     const FFprobeOutput& metadata)
 {
     std::vector<std::string> arguments{ "-map", "0:a:0" };
+    std::vector<std::string> pictureCodecs;
+    const int maxArtwork = options.target == AudioTarget::Mp3 ? options.ffmpeg.Mp3.MaxArtworkSize : 0;
     for (const auto& stream : metadata.streams) {
         if (!stream.disposition || !stream.disposition->attached_pic) {
             continue;
@@ -313,6 +315,22 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
             *codec == "tiff" || *codec == "bmp" || *codec == "webp" || *codec == "jpegxl")) {
             if (stream.index) {
                 arguments.insert(arguments.end(), { "-map", "0:" + std::to_string(*stream.index) });
+                const auto output = std::to_string(pictureCodecs.size());
+                if (maxArtwork > 0 && stream.width && stream.height &&
+                    (*stream.width > maxArtwork || *stream.height > maxArtwork)) {
+                    // Only oversized pictures are re-encoded; the rest keep their exact payload bytes.
+                    const bool png = *codec == "png";
+                    const auto size = std::to_string(maxArtwork);
+                    pictureCodecs.insert(pictureCodecs.end(), { "-c:v:" + output, png ? "png" : "mjpeg",
+                        "-filter:v:" + output, "scale=w=" + size + ":h=" + size +
+                        ":force_original_aspect_ratio=decrease:flags=lanczos" + (png ? "" : ",format=yuvj420p") });
+                    if (!png) pictureCodecs.insert(pictureCodecs.end(),
+                        { "-q:v:" + output, std::to_string(options.ffmpeg.Mp3.ArtworkJpegQuality) });
+                    spdlog::info("Resizing embedded picture {}x{} to fit {} px.", *stream.width, *stream.height, maxArtwork);
+                }
+                else {
+                    pictureCodecs.insert(pictureCodecs.end(), { "-c:v:" + output, "copy" });
+                }
             }
             else {
                 spdlog::warn("Picture stream has no index and cannot be mapped; original native FLAC pictures remain in the metadata sidecar.");
@@ -323,7 +341,8 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
                 stream.index.value_or(-1));
         }
     }
-    arguments.insert(arguments.end(), { "-map_metadata", "0", "-map_chapters", "0", "-c:v", "copy" });
+    arguments.insert(arguments.end(), { "-map_metadata", "0", "-map_chapters", "0" });
+    arguments.insert(arguments.end(), pictureCodecs.begin(), pictureCodecs.end());
     if (options.target == AudioTarget::Flac) {
         const auto& profile = options.ffmpeg.Flac;
         arguments.insert(arguments.end(), {
@@ -823,7 +842,8 @@ int MediaConversionTask::ConvertFile()
         return _status;
     }
     _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, verifiedArchive,
-        _options.target == AudioTarget::Mp3 ? _options.tagIssues : Mp3TagIssues::Resolutions{});
+        _options.target == AudioTarget::Mp3 ? _options.tagIssues : Mp3TagIssues::Resolutions{},
+        _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0);
     if (!_audit.ok) {
         removeTemporary(_targetTMPPath);
         if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));

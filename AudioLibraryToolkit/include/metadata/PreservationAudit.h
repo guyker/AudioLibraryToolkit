@@ -41,8 +41,10 @@ struct Result
 
 // verifiedArchive must mean FlacMetadata::Verify succeeded for the archive that will be installed.
 // Differences caused by the selected tag-issue resolutions are reported as non-fatal.
+// maxArtworkSize > 0 accepts a supported source picture larger than the limit when an unused output
+// picture fits within it (re-encoded by the configured artwork resize); it is reported as Normalized.
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,
-    const Mp3TagIssues::Resolutions& resolutions = {});
+    const Mp3TagIssues::Resolutions& resolutions = {}, int maxArtworkSize = 0);
 const char* StatusName(Status status);
 }

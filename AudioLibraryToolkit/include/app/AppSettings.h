@@ -133,7 +133,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.5.0";
+	static constexpr const char* ConfigVersion = "1.6.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START

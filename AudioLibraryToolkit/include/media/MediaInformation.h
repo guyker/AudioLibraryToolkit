@@ -125,6 +125,8 @@ struct Stream {
     std::optional<int> channels; // Number of channels, positive integer, e.g., 2, optional
     std::optional<std::string> channel_layout; // Channel layout, e.g., "stereo", optional
     std::optional<int> bits_per_sample; // Bits per sample, e.g., 16, 24, optional
+    std::optional<int> width; // Video/picture width in pixels, optional
+    std::optional<int> height; // Video/picture height in pixels, optional
     std::optional<std::string> r_frame_rate; // Rational frame rate, e.g., "0/0" (audio), "25/1" (video), optional
     std::optional<std::string> avg_frame_rate; // Average frame rate, e.g., "0/0" (audio), optional
     std::optional<std::string> time_base; // Stream time base, e.g., "1/44100", optional

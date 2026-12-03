@@ -77,6 +77,8 @@ and strict repair proof remain fixed safeguards. MP3 tags stay ID3v2.4 for TagLi
 | `Mp3.SampleRateHz` | 0; 0 or a supported MP3 rate | 0 preserves 44100/48000 source rates; otherwise uses fallback; explicit values force resampling as needed |
 | `Mp3.FallbackSampleRateHz` | 48000; supported MP3 rates | Rate used by the automatic policy for other accepted source rates |
 | `Mp3.VbrQuality` | 0; 0-9 | LAME VBR default; larger numbers lower quality/size; runtime quality takes precedence |
+| `Mp3.MaxArtworkSize` | 0; 0 or 64-8192 | Pictures larger than this many pixels (either side) are scaled to fit; 0 keeps original bytes; `--max-artwork-size` / worker `maxArtworkSize` override per run |
+| `Mp3.ArtworkJpegQuality` | 2; 1-31 | FFmpeg mjpeg `-q:v` for resized JPEG artwork (1 best); PNG artwork stays PNG |
 | `Probe.SizeBytes` | 10485760; 32-2147483647 | Linked-library metadata probe byte budget |
 | `Probe.AnalyzeDurationMicroseconds` | 5000000; 0-2147483647 | Metadata stream-analysis time budget; 0 lets FFmpeg choose its default |
 | `Analysis.TruePeak` | true | Analysis-tier EBU R128 inter-sample peak; off retains sample-peak/integrity work |
@@ -126,7 +128,7 @@ After upgrading, run the installed `bin/migrate_config.py` to merge the shipped 
 config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
 Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
 value. Version `1.2.0` relocates known flat fields into the groups, migrates the encoder alias and removes the unused
-quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`. The version advances only with a successful, revision-checked replacement and backup (K-082).
+quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`; `1.6.0` adds `Tools.FFmpeg.Mp3.MaxArtworkSize` and `ArtworkJpegQuality`. The version advances only with a successful, revision-checked replacement and backup (K-082).
 An invalid or newer file is not downgraded. Normal startup does not migrate files.
 
 ## Entry points

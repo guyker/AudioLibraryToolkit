@@ -59,6 +59,9 @@ struct Mp3FormatSettings
     int SampleRateHz{ 0 }; // Preserve a supported source rate; otherwise use the fallback.
     int FallbackSampleRateHz{ 48000 };
     int VbrQuality{ 0 };
+    // Embedded pictures larger than this (either side, pixels) are scaled down; 0 keeps originals.
+    int MaxArtworkSize{ 0 };
+    int ArtworkJpegQuality{ 2 }; // FFmpeg mjpeg -q:v for resized JPEG artwork: 1 (best) to 31.
     ResamplerSettings Resampler{ "swr", "none" };
     std::map<std::string, int> ExtraEncoderOptions{};
 };
@@ -92,4 +95,6 @@ struct ConversionOptions
     std::optional<bool> playlists{};
     // Unset uses Conversion.LossySources; resolved by PrepareConversion. Applies to lossy targets only.
     std::optional<LossySourcePolicy> lossySources{};
+    // Unset uses Tools.FFmpeg.Mp3.MaxArtworkSize; resolved into ffmpeg.Mp3 by PrepareConversion.
+    std::optional<int> maxArtworkSize{};
 };

@@ -256,7 +256,10 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
     writer.Key("parallelJobs"); writer.Uint64(plan.workers);
     writer.Key("playlists"); writer.Bool(plan.playlists);
-    if (plan.options.target == AudioTarget::Mp3) text("lossySources", LossySourcePolicyName(plan.lossySources));
+    if (plan.options.target == AudioTarget::Mp3) {
+        text("lossySources", LossySourcePolicyName(plan.lossySources));
+        writer.Key("maxArtworkSize"); writer.Int(plan.options.ffmpeg.Mp3.MaxArtworkSize);
+    }
     writer.Key("counts"); writer.StartObject();
     writer.Key("plannedAudio"); writer.Uint64(plan.audio.size());
     writer.Key("plannedCompanions"); writer.Uint64(plan.companions.size());
@@ -595,6 +598,14 @@ int FolderConvert::PrepareConversion(
     plan.overwrite = overwrite;
     options.ffmpeg = AppSettingsJson::AppSetting()->FFmpeg;
     if (options.mp3Quality == -1) options.mp3Quality = options.ffmpeg.Mp3.VbrQuality;
+    if (options.maxArtworkSize) {
+        if (*options.maxArtworkSize != 0 && (*options.maxArtworkSize < 64 || *options.maxArtworkSize > 8192)) {
+            spdlog::error("Maximum artwork size must be 0 (keep original) or 64-8192 pixels; got {}.",
+                *options.maxArtworkSize);
+            return -1;
+        }
+        options.ffmpeg.Mp3.MaxArtworkSize = *options.maxArtworkSize;
+    }
     plan.update = options.updateExisting;
     if (plan.update && overwrite) {
         spdlog::error("Update and overwrite cannot be combined: update replaces only outdated destinations.");

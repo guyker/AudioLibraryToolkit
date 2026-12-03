@@ -416,6 +416,8 @@ rapidjson::Value ffmpegJson(const FFmpegToolSettings& settings, rapidjson::Docum
     mp3.AddMember("SampleRateHz", settings.Mp3.SampleRateHz, allocator);
     mp3.AddMember("FallbackSampleRateHz", settings.Mp3.FallbackSampleRateHz, allocator);
     mp3.AddMember("VbrQuality", settings.Mp3.VbrQuality, allocator);
+    mp3.AddMember("MaxArtworkSize", settings.Mp3.MaxArtworkSize, allocator);
+    mp3.AddMember("ArtworkJpegQuality", settings.Mp3.ArtworkJpegQuality, allocator);
     mp3.AddMember("Resampler", resamplerJson(settings.Mp3.Resampler, allocator), allocator);
     mp3.AddMember("ExtraEncoderOptions", encoderOptionsJson(settings.Mp3.ExtraEncoderOptions, allocator), allocator);
     value.AddMember("Flac", flac, allocator);
@@ -534,9 +536,13 @@ bool readFFmpegSettings(const rapidjson::Value& value, FFmpegToolSettings& setti
         if (!integer(m, "SampleRateHz", settings.Mp3.SampleRateHz, 0, 48000) ||
             !integer(m, "FallbackSampleRateHz", settings.Mp3.FallbackSampleRateHz, 8000, 48000) ||
             !integer(m, "VbrQuality", settings.Mp3.VbrQuality, 0, 9) ||
+            !integer(m, "MaxArtworkSize", settings.Mp3.MaxArtworkSize, 0, 8192) ||
+            !integer(m, "ArtworkJpegQuality", settings.Mp3.ArtworkJpegQuality, 1, 31) ||
             !resampler(m, settings.Mp3.Resampler) || !extras(m, settings.Mp3.ExtraEncoderOptions, false)) return false;
         if ((settings.Mp3.SampleRateHz != 0 && !rates.contains(settings.Mp3.SampleRateHz)) ||
             !rates.contains(settings.Mp3.FallbackSampleRateHz)) return fail("Unsupported MP3 sample rate.");
+        if (settings.Mp3.MaxArtworkSize != 0 && settings.Mp3.MaxArtworkSize < 64)
+            return fail("MaxArtworkSize must be 0 (keep original artwork) or 64-8192 pixels.");
     }
     if (value.HasMember("Analysis")) {
         const auto& a = value["Analysis"];

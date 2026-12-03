@@ -26,7 +26,8 @@ const std::string kConfigurationHelp =
     "  The property names below belong to their functional group; legacy flat files are still accepted.\n"
     "  Tools.FFmpeg.Executable (default bundled): bundled encoder or an absolute external executable; no PATH lookup.\n"
     "  Tools.FFmpeg.Flac: SampleRateHz (44100), BitsPerSample (16 or 24), CompressionLevel (-1 default, or 0-12).\n"
-    "  Tools.FFmpeg.Mp3: SampleRateHz (0 preserves 44100/48000), FallbackSampleRateHz (48000), VbrQuality (0-9).\n"
+    "  Tools.FFmpeg.Mp3: SampleRateHz (0 preserves 44100/48000), FallbackSampleRateHz (48000), VbrQuality (0-9),\n"
+    "    MaxArtworkSize (0 keeps original artwork, or 64-8192 px), ArtworkJpegQuality (1-31, default 2).\n"
     "  Each format has Resampler: Engine (swr|soxr), DitherMethod, FilterSize, PhaseShift,\n"
     "    LinearInterpolation, ExactRational, Cutoff and Precision. See the commented template for defaults.\n"
     "  Each format has ExtraEncoderOptions: allowlisted integer encoder settings, never arbitrary command arguments.\n"
@@ -150,6 +151,10 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         options.conversion.lossySources = policy;
     }, "MP3 output of lossy sources: skip, copy unchanged, or transcode (same-codec sources are copied). Defaults to LossySources.")
         ->check(CLI::IsMember({ "skip", "copy", "transcode" }));
+    convert->add_option_function<int>("--max-artwork-size", [&options](int value) {
+        options.conversion.maxArtworkSize = value;
+    }, "MP3 output: scale embedded pictures larger than this many pixels to fit (0 keeps originals). Defaults to Tools.FFmpeg.Mp3.MaxArtworkSize.")
+        ->check(CLI::Range(0, 8192));
     convert->add_flag("--no-metadata-sidecar", options.noMetadataSidecar,
         "Do not write original-metadata sidecars; allowed only when MetadataSidecars policy for the target is optional.");
     add_config_option(convert, options);

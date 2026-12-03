@@ -711,6 +711,10 @@ namespace FFmpeg {
             default: s.codec_type = "unknown"; break;
             }
 
+            if (codecpar->codec_type == AVMEDIA_TYPE_VIDEO && codecpar->width > 0 && codecpar->height > 0) {
+                s.width = codecpar->width;
+                s.height = codecpar->height;
+            }
             if (codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
                 if (codecpar->sample_rate > 0) {
                     s.sample_rate = std::to_string(codecpar->sample_rate);

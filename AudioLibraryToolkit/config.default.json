@@ -1,5 +1,5 @@
 {
-  "Version": "1.5.0",
+  "Version": "1.6.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -104,6 +104,11 @@
         "FallbackSampleRateHz": 48000,
         // Runtime --mp3-quality / worker mp3Quality takes precedence.
         "VbrQuality": 0,
+        // Scale embedded pictures larger than this many pixels (either side) to fit; 0 keeps the
+        // original artwork bytes. 64-8192. Runtime --max-artwork-size / worker maxArtworkSize wins.
+        "MaxArtworkSize": 0,
+        // FFmpeg mjpeg quality for resized JPEG artwork: 1 (best) to 31. PNG artwork stays PNG.
+        "ArtworkJpegQuality": 2,
         "Resampler": {
           "Engine": "swr",
           "DitherMethod": "none",

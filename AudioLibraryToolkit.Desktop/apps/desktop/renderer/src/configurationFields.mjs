@@ -25,7 +25,8 @@ export const configurationGroups = {
     "Tools.FFmpeg.Executable", "Tools.FFmpeg.Flac.SampleRateHz", "Tools.FFmpeg.Flac.BitsPerSample",
     "Tools.FFmpeg.Flac.CompressionLevel", "Tools.FFmpeg.Flac.ExtraEncoderOptions",
     "Tools.FFmpeg.Mp3.SampleRateHz", "Tools.FFmpeg.Mp3.FallbackSampleRateHz",
-    "Tools.FFmpeg.Mp3.VbrQuality", "Tools.FFmpeg.Mp3.ExtraEncoderOptions",
+    "Tools.FFmpeg.Mp3.VbrQuality", "Tools.FFmpeg.Mp3.MaxArtworkSize", "Tools.FFmpeg.Mp3.ArtworkJpegQuality",
+    "Tools.FFmpeg.Mp3.ExtraEncoderOptions",
     ...["Flac", "Mp3"].flatMap((format) => [
       "Engine", "DitherMethod", "FilterSize", "PhaseShift", "LinearInterpolation",
       "ExactRational", "Cutoff", "Precision",
@@ -308,6 +309,17 @@ Object.assign(configurationFields, {
     control: "number", min: 0, max: 9, step: 1,
     help: "Default LAME VBR quality: 0 (highest) through 9 (lowest). A CLI or Desktop per-run quality choice " +
       "overrides this value. VBR remains the rate-control mode.",
+  },
+  "Tools.FFmpeg.Mp3.MaxArtworkSize": {
+    control: "number", min: 0, max: 8192, step: 1,
+    help: "Scale embedded pictures larger than this many pixels (either side) to fit, keeping the aspect ratio; " +
+      "0 keeps the original artwork bytes. Smaller pictures are copied unchanged. Allowed: 0 or 64-8192. " +
+      "The Convert run option overrides it for one run.",
+  },
+  "Tools.FFmpeg.Mp3.ArtworkJpegQuality": {
+    control: "number", min: 1, max: 31, step: 1,
+    help: "JPEG quality for resized artwork (FFmpeg mjpeg -q:v): 1 is best, 31 smallest; default 2. " +
+      "PNG artwork stays PNG.",
   },
   "Tools.FFmpeg.Mp3.ExtraEncoderOptions": {
     control: "json",

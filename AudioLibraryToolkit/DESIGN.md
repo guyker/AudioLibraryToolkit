@@ -94,7 +94,7 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
+| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--max-artwork-size 0\|64-8192] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `scan <library> [--output-dir] [--full-rescan] [--tier catalog\|integrity\|analysis] [--archive-flac-metadata\|--no-archive-flac-metadata]` | `ApplicationServices::Run` → `ScanFolderAndCreateJSON` | One library; name = folder name; archive flags override configuration |
 | `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
 | `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
@@ -264,6 +264,9 @@ Per file, `MediaConversionTask::ConvertFile`:
    Each has independent swr/soxr resampler parameters and allowlisted integer encoder options. An explicit runtime
    MP3 quality overrides its profile. Default FLAC remains 16-bit/44100 Hz with triangular dither; MP3 keeps
    44100/48000 Hz and otherwise uses 48000 Hz, with VBR quality 0 and no intermediate FLAC depth reduction.
+   Attached pictures are copied per output stream (`-c:v:N copy`); for MP3 with an effective
+   `Mp3.MaxArtworkSize` above 0, pictures larger than the limit are scaled to fit (PNG stays PNG, others become
+   JPEG at `ArtworkJpegQuality`) (K-090).
    Input/output paths, stream mapping, codec/container identity, tag preservation, overwrite/error handling,
    progress and strict repair decoding stay application-owned, never raw configurable command lines.
    `-progress pipe:1` reports mux-wide
@@ -294,6 +297,8 @@ Per file, `MediaConversionTask::ConvertFile`:
    metadata not represented in verifiable output (for example, FLAC application
    blocks) remains fatal (fail-closed), unless a selected tag-issue resolution explains the difference: then the
    resolved value is recorded as `Normalized` and discarded FLAC-only blocks as non-fatal `SourceOnly`.
+   An oversized picture replaced by a resized one that fits the run's artwork limit is a non-fatal `Normalized`
+   `picture-payload` entry (K-090).
    A tag-write failure is recorded as a fatal `NotVerified` tags entry.
    For MP4-family sources, container descriptors (`major_brand`, `minor_version`, `compatible_brands`) and
    FFmpeg's default stream tags (`handler_name=SoundHandler`, `language=und`, `vendor_id=0x0000`) are treated as
@@ -781,6 +786,7 @@ The template and worker snapshots use the following groups. Leaf names below are
 | `Logging.LogLevel` | 1 (0-6) | Detailed session-file threshold; CLI overrides, console remains concise |
 | `Tools.FFmpeg.Executable` | `bundled` | App-relative encoder or explicit absolute override; never PATH lookup |
 | `Tools.FFmpeg.Flac`, `Tools.FFmpeg.Mp3` | separate profiles above | Typed format, resampler and allowlisted encoder tuning; output verified against effective profile |
+| `Tools.FFmpeg.Mp3.MaxArtworkSize`, `ArtworkJpegQuality` | 0, 2 | Scale MP3 pictures larger than N px to fit (0 keeps originals; 64-8192); JPEG `-q:v` 1-31 for resized artwork; `--max-artwork-size`/worker `maxArtworkSize` override per run (K-090) |
 | `Tools.FFmpeg.Probe` | 10485760 bytes / 5000000 microseconds | Linked-library metadata probe budget; does not relax strict repair decoding |
 | `Tools.FFmpeg.Analysis` | true peak on / -60 dBFS | Optional inter-sample true peak and decoded leading/trailing silence threshold |
 
@@ -821,7 +827,7 @@ no audio. Describes the source, not the output.
 `plannedPlaylists`, `installedPlaylists`, `upToDatePlaylists`},
 `upToDate[]` (relative sources kept in update mode), `skippedUnchangedDirectories[]` {`source` (relative
 directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: `counts.skippedByTagIssue`,
-`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`,
+`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`, `maxArtworkSize` (0 = original artwork),
 `counts.copiedLossyAudio`, `copiedLossyAudio[]` (relative lossy sources copied as companions),
 `files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
 (`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,

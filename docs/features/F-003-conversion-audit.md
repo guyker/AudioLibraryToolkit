@@ -15,7 +15,8 @@ Reports also record `updateMode`, `continueOnError` and `parallelJobs`, the coun
 the folder is not renamed. Reports record `playlists` and the counts `plannedPlaylists`, `installedPlaylists` and
 `upToDatePlaylists`; playlist files have `kind: playlist` (`status: skipped` when every track failed).
 MP3 reports record `lossySources` (`skip`/`copy`/`transcode`), `counts.copiedLossyAudio` and `copiedLossyAudio[]`
-(relative lossy sources copied unchanged as companions; F-002).
+(relative lossy sources copied unchanged as companions; F-002) and `maxArtworkSize` (0 keeps original artwork); a
+picture resized to fit that limit is a non-fatal `Normalized` `picture-payload` entry (K-090).
 For FLAC-to-MP3 conversion, TagLib writes mapped FLAC comments to ID3v2.4 and the audit reads the resulting ID3
 properties directly through TagLib, including repeated values and their key spellings; FFmpeg's flattened tag
 dictionary is not used for MP3 tag comparison. Unsupported FLAC metadata still requires a verified sidecar or a

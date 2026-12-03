@@ -252,6 +252,15 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             }
             options.conversion.lossySources = policy;
         }
+        if (params.HasMember("maxArtworkSize")) {
+            const auto& value = params["maxArtworkSize"];
+            if (!value.IsInt() || value.GetInt() < 0 || value.GetInt() > 8192 ||
+                (value.GetInt() > 0 && value.GetInt() < 64)) {
+                error = "maxArtworkSize must be 0 (keep original artwork) or an integer from 64 to 8192.";
+                return false;
+            }
+            options.conversion.maxArtworkSize = value.GetInt();
+        }
         if (params.HasMember("jobs")) {
             if (!params["jobs"].IsInt() || params["jobs"].GetInt() < 0 ||
                 params["jobs"].GetInt() > 16) {
