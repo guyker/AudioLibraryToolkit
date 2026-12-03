@@ -1,5 +1,6 @@
 #include "CueSheet.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -85,12 +86,24 @@ std::string fileValue(const std::string& rest)
     return space == std::string::npos ? text : trim(text.substr(0, space));
 }
 
+bool parseTimeField(std::string_view& text, unsigned& value, bool requireSeparator)
+{
+    const auto end = text.data() + text.size();
+    const auto [next, error] = std::from_chars(text.data(), end, value);
+    if (error != std::errc{} || next == text.data()) return false;
+    text.remove_prefix(static_cast<std::size_t>(next - text.data()));
+    if (!requireSeparator) return true;
+    if (text.empty() || text.front() != ':') return false;
+    text.remove_prefix(1);
+    return true;
+}
+
 bool parseTime(const std::string& text, double& seconds)
 {
     unsigned minutes = 0, wholeSeconds = 0, frames = 0;
-    char trailing = 0;
-    if (std::sscanf(text.c_str(), "%u:%u:%u%c", &minutes, &wholeSeconds, &frames, &trailing) != 3 ||
-        wholeSeconds > 59 || frames > 74) {
+    std::string_view remaining = text;
+    if (!parseTimeField(remaining, minutes, true) || !parseTimeField(remaining, wholeSeconds, true) ||
+        !parseTimeField(remaining, frames, false) || !remaining.empty() || wholeSeconds > 59 || frames > 74) {
         return false;
     }
     seconds = minutes * 60.0 + wholeSeconds + frames / 75.0;

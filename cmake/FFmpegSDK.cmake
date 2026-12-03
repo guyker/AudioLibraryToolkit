@@ -40,25 +40,52 @@ set(FFPROBE_EXECUTABLE "${_ffmpeg_binary_dir}/ffprobe${_ffmpeg_suffix}" CACHE FI
 configure_file("${PROJECT_SOURCE_DIR}/cmake/FFmpegBuild.h.in"
     "${PROJECT_BINARY_DIR}/generated/FFmpegBuild.h" @ONLY)
 
+# Targets sharing an output directory share one staging target, so parallel builds never copy the same file twice.
 function(afc_stage_ffmpeg_runtime target)
-    if(WIN32)
-        afc_copy_windows_ffmpeg_runtime("${target}")
-    else()
+    if(NOT WIN32)
         set_target_properties("${target}" PROPERTIES
             BUILD_RPATH "$ORIGIN/../lib/AudioLibraryToolkit"
             INSTALL_RPATH "$ORIGIN/../lib/AudioLibraryToolkit"
             BUILD_WITH_INSTALL_RPATH TRUE)
     endif()
-    add_custom_command(TARGET "${target}" POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${FFMPEG_EXECUTABLE}" "${FFPROBE_EXECUTABLE}" "$<TARGET_FILE_DIR:${target}>"
-        VERBATIM)
-    if(NOT WIN32)
-        add_custom_command(TARGET "${target}" POST_BUILD
-            COMMAND "${PATCHELF_EXECUTABLE}" --set-rpath "$ORIGIN/../lib/AudioLibraryToolkit"
-                "$<TARGET_FILE_DIR:${target}>/ffmpeg"
-            COMMAND "${PATCHELF_EXECUTABLE}" --set-rpath "$ORIGIN/../lib/AudioLibraryToolkit"
-                "$<TARGET_FILE_DIR:${target}>/ffprobe"
-            VERBATIM)
+    get_target_property(_runtime_output_dir "${target}" RUNTIME_OUTPUT_DIRECTORY)
+    if(_runtime_output_dir)
+        message(FATAL_ERROR "afc_stage_ffmpeg_runtime expects '${target}' in its default output directory.")
     endif()
+    get_target_property(_binary_dir "${target}" BINARY_DIR)
+    get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    set(_output_dir "${_binary_dir}")
+    if(_multi_config)
+        string(APPEND _output_dir "/$<CONFIG>")
+    endif()
+    string(MD5 _directory_key "${_binary_dir}")
+    set(_stage_target "afc_ffmpeg_runtime_${_directory_key}")
+    if(NOT TARGET "${_stage_target}")
+        set(_runtime_files "${FFMPEG_EXECUTABLE}" "${FFPROBE_EXECUTABLE}")
+        if(WIN32)
+            list(APPEND _runtime_files ${_ffmpeg_runtime_dlls})
+        endif()
+        set(_staged_files)
+        foreach(_runtime_file IN LISTS _runtime_files)
+            get_filename_component(_runtime_name "${_runtime_file}" NAME)
+            list(APPEND _staged_files "${_output_dir}/${_runtime_name}")
+        endforeach()
+        set(_patch_commands)
+        if(NOT WIN32)
+            set(_patch_commands
+                COMMAND "${PATCHELF_EXECUTABLE}" --set-rpath "$ORIGIN/../lib/AudioLibraryToolkit"
+                    "${_output_dir}/ffmpeg"
+                COMMAND "${PATCHELF_EXECUTABLE}" --set-rpath "$ORIGIN/../lib/AudioLibraryToolkit"
+                    "${_output_dir}/ffprobe")
+        endif()
+        add_custom_command(OUTPUT ${_staged_files}
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${_output_dir}"
+            COMMAND "${CMAKE_COMMAND}" -E copy ${_runtime_files} "${_output_dir}"
+            ${_patch_commands}
+            DEPENDS ${_runtime_files}
+            COMMENT "Staging FFmpeg runtime in ${_binary_dir}"
+            VERBATIM)
+        add_custom_target("${_stage_target}" DEPENDS ${_staged_files})
+    endif()
+    add_dependencies("${target}" "${_stage_target}")
 endfunction()

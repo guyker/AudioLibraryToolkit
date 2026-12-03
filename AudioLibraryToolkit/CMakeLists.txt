@@ -15,8 +15,14 @@ target_include_directories(spdlog_headers SYSTEM INTERFACE
     "${PROJECT_SOURCE_DIR}/external/spdlog/include")
 
 add_library(rapidjson_headers INTERFACE)
-target_include_directories(rapidjson_headers SYSTEM INTERFACE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if(MSVC)
+    # RapidJSON shares the toolkit include root, so mark only the vendored subtree external.
+    target_compile_options(rapidjson_headers INTERFACE
+        "$<$<COMPILE_LANGUAGE:CXX>:/external:I${CMAKE_CURRENT_SOURCE_DIR}/include/rapidjson;/external:W0>")
+else()
+    target_include_directories(rapidjson_headers SYSTEM INTERFACE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+endif()
 
 add_library(AudioLibraryToolkitCore STATIC
     src/catalog/AlbumCollection.cpp
@@ -72,9 +78,13 @@ target_link_libraries(AudioLibraryToolkitCore
         spdlog_headers
         TagLib::TagLib
         Threads::Threads
-        ${CMAKE_DL_LIBS}
-    PRIVATE
-        rapidjson_headers)
+        ${CMAKE_DL_LIBS})
+# MSVC propagates the narrow external marking to toolkit headers' users; elsewhere keep the include root non-system.
+if(MSVC)
+    target_link_libraries(AudioLibraryToolkitCore PUBLIC rapidjson_headers)
+else()
+    target_link_libraries(AudioLibraryToolkitCore PRIVATE rapidjson_headers)
+endif()
 
 add_executable(AudioLibraryToolkit
     src/app/AudioLibraryToolkitMain.cpp

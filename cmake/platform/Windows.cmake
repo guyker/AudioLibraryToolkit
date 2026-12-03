@@ -33,14 +33,6 @@ set_target_properties(FFmpeg::FFmpeg PROPERTIES
 
 find_program(MSVC_MT_EXECUTABLE NAMES mt.exe REQUIRED)
 
-function(afc_copy_windows_ffmpeg_runtime target)
-    add_custom_command(TARGET "${target}" POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            ${_ffmpeg_runtime_dlls} "$<TARGET_FILE_DIR:${target}>"
-        COMMAND_EXPAND_LISTS
-        VERBATIM)
-endfunction()
-
 function(afc_embed_windows_manifest target)
     add_custom_command(TARGET "${target}" POST_BUILD
         COMMAND "${MSVC_MT_EXECUTABLE}"

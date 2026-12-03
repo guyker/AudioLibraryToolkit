@@ -3,8 +3,9 @@ id: K-062
 kind: domain
 title: "Stage FFmpeg runtime DLLs beside the application executable"
 area: ["External Dependencies"]
-status: active
+status: superseded
 supersedes: [K-044]
+superseded_by: K-095
 created: 2026-11-22
 reviewed: 2026-11-26
 cites:
