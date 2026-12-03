@@ -57,7 +57,7 @@ interface Settings {
 const operationInfo: Record<WorkerOperation, { title: string; description: string; verb: string }> = {
   convert: {
     title: "Convert audio",
-    description: "Create a verified FLAC or MP3 copy in a separate output tree.",
+    description: "Create a verified FLAC, MP3, Opus or AAC copy in a separate output tree.",
     verb: "Start conversion",
   },
   scan: {
@@ -111,14 +111,14 @@ const tagIssueFields: {
   {
     key: "flacOnlyBlocks",
     label: "FLAC-only metadata blocks",
-    choices: [{ value: "apply", label: "Leave out of MP3 (source unchanged)" }],
+    choices: [{ value: "apply", label: "Leave out of the output (source unchanged)" }],
   },
   {
     key: "replayGain",
     label: "ReplayGain/R128 tags",
     choices: [
       { value: "apply", label: "Keep the tags" },
-      { value: "alternative", label: "Remove the tags from MP3" },
+      { value: "alternative", label: "Remove the tags from the output" },
     ],
   },
 ];
@@ -142,6 +142,14 @@ function mediaLibraryPath(configuration: Record<string, unknown>): string {
   return configuredLibraryPath(configuredLibraries(configurationValue(configuration, "MediaDirectoryList")));
 }
 
+type ConvertTarget = "flac" | "mp3" | "opus" | "aac";
+
+const targetNames: Record<ConvertTarget, string> = { flac: "FLAC", mp3: "MP3", opus: "Opus", aac: "AAC" };
+
+function isLossyTarget(target: unknown): boolean {
+  return target === "mp3" || target === "opus" || target === "aac";
+}
+
 function isMutating(screen: WorkerOperation, parameters: WorkerOperationParameters): boolean {
   if (screen === "duplicates") return typeof parameters.reportPath === "string" && parameters.reportPath.length > 0;
   return !(screen === "repair" && parameters.dryRun);
@@ -160,15 +168,17 @@ function operationParameters(
       return {
         inputPath,
         ...output,
-        target: options.target as "flac" | "mp3",
+        target: options.target as ConvertTarget,
         ...(options.target === "mp3" ? { mp3Quality: Number(options.mp3Quality) } : {}),
-        ...(options.target === "mp3" ? { lossySources: String(options.lossySources) as "skip" | "copy" | "transcode" } : {}),
+        ...(options.target === "opus" ? { bitrate: Number(options.opusBitrate) } : {}),
+        ...(options.target === "aac" ? { bitrate: Number(options.aacBitrate) } : {}),
+        ...(isLossyTarget(options.target) ? { lossySources: String(options.lossySources) as "skip" | "copy" | "transcode" } : {}),
         ...(options.target === "mp3" ? { maxArtworkSize: Number(options.maxArtworkSize) } : {}),
-        ...(options.target === "mp3" ? { replayGain: String(options.replayGain) as "off" | "track" | "album" } : {}),
-        ...(options.target === "mp3" && Object.keys(tagIssueResolutions).length > 0
+        ...(isLossyTarget(options.target) ? { replayGain: String(options.replayGain) as "off" | "track" | "album" } : {}),
+        ...(isLossyTarget(options.target) && Object.keys(tagIssueResolutions).length > 0
           ? { tagIssueResolutions }
           : {}),
-        downmixToStereo: options.downmixToStereo === true,
+        ...(isLossyTarget(options.target) ? { downmixToStereo: options.downmixToStereo === true } : {}),
         overwrite: options.existingOutput === "replace",
         update: options.existingOutput === "update",
         jobs: Number(options.convertJobs),
@@ -249,6 +259,8 @@ export function App() {
   const [options, setOptions] = useState<Record<string, string | boolean | number>>({
     target: "flac",
     mp3Quality: 0,
+    opusBitrate: 160,
+    aacBitrate: 256,
     tier: "catalog",
     jobs: 4,
     existingOutput: "stop",
@@ -672,7 +684,11 @@ export function App() {
     const lossySources = configurationValue(configuration, "LossySources");
     const maxArtworkSize = configurationValue(configuration, "Tools.FFmpeg.Mp3.MaxArtworkSize");
     const replayGain = configurationValue(configuration, "ReplayGain");
+    const opusBitrate = configurationValue(configuration, "Tools.FFmpeg.Opus.BitrateKbps");
+    const aacBitrate = configurationValue(configuration, "Tools.FFmpeg.Aac.BitrateKbps");
     setOptions((current) => ({ ...current,
+      ...(typeof opusBitrate === "number" ? { opusBitrate } : {}),
+      ...(typeof aacBitrate === "number" ? { aacBitrate } : {}),
       ...(replayGain === "off" || replayGain === "track" || replayGain === "album" ? { replayGain } : {}),
       ...(typeof maxArtworkSize === "number" ? { maxArtworkSize } : {}),
       ...(lossySources === "skip" || lossySources === "copy" || lossySources === "transcode" ? { lossySources } : {}),
@@ -894,8 +910,9 @@ export function App() {
             ? `Existing output files: ${options.existingOutput === "update" ? "update (keep current, convert new and changed)" : options.existingOutput === "replace" ? "replace all" : "stop before writing"}\n` +
               `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n` +
               `Folder playlists: ${options.playlists === true ? "write .m3u8" : "none"}\n` +
-              (options.target === "mp3" ? `Lossy sources: ${options.lossySources === "copy" ? "copy unchanged" : options.lossySources === "transcode" ? "transcode (MP3 sources copied)" : "skip"}\n` : "") +
-              (options.target === "mp3" ? `ReplayGain: ${options.replayGain === "album" ? "track and album tags" : options.replayGain === "track" ? "track tags" : "off (source tags copied)"}\n` : "") +
+              (isLossyTarget(options.target) ? `Lossy sources: ${options.lossySources === "copy" ? "copy unchanged" : options.lossySources === "transcode" ? `transcode (${targetNames[options.target as ConvertTarget]} sources copied)` : "skip"}\n` : "") +
+              (options.target === "opus" || options.target === "aac" ? `Bitrate: ${options.target === "opus" ? options.opusBitrate : options.aacBitrate} kbit/s\n` : "") +
+              (isLossyTarget(options.target) ? `ReplayGain: ${options.replayGain === "album" ? "track and album tags" : options.replayGain === "track" ? "track tags" : "off (source tags copied)"}\n` : "") +
               (options.target === "mp3" ? `Embedded artwork: ${Number(options.maxArtworkSize) > 0 ? `resize to fit ${options.maxArtworkSize} px` : "keep original"}\n` : "") +
               "\n"
             : "") +
@@ -1595,6 +1612,7 @@ export function App() {
                     <span>Output format</span>
                     <select value={String(options.target)} onChange={(event) => setOption("target", event.target.value)}>
                       <option value="flac">FLAC</option><option value="mp3">MP3</option>
+                      <option value="opus">Opus</option><option value="aac">AAC (.m4a)</option>
                     </select>
                   </label>
                   {options.target === "mp3" && (
@@ -1605,17 +1623,29 @@ export function App() {
                       </select>
                     </label>
                   )}
-                  {options.target === "mp3" && (
+                  {(options.target === "opus" || options.target === "aac") && (
+                    <label className="field">
+                      <span>Bitrate (kbit/s)</span>
+                      <select
+                        value={String(options.target === "opus" ? options.opusBitrate : options.aacBitrate)}
+                        onChange={(event) => setOption(options.target === "opus" ? "opusBitrate" : "aacBitrate", Number(event.target.value))}>
+                        {Array.from(new Set([...(options.target === "opus" ? [64, 96, 128, 160, 192, 256] : [128, 160, 192, 256, 320]),
+                          Number(options.target === "opus" ? options.opusBitrate : options.aacBitrate)])).sort((a, b) => a - b)
+                          .map((rate) => <option value={rate} key={rate}>{rate}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  {isLossyTarget(options.target) && (
                     <label className="field">
                       <span>Lossy sources (AAC, MP3, Ogg…)</span>
                       <select value={String(options.lossySources)} onChange={(event) => setOption("lossySources", event.target.value)}>
                         <option value="skip">Skip</option>
                         <option value="copy">Copy unchanged</option>
-                        <option value="transcode">Transcode to MP3 (MP3 files are copied)</option>
+                        <option value="transcode">Transcode ({targetNames[options.target as ConvertTarget]} files are copied)</option>
                       </select>
                     </label>
                   )}
-                  {options.target === "mp3" && (
+                  {isLossyTarget(options.target) && (
                     <label className="field">
                       <span>ReplayGain</span>
                       <select value={String(options.replayGain)} onChange={(event) => setOption("replayGain", event.target.value)}>
@@ -1634,7 +1664,7 @@ export function App() {
                       </select>
                     </label>
                   )}
-                  {options.target === "mp3" && <CheckField label="Allow multichannel downmix to stereo" checked={options.downmixToStereo === true} onChange={(value) => setOption("downmixToStereo", value)} />}
+                  {isLossyTarget(options.target) && <CheckField label="Allow multichannel downmix to stereo" checked={options.downmixToStereo === true} onChange={(value) => setOption("downmixToStereo", value)} />}
                   <label className="field">
                     <span>Existing output files</span>
                     <select value={String(options.existingOutput)} onChange={(event) => setOption("existingOutput", event.target.value)}>
@@ -1655,10 +1685,10 @@ export function App() {
                   <CheckField label="Disable optional metadata sidecars" checked={options.noMetadataSidecar === true} onChange={(value) => setOption("noMetadataSidecar", value)} />
                 </div>
               )}
-              {selectedOperation === "convert" && options.target === "mp3" && (
+              {selectedOperation === "convert" && isLossyTarget(options.target) && (
                 <section className="tag-resolution">
                   <div className="section-heading">
-                    <h3>MP3 tag decisions</h3>
+                    <h3>{targetNames[options.target as ConvertTarget]} tag decisions</h3>
                     <p>These choices apply only when the matching issue is detected. Blank choices remain unresolved; the configured automatic policy may apply recommended fixes, otherwise conversion stops before writing.</p>
                   </div>
                   <div className="field-grid">

@@ -28,9 +28,11 @@ const std::string kConfigurationHelp =
     "  Tools.FFmpeg.Flac: SampleRateHz (44100), BitsPerSample (16 or 24), CompressionLevel (-1 default, or 0-12).\n"
     "  Tools.FFmpeg.Mp3: SampleRateHz (0 preserves 44100/48000), FallbackSampleRateHz (48000), VbrQuality (0-9),\n"
     "    MaxArtworkSize (0 keeps original artwork, or 64-8192 px), ArtworkJpegQuality (1-31, default 2).\n"
+    "  Tools.FFmpeg.Opus: BitrateKbps (160, 6-510), Vbr (on|constrained|off), CompressionLevel (0-10, default 10); always 48 kHz.\n"
+    "  Tools.FFmpeg.Aac: BitrateKbps (256, 32-512), SampleRateHz (0 preserves 44100/48000), FallbackSampleRateHz (48000).\n"
     "  Each format has Resampler: Engine (swr|soxr), DitherMethod, FilterSize, PhaseShift,\n"
     "    LinearInterpolation, ExactRational, Cutoff and Precision. See the commented template for defaults.\n"
-    "  Each format has ExtraEncoderOptions: allowlisted integer encoder settings, never arbitrary command arguments.\n"
+    "  FLAC and MP3 have ExtraEncoderOptions: allowlisted integer encoder settings, never arbitrary command arguments.\n"
     "  Tools.FFmpeg.Analysis.SilenceThresholdDbfs (-60): sample threshold for leading/trailing silence.\n"
     "  Tools.FFmpeg.Analysis.TruePeak (true): EBU R128 true-peak measurement in analysis scans.\n"
     "  Tools.FFmpeg.Probe: SizeBytes (10485760), AnalyzeDurationMicroseconds (5000000) for library metadata probes.\n"
@@ -38,7 +40,7 @@ const std::string kConfigurationHelp =
     "  MediaDirectoryList (array): legacy menu libraries; subcommands use positional input paths instead.\n"
     "    isActive (bool, default true), mediaPath (path), mediaName (string, defaults to the path's folder name): legacy menu properties.\n"
     "  MetadataSidecars.Format (binary|json, default binary): original FLAC metadata archive written next to converted audio as .flac-metadata or readable .flac-metadata.json.\n"
-    "  MetadataSidecars.ConvertToFlac / ConvertToMp3 (disabled|optional|required, default disabled): sidecar policy per conversion target; optional runs may turn sidecars off (menu prompt or --no-metadata-sidecar), required runs reject that request. Without a sidecar, metadata the output cannot carry stops the conversion.\n"
+    "  MetadataSidecars.ConvertToFlac / ConvertToMp3 / ConvertToOpus / ConvertToAac (disabled|optional|required, default disabled): sidecar policy per conversion target; optional runs may turn sidecars off (menu prompt or --no-metadata-sidecar), required runs reject that request. Without a sidecar, metadata the output cannot carry stops the conversion.\n"
     "  RepairCategories: metadata (default fix) and integrity (default off) accept off|detect|fix; container and decode accept off|detect (default off). Repair mode options override individual configured categories for one run.\n"
     "  LogLevel (integer 0-6, default 1): detailed session-log threshold (trace, debug, info, warn, err, critical, off); console output remains concise.\n"
     "  UseAsyncMetadataReads (bool, default true): parallel TagLib metadata reads while scanning; legacy UseAsyncFFmpegCalls is also accepted.\n"
@@ -104,16 +106,20 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "Run a command with --help for its inputs, outputs, applicable settings, and examples.\n\n"
         "Configuration keys:\n" + kConfigurationHelp);
 
-    auto* convert = app.add_subcommand("convert", "Convert audio to FLAC, or lossless audio to MP3, without changing sources.");
+    auto* convert = app.add_subcommand("convert", "Convert audio to FLAC, or lossless audio to MP3, Opus or AAC, without changing sources.");
     std::string targetFormat{ "flac" };
-    auto* target = convert->add_option("--to", targetFormat, "Target: flac (default) or mp3.")
-        ->check(CLI::IsMember({ "flac", "mp3" }));
+    auto* target = convert->add_option("--to", targetFormat, "Target: flac (default), mp3, opus (.opus) or aac (.m4a).")
+        ->check(CLI::IsMember({ "flac", "mp3", "opus", "aac" }));
     auto* quality = convert->add_option("--mp3-quality", options.conversion.mp3Quality,
         "Override configured LAME VBR quality: 0 (highest) through 9 (lowest).")->check(CLI::Range(0, 9));
     auto* downmix = convert->add_flag("--downmix-to-stereo", options.conversion.downmixToStereo,
-        "Allow multichannel input to be downmixed to stereo for MP3; logs the change.");
+        "Downmix multichannel input to stereo for lossy targets (required for MP3 multichannel input); logs the change.");
+    auto* bitrate = convert->add_option("--bitrate", options.conversion.bitrate,
+        "Opus (6-510) or AAC (32-512) bitrate in kbps. Defaults to Tools.FFmpeg.Opus/Aac.BitrateKbps.")
+        ->check(CLI::Range(6, 512));
     quality->needs(target);
     downmix->needs(target);
+    bitrate->needs(target);
     convert->add_option("input-dir", options.inputPath,
         "Directory tree to convert (FLAC, APE, DSF, DFF, DSD, WV, WAV, M2TS, and M4A).")
         ->required()
@@ -121,7 +127,7 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
             return value.empty() ? "input directory must not be empty" : std::string{};
         });
     convert->add_option("--output-dir", options.outputDirectory,
-        "Base output root: <root>/<normalized-flac|converted-mp3>/<input-folder-name>, preserving relative paths. Defaults to config OutDirectory.")
+        "Base output root: <root>/<normalized-flac|converted-mp3|converted-opus|converted-aac>/<input-folder-name>, preserving relative paths. Defaults to config OutDirectory.")
         ->check([](const std::string& value) {
             return isBlankPath(value) ? "output directory must not be blank" : std::string{};
         })
@@ -150,13 +156,13 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         LossySourcePolicy policy{};
         ParseLossySourcePolicy(value, policy);
         options.conversion.lossySources = policy;
-    }, "MP3 output of lossy sources: skip, copy unchanged, or transcode (same-codec sources are copied). Defaults to LossySources.")
+    }, "Lossy-target output of lossy sources: skip, copy unchanged, or transcode (same-codec sources are copied). Defaults to LossySources.")
         ->check(CLI::IsMember({ "skip", "copy", "transcode" }));
     auto* replayGain = convert->add_option_function<std::string>("--replaygain", [&options](const std::string& value) {
         ReplayGainMode mode{};
         ParseReplayGainMode(value, mode);
         options.conversion.replayGain = mode;
-    }, "MP3 output: write ReplayGain 2.0 tags measured from the source audio (off, track, or album = per source folder). Defaults to ReplayGain.")
+    }, "Lossy targets: write ReplayGain 2.0 tags (Opus: R128 gain tags) measured from the source audio (off, track, or album = per source folder). Defaults to ReplayGain.")
         ->check(CLI::IsMember({ "off", "track", "album" }));
     convert->add_option_function<int>("--max-artwork-size", [&options](int value) {
         options.conversion.maxArtworkSize = value;
@@ -170,10 +176,23 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\"\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\" --update --jobs 4 --continue-on-error\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --config \"D:\\settings\\config.json\""));
-    convert->callback([&options, &targetFormat, quality, downmix, replayGain] {
-        options.conversion.target = targetFormat == "mp3" ? AudioTarget::Mp3 : AudioTarget::Flac;
-        if (options.conversion.target != AudioTarget::Mp3 && (quality->count() || downmix->count() || replayGain->count())) {
-            throw CLI::ValidationError("MP3 options require --to mp3");
+    convert->callback([&options, &targetFormat, quality, downmix, replayGain, bitrate] {
+        ParseAudioTarget(targetFormat, options.conversion.target);
+        const auto target = options.conversion.target;
+        if (quality->count() && target != AudioTarget::Mp3) {
+            throw CLI::ValidationError("--mp3-quality requires --to mp3");
+        }
+        if ((downmix->count() || replayGain->count()) && !IsLossyTarget(target)) {
+            throw CLI::ValidationError("--downmix-to-stereo and --replaygain require --to mp3, opus or aac");
+        }
+        if (bitrate->count()) {
+            if (target != AudioTarget::Opus && target != AudioTarget::Aac) {
+                throw CLI::ValidationError("--bitrate requires --to opus or --to aac");
+            }
+            if ((target == AudioTarget::Opus && options.conversion.bitrate > 510) ||
+                (target == AudioTarget::Aac && options.conversion.bitrate < 32)) {
+                throw CLI::ValidationError("--bitrate is outside the target range (Opus 6-510, AAC 32-512 kbps)");
+            }
         }
         options.action = CommandAction::Convert;
     });

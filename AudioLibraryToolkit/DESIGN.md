@@ -94,7 +94,7 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
+| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `scan <library> [--output-dir] [--full-rescan] [--tier catalog\|integrity\|analysis] [--archive-flac-metadata\|--no-archive-flac-metadata]` | `ApplicationServices::Run` → `ScanFolderAndCreateJSON` | One library; name = folder name; archive flags override configuration |
 | `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
 | `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
@@ -824,7 +824,7 @@ into the existing group. Removed legacy argument strings are not runtime overrid
 **Sidecar:** original leading ID3, `fLaC` marker and every metadata block byte-for-byte, plus trailing APE/ID3v1;
 no audio. Describes the source, not the output.
 
-**`conversion-audit.json` (`schemaVersion` 1):** `source`, `output`, `target` (`FLAC`/`MP3`), `status`
+**`conversion-audit.json` (`schemaVersion` 1):** `source`, `output`, `target` (`FLAC`/`MP3`/`Opus`/`AAC`), `status`
 (`completed`/`completed-with-errors`/`failed`), `errorType` (`""`, `AUDIO`, `PRESERVATION`, `COPY`, `IO`,
 `INCOMPLETE`), `updateMode`, `continueOnError`, `parallelJobs`, `playlists`, `counts`
 {`plannedAudio`, `plannedCompanions`, `installedAudio`, `installedCompanions`, `skippedAudio`,
@@ -950,14 +950,16 @@ prerequisites. CI uses Ubuntu 24.04 and Windows runners for Debug and Release.
 
 ## Extension points
 
-Adding an output target (`AudioTarget` value): many sites use a binary `target == AudioTarget::Mp3 ? … : …`, so a new
-value silently gets FLAC behaviour unless each site is updated:
+Adding an output target (`AudioTarget` value): per-target names, extensions, codecs and encoders come from the
+helpers in `include/conversion/ConversionOptions.h` (`AudioTargetKey`, `AudioTargetExtension`, `AudioTargetEncoder`,
+`IsLossyTarget`), and lossy-only behaviour branches on `IsLossyTarget`. Format-specific encoder arguments, tag writing
+and gain tags still need each site below updated:
 
 | Concern | Site |
 |---|---|
 | CLI choice and option validation | `app/CommandLine.cpp#ParseCommandLine` |
 | Worker request (when exposed) and shared CLI/worker dispatch | `docs/api/worker-protocol-v1.md`, `app/WorkerProtocol.cpp#makeOptions`, `app/ApplicationServices.cpp#ApplicationServices::Run` |
-| Output tree name (`normalized-flac`/`converted-mp3`) | `common/OutputLayout.h#OutputLayout::Conversion` |
+| Output tree name (`normalized-flac`/`converted-mp3`/`converted-opus`/`converted-aac`) | `common/OutputLayout.h#OutputLayout::Conversion` |
 | Menu entry, prompts, preview text | `app/AudioLibraryToolkitMain.cpp#GetUserAction`, `app/AudioLibraryToolkitMain.cpp#ConfigureManualMp3`, `app/AudioLibraryToolkitMain.cpp#ShowConversionPreview` |
 | Accepted inputs, target extension, sidecar decision | `conversion/FolderConvert.cpp#FolderConvert::PrepareConversion` |
 | Audit `target` value, sidecar verification | `conversion/FolderConvert.cpp#writeAudit`, `conversion/FolderConvert.cpp#FolderConvert::ExecuteConversion` |

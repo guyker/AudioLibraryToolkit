@@ -27,7 +27,9 @@ export const configurationGroups = {
     "Tools.FFmpeg.Mp3.SampleRateHz", "Tools.FFmpeg.Mp3.FallbackSampleRateHz",
     "Tools.FFmpeg.Mp3.VbrQuality", "Tools.FFmpeg.Mp3.MaxArtworkSize", "Tools.FFmpeg.Mp3.ArtworkJpegQuality",
     "Tools.FFmpeg.Mp3.ExtraEncoderOptions",
-    ...["Flac", "Mp3"].flatMap((format) => [
+    "Tools.FFmpeg.Opus.BitrateKbps", "Tools.FFmpeg.Opus.Vbr", "Tools.FFmpeg.Opus.CompressionLevel",
+    "Tools.FFmpeg.Aac.BitrateKbps", "Tools.FFmpeg.Aac.SampleRateHz", "Tools.FFmpeg.Aac.FallbackSampleRateHz",
+    ...["Flac", "Mp3", "Opus", "Aac"].flatMap((format) => [
       "Engine", "DitherMethod", "FilterSize", "PhaseShift", "LinearInterpolation",
       "ExactRational", "Cutoff", "Precision",
     ].map((key) => `Tools.FFmpeg.${format}.Resampler.${key}`)),
@@ -85,7 +87,8 @@ export const configurationFields = {
   MetadataSidecars: {
     control: "json",
     help: "Keeps the original FLAC metadata next to converted files (JSON object). Format: \"binary\" (exact " +
-      ".flac-metadata file) or \"json\" (readable .flac-metadata.json). ConvertToFlac and ConvertToMp3: " +
+      ".flac-metadata file) or \"json\" (readable .flac-metadata.json). ConvertToFlac, ConvertToMp3, ConvertToOpus and " +
+      "ConvertToAac: " +
       "\"disabled\", \"optional\" or \"required\". Optional lets a run turn sidecars off; required refuses that. " +
       "Without a sidecar, a conversion that would lose metadata the output cannot carry stops instead. " +
       "Affects conversions only.",
@@ -339,21 +342,53 @@ Object.assign(configurationFields, {
     help: "Integer-valued MP3 tuning: reservoir, joint_stereo, copyright, original (0/1), cutoff (0-24000 Hz). " +
       "No arbitrary flags, input/output paths or filter graphs. ID3v2.4 metadata preservation remains mandatory.",
   },
+  "Tools.FFmpeg.Opus.BitrateKbps": {
+    control: "number", min: 6, max: 510, step: 1,
+    help: "Default Opus bitrate in kbit/s (6-510, default 160). A Convert run bitrate overrides it. " +
+      "Opus output is always 48000 Hz; multichannel sources keep their channels unless downmixed.",
+  },
+  "Tools.FFmpeg.Opus.Vbr": {
+    control: "select",
+    options: [
+      { value: "on", label: "on - variable bitrate" },
+      { value: "constrained", label: "constrained - VBR near the target" },
+      { value: "off", label: "off - constant bitrate" },
+    ],
+    help: "libopus rate control: on (variable bitrate, default), constrained (each packet stays near the " +
+      "target) or off (constant bitrate).",
+  },
+  "Tools.FFmpeg.Opus.CompressionLevel": {
+    control: "number", min: 0, max: 10, step: 1,
+    help: "libopus encoder complexity 0-10 (default 10, best quality). Lower values encode faster.",
+  },
+  "Tools.FFmpeg.Aac.BitrateKbps": {
+    control: "number", min: 32, max: 512, step: 1,
+    help: "Default AAC-LC bitrate in kbit/s for .m4a output (32-512, default 256), using FFmpeg's native AAC " +
+      "encoder. A Convert run bitrate overrides it.",
+  },
+  "Tools.FFmpeg.Aac.SampleRateHz": {
+    control: "number", min: 0, max: 96000, step: 1,
+    help: "0 preserves 44100/48000 source rates and uses the fallback otherwise; or an explicit AAC rate.",
+  },
+  "Tools.FFmpeg.Aac.FallbackSampleRateHz": {
+    control: "number", min: 8000, max: 96000, step: 1,
+    help: "When AAC SampleRateHz is 0 and the source is not 44100/48000 Hz, use this rate (default 48000).",
+  },
   "Tools.FFmpeg.Analysis.SilenceThresholdDbfs": {
     control: "number", min: -120, max: 0, step: "any",
     help: "Decoded sample threshold used by analysis scans to measure leading/trailing silence (-60 dBFS default). " +
       "Changing it invalidates cached analysis measurements, so affected files are decoded again.",
   },
 });
-for (const format of ["Flac", "Mp3"]) {
+for (const format of ["Flac", "Mp3", "Opus", "Aac"]) {
   const prefix = `Tools.FFmpeg.${format}.Resampler.`;
   Object.assign(configurationFields, {
     [prefix + "Engine"]: select(["swr", "soxr"],
       "Resampling engine: swr (default) or soxr. The selected FFmpeg must support it; missing capabilities " +
-      "fail explicitly. MP3 resampling is used only when its output rate differs from the source."),
+      "fail explicitly. Lossy-target resampling is used only when the output rate differs from the source."),
     [prefix + "DitherMethod"]: select(["none", "rectangular", "triangular", "triangular_hp", "lipshitz",
       "shibata", "low_shibata", "high_shibata", "f_weighted", "modified_e_weighted", "improved_e_weighted"],
-    "Dithering method for sample conversion. FLAC defaults to triangular, MP3 to none. Noise-shaped methods " +
+    "Dithering method for sample conversion. FLAC defaults to triangular; MP3, Opus and AAC to none. Noise-shaped methods " +
       "may require supported sample rates; unsupported combinations fail in FFmpeg."),
     [prefix + "FilterSize"]: { control: "number", min: 0, max: 1024, step: 1,
       help: "swr resampling filter size (default 32). Larger filters trade CPU work for filtering quality. " +

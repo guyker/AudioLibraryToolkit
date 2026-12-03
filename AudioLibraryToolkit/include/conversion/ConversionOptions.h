@@ -6,7 +6,72 @@
 #include <string>
 #include <string_view>
 
-enum class AudioTarget { Flac, Mp3 };
+enum class AudioTarget { Flac, Mp3, Opus, Aac };
+
+inline bool ParseAudioTarget(std::string_view text, AudioTarget& target)
+{
+    if (text == "flac") target = AudioTarget::Flac;
+    else if (text == "mp3") target = AudioTarget::Mp3;
+    else if (text == "opus") target = AudioTarget::Opus;
+    else if (text == "aac") target = AudioTarget::Aac;
+    else return false;
+    return true;
+}
+
+// Lossy targets share the lossy-source policy, tag-issue resolutions and computed loudness tags.
+inline bool IsLossyTarget(AudioTarget target) { return target != AudioTarget::Flac; }
+
+inline const char* AudioTargetKey(AudioTarget target)
+{
+    switch (target) {
+    case AudioTarget::Mp3: return "mp3";
+    case AudioTarget::Opus: return "opus";
+    case AudioTarget::Aac: return "aac";
+    default: return "flac";
+    }
+}
+
+inline const char* AudioTargetName(AudioTarget target)
+{
+    switch (target) {
+    case AudioTarget::Mp3: return "MP3";
+    case AudioTarget::Opus: return "Opus";
+    case AudioTarget::Aac: return "AAC";
+    default: return "FLAC";
+    }
+}
+
+inline const char* AudioTargetExtension(AudioTarget target)
+{
+    switch (target) {
+    case AudioTarget::Mp3: return ".mp3";
+    case AudioTarget::Opus: return ".opus";
+    case AudioTarget::Aac: return ".m4a";
+    default: return ".flac";
+    }
+}
+
+// FFmpeg codec name of the encoded output stream (ffprobe codec_name).
+inline const char* AudioTargetCodec(AudioTarget target)
+{
+    switch (target) {
+    case AudioTarget::Mp3: return "mp3";
+    case AudioTarget::Opus: return "opus";
+    case AudioTarget::Aac: return "aac";
+    default: return "flac";
+    }
+}
+
+// FFmpeg encoder; AAC uses FFmpeg's native encoder (libfdk_aac is not redistributable).
+inline const char* AudioTargetEncoder(AudioTarget target)
+{
+    switch (target) {
+    case AudioTarget::Mp3: return "libmp3lame";
+    case AudioTarget::Opus: return "libopus";
+    case AudioTarget::Aac: return "aac";
+    default: return "flac";
+    }
+}
 
 // Effective sidecar format for one conversion run, resolved from MetadataSidecars settings.
 enum class MetadataSidecarFormat { None, Binary, Json };
@@ -88,11 +153,30 @@ struct Mp3FormatSettings
     std::map<std::string, int> ExtraEncoderOptions{};
 };
 
+// Opus always encodes at 48 kHz; other source rates are resampled.
+struct OpusFormatSettings
+{
+    int BitrateKbps{ 160 };
+    std::string Vbr{ "on" }; // on | constrained | off
+    int CompressionLevel{ 10 };
+    ResamplerSettings Resampler{ "swr", "none" };
+};
+
+struct AacFormatSettings
+{
+    int BitrateKbps{ 256 };
+    int SampleRateHz{ 0 }; // Preserve a supported source rate; otherwise use the fallback.
+    int FallbackSampleRateHz{ 48000 };
+    ResamplerSettings Resampler{ "swr", "none" };
+};
+
 struct FFmpegToolSettings
 {
     std::wstring Executable{ L"bundled" };
     FlacFormatSettings Flac{};
     Mp3FormatSettings Mp3{};
+    OpusFormatSettings Opus{};
+    AacFormatSettings Aac{};
     int ProbeSizeBytes{ 10 * 1024 * 1024 };
     int ProbeAnalyzeDurationMicroseconds{ 5000000 };
     bool AnalysisTruePeak{ true };
@@ -121,4 +205,7 @@ struct ConversionOptions
     std::optional<int> maxArtworkSize{};
     // Unset uses Conversion.ReplayGain; resolved by PrepareConversion. Applies to lossy targets only.
     std::optional<ReplayGainMode> replayGain{};
+    // Opus/AAC kbps; -1 uses the target profile's BitrateKbps (resolved by PrepareConversion).
+    // Kept last so positional initializers of the leading members stay valid.
+    int bitrate{ -1 };
 };

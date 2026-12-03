@@ -422,6 +422,17 @@ rapidjson::Value ffmpegJson(const FFmpegToolSettings& settings, rapidjson::Docum
     mp3.AddMember("ExtraEncoderOptions", encoderOptionsJson(settings.Mp3.ExtraEncoderOptions, allocator), allocator);
     value.AddMember("Flac", flac, allocator);
     value.AddMember("Mp3", mp3, allocator);
+    rapidjson::Value opus(rapidjson::kObjectType), aac(rapidjson::kObjectType);
+    opus.AddMember("BitrateKbps", settings.Opus.BitrateKbps, allocator);
+    opus.AddMember("Vbr", rapidjson::Value(settings.Opus.Vbr.c_str(), allocator), allocator);
+    opus.AddMember("CompressionLevel", settings.Opus.CompressionLevel, allocator);
+    opus.AddMember("Resampler", resamplerJson(settings.Opus.Resampler, allocator), allocator);
+    aac.AddMember("BitrateKbps", settings.Aac.BitrateKbps, allocator);
+    aac.AddMember("SampleRateHz", settings.Aac.SampleRateHz, allocator);
+    aac.AddMember("FallbackSampleRateHz", settings.Aac.FallbackSampleRateHz, allocator);
+    aac.AddMember("Resampler", resamplerJson(settings.Aac.Resampler, allocator), allocator);
+    value.AddMember("Opus", opus, allocator);
+    value.AddMember("Aac", aac, allocator);
     rapidjson::Value probe(rapidjson::kObjectType);
     probe.AddMember("SizeBytes", settings.ProbeSizeBytes, allocator);
     probe.AddMember("AnalyzeDurationMicroseconds", settings.ProbeAnalyzeDurationMicroseconds, allocator);
@@ -543,6 +554,25 @@ bool readFFmpegSettings(const rapidjson::Value& value, FFmpegToolSettings& setti
             !rates.contains(settings.Mp3.FallbackSampleRateHz)) return fail("Unsupported MP3 sample rate.");
         if (settings.Mp3.MaxArtworkSize != 0 && settings.Mp3.MaxArtworkSize < 64)
             return fail("MaxArtworkSize must be 0 (keep original artwork) or 64-8192 pixels.");
+    }
+    if (value.HasMember("Opus")) {
+        const auto& o = value["Opus"];
+        if (!o.IsObject()) return fail("Opus must be an object.");
+        if (!integer(o, "BitrateKbps", settings.Opus.BitrateKbps, 6, 510) ||
+            !choice(o, "Vbr", settings.Opus.Vbr, { "on", "constrained", "off" }) ||
+            !integer(o, "CompressionLevel", settings.Opus.CompressionLevel, 0, 10) ||
+            !resampler(o, settings.Opus.Resampler)) return false;
+    }
+    if (value.HasMember("Aac")) {
+        const auto& a = value["Aac"];
+        if (!a.IsObject()) return fail("Aac must be an object.");
+        const std::set<int> rates{ 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000 };
+        if (!integer(a, "BitrateKbps", settings.Aac.BitrateKbps, 32, 512) ||
+            !integer(a, "SampleRateHz", settings.Aac.SampleRateHz, 0, 96000) ||
+            !integer(a, "FallbackSampleRateHz", settings.Aac.FallbackSampleRateHz, 8000, 96000) ||
+            !resampler(a, settings.Aac.Resampler)) return false;
+        if ((settings.Aac.SampleRateHz != 0 && !rates.contains(settings.Aac.SampleRateHz)) ||
+            !rates.contains(settings.Aac.FallbackSampleRateHz)) return fail("Unsupported AAC sample rate.");
     }
     if (value.HasMember("Analysis")) {
         const auto& a = value["Analysis"];
@@ -1530,6 +1560,8 @@ std::string AppSettingsJson::toJsonString() const {
         MetadataSidecars.Format == MetadataSidecarFormat::Json ? "json" : "binary"), allocator);
     sidecarObj.AddMember("ConvertToFlac", rapidjson::StringRef(policyName(MetadataSidecars.ConvertToFlac)), allocator);
     sidecarObj.AddMember("ConvertToMp3", rapidjson::StringRef(policyName(MetadataSidecars.ConvertToMp3)), allocator);
+    sidecarObj.AddMember("ConvertToOpus", rapidjson::StringRef(policyName(MetadataSidecars.ConvertToOpus)), allocator);
+    sidecarObj.AddMember("ConvertToAac", rapidjson::StringRef(policyName(MetadataSidecars.ConvertToAac)), allocator);
     doc.AddMember("MetadataSidecars", sidecarObj, allocator);
 
     rapidjson::Value repairObj(rapidjson::kObjectType);
@@ -1836,7 +1868,9 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
             return true;
         };
         if (!readPolicy("ConvertToFlac", MetadataSidecars.ConvertToFlac) ||
-            !readPolicy("ConvertToMp3", MetadataSidecars.ConvertToMp3)) {
+            !readPolicy("ConvertToMp3", MetadataSidecars.ConvertToMp3) ||
+            !readPolicy("ConvertToOpus", MetadataSidecars.ConvertToOpus) ||
+            !readPolicy("ConvertToAac", MetadataSidecars.ConvertToAac)) {
             return false;
         }
     }

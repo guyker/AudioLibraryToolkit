@@ -9,7 +9,8 @@ namespace OutputLayout
 inline std::filesystem::path Conversion(const std::filesystem::path& root,
     AudioTarget target, const std::filesystem::path& library)
 {
-    return root / (target == AudioTarget::Mp3 ? "converted-mp3" : "normalized-flac") / library;
+    return root / (target == AudioTarget::Flac ? std::string("normalized-flac")
+        : "converted-" + std::string(AudioTargetKey(target))) / library;
 }
 
 inline std::filesystem::path Catalog(const std::filesystem::path& root,

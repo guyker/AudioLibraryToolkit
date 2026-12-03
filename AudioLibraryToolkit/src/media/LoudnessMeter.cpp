@@ -1,5 +1,6 @@
 #include "LoudnessMeter.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -112,6 +113,12 @@ std::string ReplayGain::FormatGain(double lufs)
     if (std::fabs(gain) < 0.005) gain = 0; // Avoid "-0.00 dB".
     std::snprintf(text, sizeof(text), "%.2f dB", gain);
     return text;
+}
+
+std::string ReplayGain::FormatR128Gain(double lufs)
+{
+    const double q78 = std::round((R128ReferenceLufs - lufs) * 256.0);
+    return std::to_string(static_cast<int>(std::clamp(q78, -32768.0, 32767.0)));
 }
 
 std::string ReplayGain::FormatPeak(double peak)

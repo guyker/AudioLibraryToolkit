@@ -16,7 +16,7 @@ checks, collision handling, and output safety rules remain authoritative.
 
 | Operation | Required parameters | Optional parameters |
 |---|---|---|
-| `convert` | `inputPath` | `target` (`flac` or `mp3`), `mp3Quality` (0-9), `downmixToStereo`, `overwrite`, `update`, `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
+| `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
 | `scan` | `inputPath` | `fullRescan`, `tier`, `archiveFlacMetadata`, `outputDirectory`, `configPath` |
 | `duplicates` | `jsonDirectory` | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `duplicateSelectionAction` (`copy` default, or `move`; `move` requires non-empty `duplicateQuarantinePaths` and feature `duplicates.move.v1`), `outputDirectory`, `configPath` |
 | `databaseImport` | `jsonDirectory` | `outputDirectory`, `configPath` |
@@ -44,10 +44,11 @@ For conversion, `update` keeps destinations whose modification time is not older
 older ones; it cannot be combined with `overwrite`. `jobs` sets concurrent encodes for this request (0 automatic) and
 `continueOnError` records failed files and converts the rest; both default to `ParallelJobs` and `ContinueOnError`.
 `playlists` writes a `<folder>.m3u8` per output folder and defaults to `Playlists`.
-`lossySources` (`skip`|`copy`|`transcode`, MP3 only; invalid values are rejected) defaults to `LossySources`.
-`replayGain` (`off`|`track`|`album`, MP3 only; invalid values are rejected) defaults to `ReplayGain`.
+`lossySources` (`skip`|`copy`|`transcode`, lossy targets only; invalid values are rejected) defaults to `LossySources`.
+`replayGain` (`off`|`track`|`album`, lossy targets only; invalid values are rejected) defaults to `ReplayGain`.
 `maxArtworkSize` (integer 0 or 64-8192, MP3 only) scales larger embedded pictures to fit and defaults to
 `Tools.FFmpeg.Mp3.MaxArtworkSize`; 0 keeps original artwork.
+`bitrate` defaults to `Tools.FFmpeg.Opus.BitrateKbps` or `Tools.FFmpeg.Aac.BitrateKbps` and is rejected for FLAC/MP3.
 A run that finishes with recorded failures reports `completed.status` `failed` (exit code 1) while its verified
 outputs stay installed; `conversion-audit.json` has `status: completed-with-errors` and lists each failed file.
 Older v1 workers ignore these fields, so clients must not rely on them without a matching worker build.

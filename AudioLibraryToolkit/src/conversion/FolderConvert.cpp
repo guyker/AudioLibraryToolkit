@@ -248,7 +248,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("schemaVersion"); writer.Int(1);
     text("source", CommonUtils::path_to_utf8(plan.input));
     text("output", CommonUtils::path_to_utf8(displayOutput));
-    text("target", plan.options.target == AudioTarget::Mp3 ? "MP3" : "FLAC");
+    text("target", AudioTargetName(plan.options.target));
     text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
         plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
     text("status", !errorType.empty() ? "failed" : failed > 0 ? "completed-with-errors" : "completed");
@@ -257,10 +257,15 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
     writer.Key("parallelJobs"); writer.Uint64(plan.workers);
     writer.Key("playlists"); writer.Bool(plan.playlists);
-    if (plan.options.target == AudioTarget::Mp3) {
+    if (IsLossyTarget(plan.options.target)) {
         text("lossySources", LossySourcePolicyName(plan.lossySources));
         text("replayGain", ReplayGainModeName(plan.replayGain));
-        writer.Key("maxArtworkSize"); writer.Int(plan.options.ffmpeg.Mp3.MaxArtworkSize);
+        if (plan.options.target == AudioTarget::Mp3) {
+            writer.Key("maxArtworkSize"); writer.Int(plan.options.ffmpeg.Mp3.MaxArtworkSize);
+        }
+        else {
+            writer.Key("bitrateKbps"); writer.Int(plan.options.bitrate);
+        }
     }
     writer.Key("counts"); writer.StartObject();
     writer.Key("plannedAudio"); writer.Uint64(plan.audio.size());
@@ -279,7 +284,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("skippedUnchangedDirectories"); writer.Uint64(plan.skippedDirectories.size());
     writer.Key("skippedByTagIssue"); writer.Uint64(plan.tagIssueSkipped.size());
     writer.EndObject();
-    if (plan.options.target == AudioTarget::Mp3) {
+    if (IsLossyTarget(plan.options.target)) {
         writer.Key("tagIssueResolutions"); writer.StartObject();
         for (const auto kind : Mp3TagIssues::AllKinds) {
             const auto action = plan.options.tagIssues.Get(kind);
@@ -634,7 +639,25 @@ int FolderConvert::PrepareConversion(
         }
         options.replayGain = configured;
     }
-    plan.replayGain = options.target == AudioTarget::Mp3 ? *options.replayGain : ReplayGainMode::Off;
+    plan.replayGain = IsLossyTarget(options.target) ? *options.replayGain : ReplayGainMode::Off;
+    if (options.bitrate != -1 && options.target != AudioTarget::Opus && options.target != AudioTarget::Aac) {
+        spdlog::error("A bitrate applies only to Opus and AAC output.");
+        return -1;
+    }
+    if (options.target == AudioTarget::Opus) {
+        if (options.bitrate == -1) options.bitrate = options.ffmpeg.Opus.BitrateKbps;
+        if (options.bitrate < 6 || options.bitrate > 510) {
+            spdlog::error("Opus bitrate must be 6-510 kbit/s; got {}.", options.bitrate);
+            return -1;
+        }
+    }
+    else if (options.target == AudioTarget::Aac) {
+        if (options.bitrate == -1) options.bitrate = options.ffmpeg.Aac.BitrateKbps;
+        if (options.bitrate < 32 || options.bitrate > 512) {
+            spdlog::error("AAC bitrate must be 32-512 kbit/s; got {}.", options.bitrate);
+            return -1;
+        }
+    }
     const int jobs = options.jobs >= 0 ? options.jobs : AppSettingsJson::AppSetting()->ParallelJobs;
     if (jobs < 0 || jobs > 16) {
         spdlog::error("Parallel jobs must be 0 (automatic) or 1-16; got {}.", jobs);
@@ -839,7 +862,7 @@ int FolderConvert::PrepareConversion(
                         plan.skippedAudio.push_back(entry.path());
                         count(entry.path(), true, false);
                     }
-                    else if (plan.lossySources == LossySourcePolicy::Copy || *codec == "mp3") {
+                    else if (plan.lossySources == LossySourcePolicy::Copy || *codec == AudioTargetCodec(options.target)) {
                         // Same-codec sources are copied, never re-encoded (generation loss without benefit).
                         companions.push_back(entry);
                         lossyCopySources.insert(entry.path());
@@ -976,7 +999,7 @@ int FolderConvert::PrepareConversion(
         }
 
         fs::path target = outputRoot / relativePath;
-        target.replace_extension(options.target == AudioTarget::Mp3 ? ".mp3" : ".flac");
+        target.replace_extension(AudioTargetExtension(options.target));
         const fs::path canonicalSource = fs::weakly_canonical(source, ec);
         if (ec) {
             spdlog::error("Cannot resolve source path '{}': {}", CommonUtils::path_to_utf8(source), ec.message());
@@ -1012,7 +1035,7 @@ int FolderConvert::PrepareConversion(
         }
 
         plan.audio.push_back({ source, target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
-        if (options.target == AudioTarget::Mp3) {
+        if (IsLossyTarget(options.target)) {
             Mp3TagIssues::FlacTagSource tagSource;
             std::string tagError;
             if (PreservationAudit::ReadFlacTagSource(source, tagSource, tagError)) {
@@ -1413,6 +1436,13 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             for (std::size_t track = 0; track < tracks.size(); ++track) {
                 const auto trackLoudness = LoudnessMeter::IntegratedLoudness(tracks[track].blocks);
                 std::vector<std::pair<std::string, std::string>> tags;
+                if (plan.options.target == AudioTarget::Opus) {
+                    // Opus players read R128 gains (RFC 7845), not REPLAYGAIN_* tags.
+                    if (trackLoudness) tags.emplace_back("R128_TRACK_GAIN", ReplayGain::FormatR128Gain(*trackLoudness));
+                    if (albumLoudness) tags.emplace_back("R128_ALBUM_GAIN", ReplayGain::FormatR128Gain(*albumLoudness));
+                    replayGainTags[measurement.audioIndexes[track]] = std::move(tags);
+                    continue;
+                }
                 if (trackLoudness) {
                     tags.emplace_back("REPLAYGAIN_TRACK_GAIN", ReplayGain::FormatGain(*trackLoudness));
                     tags.emplace_back("REPLAYGAIN_TRACK_PEAK", ReplayGain::FormatPeak(tracks[track].peak));
@@ -1581,7 +1611,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             ++progress->copied;
         }
         spdlog::debug("Copied {}file unchanged: {}",
-            plan.options.target == AudioTarget::Mp3 ? "companion " : "",
+            IsLossyTarget(plan.options.target) ? "companion " : "",
             CommonUtils::path_to_utf8(relativeTarget));
         overallProgress->Advance();
     }

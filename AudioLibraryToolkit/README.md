@@ -43,7 +43,8 @@ AudioLibraryToolkit convert "D:\Music" --to mp3 --output-dir "E:\AudioOutput"
 
 By default, scanning catalogs FLAC and MP3 without decoding audio; use `scan --tier integrity` for full-decode checks.
 Run `AudioLibraryToolkit` without arguments for the interactive menu. The conversion command requires an FFmpeg
-executable; FLAC-to-MP3 conversion also requires its `libmp3lame` encoder.
+executable; lossy targets also require its `libmp3lame` (MP3) or `libopus` (Opus) encoder; AAC uses FFmpeg's native
+`aac` encoder.
 
 For example, comparing two generated copies of a FLAC track produces output like this (excerpt):
 
@@ -68,6 +69,7 @@ Found 1 duplicate album pair(s) in 1 group(s) (exact 1, strong 0, probable 0, pa
 | Worker duplicate move (Desktop) | `removed-duplicates\<unique-move-folder>\<album-folder>` |
 | 4 / `db import` | `catalog-sqlite\<library-name>\catalog-v2.sqlite` |
 | 6 / `convert --to mp3` | `converted-mp3\<library-name>` |
+| `convert --to opus` / `--to aac` | `converted-opus\<library-name>` / `converted-aac\<library-name>` |
 | 7 / `repair` | `repaired-metadata\<library-name>` |
 
 Relative source paths are retained within conversion and repair output. Audits, reports and sidecars stay alongside
@@ -426,6 +428,8 @@ remain unresolved.
 AudioLibraryToolkit convert "D:\Music" --output-dir "E:\Converted"
 AudioLibraryToolkit convert "D:\Music" --to mp3 --output-dir "E:\MP3"
 AudioLibraryToolkit convert "D:\Music" --to mp3 --mp3-quality 2 --output-dir "E:\MP3"
+AudioLibraryToolkit convert "D:\Music" --to opus --bitrate 128 --output-dir "E:\Portable"
+AudioLibraryToolkit convert "D:\Music" --to aac --output-dir "E:\Portable"
 AudioLibraryToolkit scan "D:\Music" --output-dir "E:\Catalog"
 AudioLibraryToolkit scan "D:\Music" --full-rescan --tier integrity
 AudioLibraryToolkit scan "D:\Music" --archive-flac-metadata
@@ -597,6 +601,18 @@ MP3's default profile keeps 44.1/48 kHz source rates; other accepted rates are r
 `Tools.FFmpeg.Mp3` can choose another supported rate, fallback and resampler, independently of FLAC settings and
 without first reducing source depth to 16-bit. The minimum source-quality rule still applies. Mono/stereo are retained;
 multichannel inputs fail unless `--downmix-to-stereo` explicitly permits a logged stereo downmix.
+
+### Opus and AAC
+
+`--to opus` writes Ogg Opus (`.opus`, libopus, always 48 kHz) and `--to aac` writes AAC-LC in `.m4a` (FFmpeg's native
+`aac` encoder; 44.1/48 kHz kept, other rates resampled to `FallbackSampleRateHz`). Both accept the same lossless inputs,
+`--lossy-sources`, `--replaygain` and `--downmix-to-stereo` as MP3. Bitrate comes from `Tools.FFmpeg.Opus.BitrateKbps`
+(default 160) or `Tools.FFmpeg.Aac.BitrateKbps` (default 256); `--bitrate N` overrides it for one run (Opus 6-510,
+AAC 32-512) and is rejected for FLAC/MP3, as `--mp3-quality` is for Opus/AAC. Up to 8 channels are kept unless
+downmixed. Tags and pictures are written through TagLib (Vorbis comments and `METADATA_BLOCK_PICTURE` for Opus, MP4
+atoms and `covr` for AAC); `MaxArtworkSize` applies only to MP3. ReplayGain writes `R128_TRACK_GAIN`/`R128_ALBUM_GAIN`
+(Q7.8, -23 LUFS reference) for Opus and `REPLAYGAIN_*` tags for AAC. Sidecars follow
+`MetadataSidecars.ConvertToOpus`/`ConvertToAac`.
 
 Standard and custom tags, chapters and supported embedded pictures are mapped to **ID3v2.4**.
 Pictures are copied without image re-encoding, including their types/descriptions. Xing/LAME timing

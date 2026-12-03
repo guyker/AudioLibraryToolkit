@@ -205,6 +205,8 @@ class ConversionTests(unittest.TestCase):
                 "Format": "binary",
                 "ConvertToFlac": "required",
                 "ConvertToMp3": "required",
+                "ConvertToOpus": "required",
+                "ConvertToAac": "required",
             }}), encoding="utf-8")
         cls.fixture = cls.root / "fixture.flac"
         checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
@@ -489,7 +491,8 @@ class ConversionTests(unittest.TestCase):
         return self.destination() / Path(self.name).with_suffix(".mp3")
 
     def destination(self, target="mp3"):
-        return self.output / {"flac": "normalized-flac", "mp3": "converted-mp3"}[target] / self.source.name
+        return self.output / {"flac": "normalized-flac", "mp3": "converted-mp3", "opus": "converted-opus",
+                              "aac": "converted-aac"}[target] / self.source.name
 
     def audit(self, directory):
         report = json.loads((directory / "conversion-audit.json").read_text(encoding="utf-8"))
@@ -3777,7 +3780,58 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
 
         result = self.convert("--replaygain", "track", target="flac", success=False)
-        self.assertIn("MP3 options require --to mp3", result.stdout + result.stderr)
+        self.assertIn("--replaygain require --to mp3, opus or aac", result.stdout + result.stderr)
+
+    def test_opus_and_aac_targets_preserve_tags_pictures_and_loudness(self):
+        source_pictures = self.picture_payloads(self.track)
+        self.assertEqual(len(source_pictures), 2)
+        # Every picture keeps its exact payload, not only the first mapped one.
+        self.convert()
+        self.assertEqual(self.picture_payloads(self.destination() / Path(self.name).with_suffix(".mp3")),
+                         source_pictures)
+        for target, extension, codec, rate in (("opus", ".opus", "opus", 48000), ("aac", ".m4a", "aac", None)):
+            with self.subTest(target=target):
+                self.convert("--bitrate", "96" if target == "opus" else "128", "--replaygain", "track",
+                             target=target)
+                output = self.destination(target) / Path(self.name).with_suffix(extension)
+                info = self.probe(output)
+                audio = next(s for s in info["streams"] if s["codec_type"] == "audio")
+                self.assertEqual(audio["codec_name"], codec)
+                if rate:
+                    self.assertEqual(int(audio["sample_rate"]), rate)
+                self.assertEqual(self.picture_payloads(output), source_pictures)
+                report = self.audit(self.destination(target))
+                self.assertEqual(report["status"], "completed", report)
+                self.assertEqual(report["target"], {"opus": "Opus", "aac": "AAC"}[target])
+                self.assertEqual(report["bitrateKbps"], 96 if target == "opus" else 128)
+                resources = report["files"][0]["resources"]
+                self.assertFalse(any(item["fatal"] for item in resources), resources)
+                gain_keys = {item["name"] for item in resources if item["resource"] == "tags"
+                             and ("replaygain" in item["name"] or item["name"].startswith("r128_"))}
+                if target == "opus":
+                    self.assertEqual(gain_keys, {"r128_track_gain"})
+                else:
+                    self.assertEqual(gain_keys, {"replaygain_track_gain", "replaygain_track_peak"})
+                self.assertTrue(any(item["resource"] == "tags" and item["name"] == "title" and
+                                    item["status"] in ("Preserved", "Normalized") for item in resources))
+        for target, arguments, message in (
+                ("mp3", ("--bitrate", "128"), "--bitrate requires --to opus or --to aac"),
+                ("aac", ("--bitrate", "16"), "outside the target range"),
+                ("opus", ("--mp3-quality", "2"), "--mp3-quality requires --to mp3")):
+            result = self.convert(*arguments, target=target, success=False)
+            self.assertIn(message, result.stdout + result.stderr)
+
+    def picture_payloads(self, path):
+        info = self.probe(path)
+        payloads = []
+        for stream in info["streams"]:
+            if stream.get("disposition", {}).get("attached_pic"):
+                result = subprocess.run([str(ARGS.ffmpeg), "-v", "error", "-i", str(path), "-map",
+                                         f"0:{stream['index']}", "-c", "copy", "-f", "image2pipe", "-"],
+                                        capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                payloads.append(result.stdout)
+        return payloads
 
     def test_convert_playlists_list_converted_tracks_per_folder(self):
         album = self.source / "Album Ä"

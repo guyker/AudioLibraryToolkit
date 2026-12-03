@@ -69,4 +69,7 @@ inline constexpr double ReferenceLufs = -18.0;
 // "-6.52 dB" and "0.988553" as written to REPLAYGAIN_* tags.
 std::string FormatGain(double lufs);
 std::string FormatPeak(double peak);
+// RFC 7845 R128_*_GAIN: Q7.8 integer gain to the EBU R128 reference (-23 LUFS), e.g. "-1290".
+inline constexpr double R128ReferenceLufs = -23.0;
+std::string FormatR128Gain(double lufs);
 }

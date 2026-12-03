@@ -1,5 +1,5 @@
 {
-  "Version": "1.7.0",
+  "Version": "1.8.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -23,9 +23,11 @@
       "Format": "binary",
       // disabled, optional (a run may disable), or required (cannot disable).
       "ConvertToFlac": "disabled",
-      "ConvertToMp3": "disabled"
+      "ConvertToMp3": "disabled",
+      "ConvertToOpus": "disabled",
+      "ConvertToAac": "disabled"
     },
-    // ask: require explicit MP3 tag decisions; auto: apply the recommended fixes.
+    // ask: require explicit lossy-target (MP3, Opus, AAC) tag decisions; auto: apply the recommended fixes.
     "TagIssueResolution": "ask",
     // Concurrent audio encodes: 0 automatic (hardware threads, at most 8), or 1-16.
     "ParallelJobs": 0,
@@ -33,7 +35,7 @@
     "ContinueOnError": false,
     // true writes <folder name>.m3u8 (UTF-8, relative entries) in each output folder with converted audio.
     "Playlists": false,
-    // MP3 output of lossy sources (for example AAC, MP3, Ogg): skip, copy unchanged, or transcode
+    // MP3, Opus and AAC output of lossy sources (for example AAC, MP3, Ogg): skip, copy unchanged, or transcode
     // (sources already in the target codec are copied, never re-encoded).
     "LossySources": "skip",
     "ReplayGain": "off"
@@ -123,6 +125,42 @@
         // reservoir, joint_stereo, copyright, original (0/1), cutoff (0-24000 Hz).
         // VBR remains the rate-control mode. Tags remain ID3v2.4 for preservation auditing.
         "ExtraEncoderOptions": {}
+      },
+      "Opus": {
+        // Ogg Opus (.opus) at 48 kHz; other source rates are resampled. 6-510 kbps per stream.
+        // Runtime --bitrate / worker bitrate takes precedence.
+        "BitrateKbps": 160,
+        // on (VBR), constrained (CVBR) or off (CBR).
+        "Vbr": "on",
+        // Encoder complexity 0-10 (10 = best quality, slowest).
+        "CompressionLevel": 10,
+        "Resampler": {
+          "Engine": "swr",
+          "DitherMethod": "none",
+          "FilterSize": 32,
+          "PhaseShift": 10,
+          "LinearInterpolation": true,
+          "ExactRational": true,
+          "Cutoff": 0.0,
+          "Precision": 20.0
+        }
+      },
+      "Aac": {
+        // MPEG-4 AAC-LC in .m4a, FFmpeg native encoder. 32-512 kbps; --bitrate / worker bitrate wins.
+        "BitrateKbps": 256,
+        // 0 keeps 44100/48000 source rates and uses the fallback for other rates.
+        "SampleRateHz": 0,
+        "FallbackSampleRateHz": 48000,
+        "Resampler": {
+          "Engine": "swr",
+          "DitherMethod": "none",
+          "FilterSize": 32,
+          "PhaseShift": 10,
+          "LinearInterpolation": true,
+          "ExactRational": true,
+          "Cutoff": 0.0,
+          "Precision": 20.0
+        }
       },
       "Probe": {
         // FFmpeg-library metadata probes; strict repair decoding retains its own safety policy.

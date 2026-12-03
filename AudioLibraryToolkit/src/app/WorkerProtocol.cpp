@@ -209,11 +209,18 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         std::string target;
         if (params.HasMember("target")) {
             if (!getString(params, "target", target, true, error)) return false;
-            if (target != "flac" && target != "mp3") {
-                error = "target must be 'flac' or 'mp3'.";
+            if (!ParseAudioTarget(target, options.conversion.target)) {
+                error = "target must be 'flac', 'mp3', 'opus' or 'aac'.";
                 return false;
             }
-            options.conversion.target = target == "mp3" ? AudioTarget::Mp3 : AudioTarget::Flac;
+        }
+        if (params.HasMember("bitrate")) {
+            if (!params["bitrate"].IsInt() || params["bitrate"].GetInt() < 6 ||
+                params["bitrate"].GetInt() > 512) {
+                error = "bitrate must be an integer from 6 to 512 kbps.";
+                return false;
+            }
+            options.conversion.bitrate = params["bitrate"].GetInt();
         }
         if (params.HasMember("mp3Quality")) {
             if (!params["mp3Quality"].IsInt() || params["mp3Quality"].GetInt() < 0 ||

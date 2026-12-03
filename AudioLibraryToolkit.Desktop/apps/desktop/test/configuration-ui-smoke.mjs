@@ -10,7 +10,7 @@ function installBridge(profiles, repeatedSources = false) {
   let operationResult;
   let operationEvent;
   let snapshot = { path: "generated-config.json", revision: "fixture", exists: true, configuration: {
-    Version: "1.7.0",
+    Version: "1.8.0",
     Library: { OutDirectory: "C:\\generated-output", MediaDirectoryList: [
       { mediaPath: "C:\\fixture\\First", mediaName: "First", isActive: true },
       { mediaPath: "C:\\fixture\\Second", mediaName: "Second", isActive: false, custom: 7 },
@@ -206,7 +206,7 @@ async function exercise() {
   const pathBounds = row.querySelector(".run-source-details > span").getBoundingClientRect();
   const singleLineSource = Math.abs(nameBounds.top - pathBounds.top) < 4;
   const format = [...document.querySelectorAll(".operation-form select")]
-    .find((select) => select.textContent === "FLACMP3");
+    .find((select) => [...select.options].some((option) => option.value === "opus"));
   format.value = "mp3";
   format.dispatchEvent(new Event("change", { bubbles: true }));
   const quality = await until(() => [...document.querySelectorAll(".operation-form select")]

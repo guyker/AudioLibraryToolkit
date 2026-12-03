@@ -746,6 +746,35 @@ bool isGeneratedMp4Tag(const Media& source, const std::string& key,
         (key == "vendor_id" && asciiLower(values.front()) == "0x0000");
 }
 
+// "01" and "1", or "01/10" and "1/10": MP4 stores track and disc numbers as integers.
+bool sameNumbering(const std::vector<std::string>& left, const std::vector<std::string>& right)
+{
+    const auto normalize = [](const std::string& value) {
+        std::string result, part;
+        const auto flush = [&] {
+            if (part.empty() || part.find_first_not_of("0123456789") != std::string::npos) return false;
+            const auto first = part.find_first_not_of('0');
+            result += first == std::string::npos ? "0" : part.substr(first);
+            part.clear();
+            return true;
+        };
+        for (const char character : value) {
+            if (character == '/') {
+                if (!flush()) return std::string();
+                result += '/';
+            }
+            else part += character;
+        }
+        return flush() ? result : std::string();
+    };
+    if (left.size() != right.size() || left.empty()) return false;
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        const auto a = normalize(left[index]);
+        if (a.empty() || a != normalize(right[index])) return false;
+    }
+    return true;
+}
+
 bool isAudioDerivedTag(const std::string& key)
 {
     return key.find("replaygain") != std::string::npos ||
@@ -894,7 +923,14 @@ void compareTags(PreservationAudit::Result& result, const Media& source, const M
 
         if (recomputedReplayGain && isAudioDerivedTag(key)) {
             addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
-                "ReplayGain recomputed from the source audio (ReplayGain 2.0, -18 LUFS reference).");
+                key.compare(0, 5, "r128_") == 0
+                    ? "Opus R128 gain recomputed from the source audio (RFC 7845, -23 LUFS reference)."
+                    : "ReplayGain recomputed from the source audio (ReplayGain 2.0, -18 LUFS reference).");
+            continue;
+        }
+        if ((key == "tracknumber" || key == "discnumber") && sameNumbering(sourceValues, outputValues)) {
+            addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
+                "Numeric value preserved; the output container stores numbers without leading zeros.");
             continue;
         }
         const std::string detail = sourceValues.empty()
@@ -1242,10 +1278,12 @@ Result Compare(const std::filesystem::path& source,
             addFatalNotVerified(result, "media", "temporary output", error);
             return result;
         }
-        if (outputMedia.audioCodec == AV_CODEC_ID_MP3) {
+        // Lossy outputs are tagged by TagLib; audit them through the same unified view.
+        if (outputMedia.audioCodec == AV_CODEC_ID_MP3 || outputMedia.audioCodec == AV_CODEC_ID_OPUS ||
+            outputMedia.audioCodec == AV_CODEC_ID_AAC) {
             outputMedia.id3Tags.emplace();
             if (!Mp3TagMetadata::Read(temporaryOutput, *outputMedia.id3Tags, error)) {
-                addFatalNotVerified(result, "media-metadata", "TagLib ID3", error);
+                addFatalNotVerified(result, "media-metadata", "TagLib output tags", error);
                 return result;
             }
             outputMedia.tags.clear();
@@ -1258,7 +1296,7 @@ Result Compare(const std::filesystem::path& source,
                 (void)key;
                 std::sort(values.begin(), values.end());
             }
-            readMp3PictureDescriptors(temporaryOutput, outputMedia.pictures);
+            if (outputMedia.audioCodec == AV_CODEC_ID_MP3) readMp3PictureDescriptors(temporaryOutput, outputMedia.pictures);
             if (!sourceMedia.nativeFlac) {
                 // Non-FLAC sources are written from TagLib's unified properties; compare the same view.
                 Mp3TagMetadata::TagMap sourceProperties;

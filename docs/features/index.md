@@ -25,7 +25,7 @@ diff and this index. The reports do not write entries or retain a change history
 | Id | Feature | Status |
 |---|---|---|
 | [F-001](F-001-flac-normalization.md) | Convert a library to configurable FLAC | active |
-| [F-002](F-002-flac-to-mp3.md) | Convert FLAC to MP3 | active |
+| [F-002](F-002-flac-to-mp3.md) | Convert FLAC to MP3, Opus or AAC | active |
 | [F-003](F-003-conversion-audit.md) | Preservation audit, report and failure marking | active |
 | [F-004](F-004-scan-to-json.md) | Scan libraries to JSON metadata | active |
 | [F-005](F-005-duplicate-albums.md) | Find duplicate albums | active |

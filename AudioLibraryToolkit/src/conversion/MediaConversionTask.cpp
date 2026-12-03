@@ -288,10 +288,39 @@ std::string resamplerArguments(const ResamplerSettings& settings, int rate,
     return value;
 }
 
-int mp3OutputRate(const Mp3FormatSettings& settings, int sourceRate)
+int preservedOutputRate(int configuredRate, int fallbackRate, int sourceRate)
 {
-    if (settings.SampleRateHz != 0) return settings.SampleRateHz;
-    return sourceRate == 44100 || sourceRate == 48000 ? sourceRate : settings.FallbackSampleRateHz;
+    if (configuredRate != 0) return configuredRate;
+    return sourceRate == 44100 || sourceRate == 48000 ? sourceRate : fallbackRate;
+}
+
+constexpr int OpusSampleRate = 48000;
+
+// Output sample rate of a lossy target for one source rate.
+int lossyOutputRate(const ConversionOptions& options, int sourceRate)
+{
+    switch (options.target) {
+    case AudioTarget::Opus: return OpusSampleRate;
+    case AudioTarget::Aac:
+        return preservedOutputRate(options.ffmpeg.Aac.SampleRateHz, options.ffmpeg.Aac.FallbackSampleRateHz, sourceRate);
+    default:
+        return preservedOutputRate(options.ffmpeg.Mp3.SampleRateHz, options.ffmpeg.Mp3.FallbackSampleRateHz, sourceRate);
+    }
+}
+
+const ResamplerSettings& lossyResampler(const ConversionOptions& options)
+{
+    switch (options.target) {
+    case AudioTarget::Opus: return options.ffmpeg.Opus.Resampler;
+    case AudioTarget::Aac: return options.ffmpeg.Aac.Resampler;
+    default: return options.ffmpeg.Mp3.Resampler;
+    }
+}
+
+int targetBitrate(const ConversionOptions& options)
+{
+    if (options.bitrate > 0) return options.bitrate;
+    return options.target == AudioTarget::Opus ? options.ffmpeg.Opus.BitrateKbps : options.ffmpeg.Aac.BitrateKbps;
 }
 
 void appendEncoderOptions(std::vector<std::string>& arguments, const std::map<std::string, int>& options)
@@ -305,17 +334,23 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
 {
     std::vector<std::string> arguments{ "-map", "0:a:0" };
     std::vector<std::string> pictureCodecs;
+    size_t mappedPictures = 0;
+    // The Ogg muxer cannot carry attached pictures; Opus pictures are written by TagLib after encoding.
+    const bool mapPictures = options.target != AudioTarget::Opus;
     const int maxArtwork = options.target == AudioTarget::Mp3 ? options.ffmpeg.Mp3.MaxArtworkSize : 0;
     for (const auto& stream : metadata.streams) {
-        if (!stream.disposition || !stream.disposition->attached_pic) {
+        if (!stream.disposition || !stream.disposition->attached_pic || !mapPictures) {
             continue;
         }
         const auto& codec = stream.codec_name;
-        if (codec && (*codec == "mjpeg" || *codec == "png" || *codec == "gif" ||
-            *codec == "tiff" || *codec == "bmp" || *codec == "webp" || *codec == "jpegxl")) {
+        // The MP4 cover atom carries only JPEG, PNG and BMP.
+        const bool embeddable = codec && (*codec == "mjpeg" || *codec == "png" || *codec == "bmp" ||
+            (options.target != AudioTarget::Aac && (*codec == "gif" || *codec == "tiff" ||
+                *codec == "webp" || *codec == "jpegxl")));
+        if (embeddable) {
             if (stream.index) {
                 arguments.insert(arguments.end(), { "-map", "0:" + std::to_string(*stream.index) });
-                const auto output = std::to_string(pictureCodecs.size());
+                const auto output = std::to_string(mappedPictures++);
                 if (maxArtwork > 0 && stream.width && stream.height &&
                     (*stream.width > maxArtwork || *stream.height > maxArtwork)) {
                     // Only oversized pictures are re-encoded; the rest keep their exact payload bytes.
@@ -356,17 +391,30 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
     const auto audio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
         [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
     const auto rate = parseInteger(audio->sample_rate);
-    const auto& profile = options.ffmpeg.Mp3;
-    const int targetRate = mp3OutputRate(profile, *rate);
+    const int targetRate = lossyOutputRate(options, *rate);
+    const char* targetName = AudioTargetName(options.target);
     if (*rate != targetRate) {
         arguments.insert(arguments.end(), {
-            "-af", resamplerArguments(profile.Resampler, targetRate), "-ar", std::to_string(targetRate) });
-        spdlog::info("MP3 sample rate: {} Hz -> {} Hz.", *rate, targetRate);
+            "-af", resamplerArguments(lossyResampler(options), targetRate), "-ar", std::to_string(targetRate) });
+        spdlog::info("{} sample rate: {} Hz -> {} Hz.", targetName, *rate, targetRate);
     }
-    if (*audio->channels > 2) {
+    // MP3 cannot carry more than two channels; Opus and AAC keep multichannel unless a downmix is requested.
+    if (*audio->channels > 2 && (options.target == AudioTarget::Mp3 || options.downmixToStereo)) {
         arguments.insert(arguments.end(), { "-ac", "2" });
-        spdlog::warn("Explicitly downmixing {} channels to stereo for MP3.", *audio->channels);
+        spdlog::warn("Explicitly downmixing {} channels to stereo for {}.", *audio->channels, targetName);
     }
+    if (options.target == AudioTarget::Opus) {
+        const auto& opus = options.ffmpeg.Opus;
+        arguments.insert(arguments.end(), { "-c:a", "libopus", "-b:a", std::to_string(targetBitrate(options)) + "k",
+            "-vbr", opus.Vbr, "-compression_level:a:0", std::to_string(opus.CompressionLevel) });
+        return arguments;
+    }
+    if (options.target == AudioTarget::Aac) {
+        arguments.insert(arguments.end(), { "-c:a", "aac", "-b:a", std::to_string(targetBitrate(options)) + "k",
+            "-movflags", "+faststart" });
+        return arguments;
+    }
+    const auto& profile = options.ffmpeg.Mp3;
     arguments.insert(arguments.end(), { "-c:a", "libmp3lame", "-q:a",
         std::to_string(options.mp3Quality == -1 ? profile.VbrQuality : options.mp3Quality),
         "-id3v2_version", "4", "-write_id3v1", "0", "-write_xing", "1" });
@@ -627,7 +675,8 @@ int MediaConversionTask::ConvertFile()
     }
     if (_progressCallback) _progressCallback(std::nullopt, "Preparing");
     const auto metadata = FFmpeg::GetFFprobeMetadataAPI(_sourcePath);
-    const bool transcodeLossy = _options.target == AudioTarget::Mp3 &&
+    const bool lossyTarget = IsLossyTarget(_options.target);
+    const bool transcodeLossy = lossyTarget &&
         _options.lossySources == LossySourcePolicy::Transcode;
     if (!isAtLeastCDQuality(_sourcePath, metadata, transcodeLossy)) {
         _status = -1;
@@ -636,20 +685,27 @@ int MediaConversionTask::ConvertFile()
     const bool parseOriginalMetadata = FlacMetadata::AppliesTo(_sourcePath, _options);
     _preserveOriginalMetadata = parseOriginalMetadata &&
         _options.sidecarFormat != MetadataSidecarFormat::None;
-    if (_options.target == AudioTarget::Mp3) {
+    if (lossyTarget) {
         const auto audio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
+        const bool mp3 = _options.target == AudioTarget::Mp3;
         const auto quality = _options.mp3Quality == -1 ? _options.ffmpeg.Mp3.VbrQuality : _options.mp3Quality;
-        if (quality < 0 || quality > 9 ||
-            _targetPath.extension() != ".mp3" || _targetTMPPath.extension() != ".mp3" ||
+        const auto bitrate = mp3 ? 0 : targetBitrate(_options);
+        const bool validEncoding = mp3 ? quality >= 0 && quality <= 9
+            : _options.target == AudioTarget::Opus ? bitrate >= 6 && bitrate <= 510 : bitrate >= 32 && bitrate <= 512;
+        const auto extension = AudioTargetExtension(_options.target);
+        // Opus and AAC carry up to 8 channels; MP3 only mono/stereo.
+        const int maxChannels = mp3 && !_options.downmixToStereo ? 2 : 8;
+        if (!validEncoding ||
+            _targetPath.extension() != extension || _targetTMPPath.extension() != extension ||
             !audio->codec_name || (!transcodeLossy && !IsLosslessAudioCodec(*audio->codec_name)) ||
             !audio->channels || *audio->channels < 1 ||
-            (*audio->channels > 2 && !_options.downmixToStereo)) {
-            spdlog::error("MP3 requires lossless input (FLAC, ALAC, APE, WavPack, TTA, PCM or DSD; found '{}') "
-                "unless lossy sources are transcoded, "
-                "VBR quality 0..9 and mono/stereo audio "
-                "(use --downmix-to-stereo to explicitly allow multichannel input).",
-                audio->codec_name.value_or("unknown"));
+            (*audio->channels > maxChannels && !_options.downmixToStereo)) {
+            spdlog::error("{} requires lossless input (FLAC, ALAC, APE, WavPack, TTA, PCM or DSD; found '{}') "
+                "unless lossy sources are transcoded, a valid {}, and {} audio "
+                "(use --downmix-to-stereo to explicitly allow more channels).",
+                AudioTargetName(_options.target), audio->codec_name.value_or("unknown"),
+                mp3 ? "VBR quality 0..9" : "bitrate", mp3 ? "mono/stereo" : "at most 8-channel");
             _status = -1;
             return _status;
         }
@@ -772,20 +828,23 @@ int MediaConversionTask::ConvertFile()
         return _status;
     }
     if (_progressCallback) _progressCallback(std::nullopt, "Verifying audio");
-    if (_options.target == AudioTarget::Mp3) {
+    if (lossyTarget) {
         const auto output = FFmpeg::GetFFprobeMetadataAPI(_targetTMPPath);
         const auto audio = std::find_if(output.streams.begin(), output.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
         const auto sourceAudio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
         const auto sourceRate = parseInteger(sourceAudio->sample_rate);
-        const int expectedRate = mp3OutputRate(_options.ffmpeg.Mp3, *sourceRate);
-        const int expectedChannels = (std::min)(*sourceAudio->channels, 2);
-        if (audio == output.streams.end() || !audio->codec_name || *audio->codec_name != "mp3" ||
+        const int expectedRate = lossyOutputRate(_options, *sourceRate);
+        const bool downmix = _options.target == AudioTarget::Mp3 || _options.downmixToStereo;
+        const int expectedChannels = downmix ? (std::min)(*sourceAudio->channels, 2) : *sourceAudio->channels;
+        if (audio == output.streams.end() || !audio->codec_name ||
+            *audio->codec_name != AudioTargetCodec(_options.target) ||
             parseInteger(audio->sample_rate) != expectedRate || audio->channels != expectedChannels ||
             !output.format.duration || *output.format.duration <= 0 ||
             (metadata.format.duration && std::abs(*metadata.format.duration - *output.format.duration) > 0.15)) {
-            spdlog::error("MP3 output verification failed for '{}'.", CommonUtils::path_to_utf8(_targetTMPPath));
+            spdlog::error("{} output verification failed for '{}'.", AudioTargetName(_options.target),
+                CommonUtils::path_to_utf8(_targetTMPPath));
             removeTemporary(_targetTMPPath);
             if (_preserveOriginalMetadata) {
                 removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
@@ -817,11 +876,11 @@ int MediaConversionTask::ConvertFile()
 
     _failureType = "PRESERVATION";
     if (_progressCallback) _progressCallback(std::nullopt, "Verifying metadata");
-    if (_options.target == AudioTarget::Mp3) {
+    if (lossyTarget) {
         std::string tagError;
         if (!Mp3TagMetadata::WriteFromSource(_sourcePath, _targetTMPPath, _options.tagIssues, tagError,
                 _computedReplayGain ? &_replayGainTags : nullptr)) {
-            spdlog::error("Cannot write MP3 metadata for '{}': {}",
+            spdlog::error("Cannot write {} metadata for '{}': {}", AudioTargetName(_options.target),
                 CommonUtils::path_to_utf8(_sourcePath), tagError);
             _audit = {};
             _audit.ok = false;
@@ -843,7 +902,7 @@ int MediaConversionTask::ConvertFile()
         return _status;
     }
     _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, verifiedArchive,
-        _options.target == AudioTarget::Mp3 ? _options.tagIssues : Mp3TagIssues::Resolutions{},
+        lossyTarget ? _options.tagIssues : Mp3TagIssues::Resolutions{},
         _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0, _computedReplayGain);
     if (!_audit.ok) {
         removeTemporary(_targetTMPPath);

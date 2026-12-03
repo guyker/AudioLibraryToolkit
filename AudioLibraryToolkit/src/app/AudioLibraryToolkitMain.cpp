@@ -1479,11 +1479,12 @@ void ShowConversionPreview(const FolderConversionPlan& plan)
 {
     const bool sidecars = plan.options.sidecarFormat != MetadataSidecarFormat::None;
     std::cout << "\nOperation preview: "
-        << (plan.options.target == AudioTarget::Mp3 ? "FLAC to MP3" : "FLAC conversion") << '\n'
+        << (IsLossyTarget(plan.options.target) ? "FLAC to " + std::string(AudioTargetName(plan.options.target))
+            : std::string("FLAC conversion")) << '\n'
         << "  Input: " << pathToUtf8(plan.input) << '\n'
         << "  Output: " << pathToUtf8(plan.output) << '\n'
         << "  Audio files: " << plan.audio.size()
-        << (plan.options.target == AudioTarget::Mp3 ? "; companions: " : "; files copied unchanged: ")
+        << (IsLossyTarget(plan.options.target) ? "; companions: " : "; files copied unchanged: ")
         << plan.companions.size()
         << "; metadata sidecars: " << (sidecars ? std::count_if(plan.audio.begin(), plan.audio.end(),
             [&](const PlannedFileConversion& file) {
@@ -1603,7 +1604,7 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
         spdlog::error("No active media libraries configured for conversion.");
         return 1;
     }
-    const bool mp3 = options.target == AudioTarget::Mp3;
+    const bool lossy = IsLossyTarget(options.target);
     struct LibraryConversion {
         fs::path source;
         fs::path target;
@@ -1647,7 +1648,7 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
             }
         }
     }
-    spdlog::info("Conversion target: {}; overwrite {}.", mp3 ? "MP3" : "FLAC",
+    spdlog::info("Conversion target: {}; overwrite {}.", AudioTargetName(options.target),
         overwrite ? "enabled" : "disabled");
     std::vector<FolderConversionPlan> plans;
     const auto prepareAll = [&]() {
@@ -1685,12 +1686,18 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
             "Source files and existing outputs are unchanged.");
         return 1;
     }
-    if (mp3) {
+    if (lossy) {
         const auto& profile = plans.front().options;
-        std::cout << "  Quality: LAME VBR " << profile.mp3Quality << "; "
-        << (options.downmixToStereo ? "multichannel stereo downmix enabled" : "mono/stereo only")
-        << "; configured MP3 sample-rate profile.\n"
-        "  Source quality/channel properties are verified during conversion.\n";
+        if (options.target == AudioTarget::Mp3) {
+            std::cout << "  Quality: LAME VBR " << profile.mp3Quality << "; "
+                << (options.downmixToStereo ? "multichannel stereo downmix enabled" : "mono/stereo only")
+                << "; configured MP3 sample-rate profile.\n";
+        } else {
+            std::cout << "  Quality: " << AudioTargetName(options.target) << " " << profile.bitrate << " kbit/s; "
+                << (options.downmixToStereo ? "stereo downmix enabled" : "channel count retained")
+                << "; configured sample-rate profile.\n";
+        }
+        std::cout << "  Source quality/channel properties are verified during conversion.\n";
     } else {
         const auto& profile = plans.front().options.ffmpeg.Flac;
         std::cout << "  Quality: " << profile.BitsPerSample << "-bit / " << profile.SampleRateHz
@@ -1701,7 +1708,7 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
             "  Folders with audio but nothing to convert are skipped and listed in conversion-audit.json.\n"
             "  Sources unchanged. Source quality is verified during conversion.\n";
     }
-    if (mp3) {
+    if (lossy) {
         const auto tagChoice = ResolveMenuTagIssues(plans);
         if (tagChoice != MenuConfirmation::Run) {
             return cancelledMenuResult(tagChoice);

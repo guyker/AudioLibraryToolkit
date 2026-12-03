@@ -56,10 +56,27 @@ struct MetadataSidecarSettings
 	MetadataSidecarFormat Format{ MetadataSidecarFormat::Binary }; // Binary or Json
 	MetadataSidecarPolicy ConvertToFlac{ MetadataSidecarPolicy::Disabled };
 	MetadataSidecarPolicy ConvertToMp3{ MetadataSidecarPolicy::Disabled };
+	MetadataSidecarPolicy ConvertToOpus{ MetadataSidecarPolicy::Disabled };
+	MetadataSidecarPolicy ConvertToAac{ MetadataSidecarPolicy::Disabled };
 
 	MetadataSidecarPolicy PolicyFor(AudioTarget target) const
 	{
-		return target == AudioTarget::Mp3 ? ConvertToMp3 : ConvertToFlac;
+		switch (target) {
+		case AudioTarget::Mp3: return ConvertToMp3;
+		case AudioTarget::Opus: return ConvertToOpus;
+		case AudioTarget::Aac: return ConvertToAac;
+		default: return ConvertToFlac;
+		}
+	}
+
+	static const char* PolicyKey(AudioTarget target)
+	{
+		switch (target) {
+		case AudioTarget::Mp3: return "ConvertToMp3";
+		case AudioTarget::Opus: return "ConvertToOpus";
+		case AudioTarget::Aac: return "ConvertToAac";
+		default: return "ConvertToFlac";
+		}
 	}
 
 	// Effective format for one run; nullopt (with errorMessage) when a required sidecar is turned off.
@@ -73,10 +90,8 @@ struct MetadataSidecarSettings
 			return disableRequested ? MetadataSidecarFormat::None : Format;
 		default:
 			if (disableRequested) {
-				errorMessage = std::string("Metadata sidecars are required for ") +
-					(target == AudioTarget::Mp3 ? "MP3" : "FLAC") +
-					" conversion by MetadataSidecars." +
-					(target == AudioTarget::Mp3 ? "ConvertToMp3" : "ConvertToFlac") + " in the configuration.";
+				errorMessage = std::string("Metadata sidecars are required for ") + AudioTargetName(target) +
+					" conversion by MetadataSidecars." + PolicyKey(target) + " in the configuration.";
 				return std::nullopt;
 			}
 			return Format;
@@ -133,7 +148,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.7.0";
+	static constexpr const char* ConfigVersion = "1.8.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START

@@ -399,7 +399,8 @@ def main():
         assert nested_raw.endswith("}\n") and not nested_raw.endswith("\n\n"), repr(nested_raw)
         nested_after = read_snapshot(nested_config, "nested-read-after")
         assert nested_after["configuration"]["Conversion"]["MetadataSidecars"] == {
-            "Format": "json", "ConvertToFlac": "optional", "ConvertToMp3": "disabled"}, nested_after
+            "Format": "json", "ConvertToFlac": "optional", "ConvertToMp3": "disabled",
+            "ConvertToOpus": "disabled", "ConvertToAac": "disabled"}, nested_after
         assert nested_after["configuration"]["Tools"]["FFmpeg"]["Executable"] == custom_encoder, nested_after
         assert '"ffmpeg_get_metadata_tags": "-hide_banner"' in nested_raw
         assert "// retain structural checks" in nested_raw
@@ -411,7 +412,8 @@ def main():
         assert partial_saved["status"] == "succeeded", partial_saved
         partial_after = read_snapshot(nested_config, "nested-partial-after")
         assert partial_after["configuration"]["Conversion"]["MetadataSidecars"] == {
-            "Format": "binary", "ConvertToFlac": "optional", "ConvertToMp3": "disabled"}, partial_after
+            "Format": "binary", "ConvertToFlac": "optional", "ConvertToMp3": "disabled",
+            "ConvertToOpus": "disabled", "ConvertToAac": "disabled"}, partial_after
         partial_raw = nested_config.read_text(encoding="utf-8")
         assert "// nested explanation" in partial_raw
         assert partial_raw.endswith("}\n") and not partial_raw.endswith("\n\n"), repr(partial_raw)

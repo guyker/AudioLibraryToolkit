@@ -1,4 +1,4 @@
-# F-002: Convert FLAC to MP3
+# F-002: Convert FLAC to MP3 (and other lossy targets)
 
 Status: active
 
@@ -38,6 +38,13 @@ they remain in the session log at warning level and in the preservation audit.
 Menu and CLI destination conflicts use the same concise summaries and file-only path details as FLAC conversion
 (F-001, F-010); enabling overwrite never bypasses duplicate output-path conflicts.
 
+**Opus and AAC targets.** `--to opus` (Ogg Opus via libopus, always 48 kHz, `converted-opus`) and `--to aac`
+(AAC-LC `.m4a` via FFmpeg's native encoder, `converted-aac`) share this pipeline: the same accepted inputs, lossy-source
+policy, ReplayGain, tag-issue handling, preservation audit and install-after-verification. Bitrate comes from the
+target profile (`Tools.FFmpeg.Opus`/`Aac.BitrateKbps`) or `--bitrate`/worker `bitrate`; multichannel is kept (up to 8
+channels) unless downmixed. Tags and pictures are written by TagLib; Opus pictures never pass through FFmpeg because
+the Ogg muxer rejects picture streams. Opus gain uses R128 tags (K-092). Artwork resizing remains MP3-only.
+
 **Tag issues.** Preparation detects tag issues that MP3 cannot carry unchanged: empty values, numeric (ID3v1) genres,
 values containing NUL, FLAC-only blocks (application, cuesheet, seektable, reserved) and ReplayGain tags. Empty
 values and FLAC-only blocks are not reported when a verified sidecar is enabled. Each issue type offers choices with
@@ -56,7 +63,8 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 - `AudioLibraryToolkit convert <input> --to mp3 [--mp3-quality N] [--downmix-to-stereo] [--overwrite|--update] [--jobs N] [--continue-on-error]` →
   `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
 - Menu option 6 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToMP3` (prompts in `app/AudioLibraryToolkitMain.cpp#ConfigureManualMp3`)
-- Worker `convert` with `target: "mp3"` → `app/WorkerProtocol.cpp#makeOptions` → `app/ApplicationServices.cpp#ApplicationServices::Run` (F-012).
+- `AudioLibraryToolkit convert <input> --to opus|aac [--bitrate N]` (same remaining options).
+- Worker `convert` with `target: "mp3"`, `"opus"` or `"aac"` → `app/WorkerProtocol.cpp#makeOptions` → `app/ApplicationServices.cpp#ApplicationServices::Run` (F-012).
 - `include/conversion/ConversionOptions.h#ConversionOptions`, `conversion/MediaConversionTask.cpp#conversionArguments`,
   `metadata/FlacMetadata.cpp#FlacMetadata::Save`, `metadata/Mp3TagMetadata.cpp#Mp3TagMetadata::WriteFromSource`,
   `metadata/Mp3TagMetadata.cpp#Mp3TagMetadata::Read`, `metadata/Mp3TagIssues.cpp#Mp3TagIssues::Detect`,
@@ -67,7 +75,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Conversion; Files and schemas (sidecar)
 - K-038 metadata sidecar policy, K-065 output layout and retained menu defaults,
   K-029 preservation audit, K-089 lossless MP3 sources and skipped folders, K-088 TagLib MP3 tag writing and verification,
-  K-084 independent configurable format profiles
+  K-084 independent configurable format profiles, K-092 Opus/AAC tag and gain handling
 
 ## Acceptance checks
 - [ ] `ctest --preset windows-debug -R mp3-conversion-integration` (or the matching Linux preset) passes.

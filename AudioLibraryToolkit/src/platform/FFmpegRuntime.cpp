@@ -347,7 +347,7 @@ bool FFmpegRuntime::ResolveEncoder(std::wstring_view selection, AudioTarget targ
         spdlog::error("Selected FFmpeg lacks required encoder-statistics support: {}", error);
         return false;
     }
-    const std::string codec = target == AudioTarget::Mp3 ? "libmp3lame" : "flac";
+    const std::string codec = AudioTargetEncoder(target);
     if (!capture(executable, { "-hide_banner", "-h", "encoder=" + codec }, output, error) ||
         !output.starts_with("Encoder " + codec + " ")) {
         spdlog::error("Selected FFmpeg cannot use encoder '{}': {}", codec, error);

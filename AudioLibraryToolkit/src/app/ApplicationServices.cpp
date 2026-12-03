@@ -175,7 +175,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                     std::cout << "  Up to date (kept): " << plan.upToDateAudio.size() << " audio, "
                         << plan.upToDateCompanions.size() << " companion\n";
                 }
-                if (conversion.target == AudioTarget::Mp3) {
+                if (IsLossyTarget(conversion.target)) {
                     const auto counts = FolderConvert::CountTagIssues(plan);
                     for (const auto kind : Mp3TagIssues::AllKinds) {
                         const auto count = counts[static_cast<std::size_t>(kind)];

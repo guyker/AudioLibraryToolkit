@@ -17,10 +17,12 @@ const backendSettings = [
   "Tools.FFmpeg.Mp3.SampleRateHz", "Tools.FFmpeg.Mp3.FallbackSampleRateHz",
   "Tools.FFmpeg.Mp3.VbrQuality", "Tools.FFmpeg.Mp3.MaxArtworkSize", "Tools.FFmpeg.Mp3.ArtworkJpegQuality",
   "Tools.FFmpeg.Mp3.ExtraEncoderOptions",
+  "Tools.FFmpeg.Opus.BitrateKbps", "Tools.FFmpeg.Opus.Vbr", "Tools.FFmpeg.Opus.CompressionLevel",
+  "Tools.FFmpeg.Aac.BitrateKbps", "Tools.FFmpeg.Aac.SampleRateHz", "Tools.FFmpeg.Aac.FallbackSampleRateHz",
   "Tools.FFmpeg.Analysis.SilenceThresholdDbfs",
   "Tools.FFmpeg.Analysis.TruePeak", "Tools.FFmpeg.Probe.SizeBytes",
   "Tools.FFmpeg.Probe.AnalyzeDurationMicroseconds",
-  ...["Flac", "Mp3"].flatMap((format) => [
+  ...["Flac", "Mp3", "Opus", "Aac"].flatMap((format) => [
     "Engine", "DitherMethod", "FilterSize", "PhaseShift", "LinearInterpolation", "ExactRational", "Cutoff", "Precision",
   ].map((field) => `Tools.FFmpeg.${format}.Resampler.${field}`)),
 ];

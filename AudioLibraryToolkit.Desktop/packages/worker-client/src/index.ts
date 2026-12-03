@@ -97,8 +97,10 @@ export interface WorkerOperationParameters {
   jsonDirectory?: string;
   outputDirectory?: string;
   configPath?: string;
-  target?: "flac" | "mp3";
+  target?: "flac" | "mp3" | "opus" | "aac";
   mp3Quality?: number;
+  /** Convert: Opus (6-510) or AAC (32-512) bitrate in kbit/s; only valid for those targets. */
+  bitrate?: number;
   downmixToStereo?: boolean;
   overwrite?: boolean;
   /** Convert: keep destinations newer than their source; replace older ones. Excludes overwrite. */
