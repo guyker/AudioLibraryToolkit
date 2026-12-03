@@ -4083,6 +4083,150 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("ExtraFormats", result.stdout + result.stderr)
         self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
 
+    def test_flac_cue_sheets_are_kept_embedded_or_split_into_tracks(self):
+        album = self.source / "Image"
+        album.mkdir()
+        image = album / "image.flac"
+        checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=9",
+                "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", "-metadata", "ALBUM=Image Album",
+                "-metadata", "REPLAYGAIN_TRACK_GAIN=-3.00 dB", "-metadata", "REPLAYGAIN_TRACK_PEAK=0.5", image)
+        image.write_bytes(add_vorbis_comments(image.read_bytes(), ["CUESHEET=stale"]))
+        cue_text = ('REM DATE 2001\nPERFORMER "Cue Artist"\nTITLE "Cue Album"\nFILE "IMAGE.flac" WAVE\n'
+                    '  TRACK 01 AUDIO\n    TITLE "Intro"\n    INDEX 01 00:00:00\n'
+                    '  TRACK 02 AUDIO\n    TITLE "Two/Parts"\n    PERFORMER "Guest"\n    INDEX 01 00:03:00\n'
+                    '  TRACK 03 AUDIO\n    TITLE "Outro"\n    INDEX 01 00:06:37\n')
+        cue = album / "image.cue"
+        cue.write_bytes(cue_text.encode("utf-8"))
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+        destination = self.destination("flac") / "Image"
+
+        def names():
+            return sorted(p.name for p in destination.iterdir() if not p.name.endswith("flac-metadata"))
+
+        def convert(*arguments, **kwargs):
+            if self.output.exists():
+                shutil.rmtree(self.output)
+            return self.convert(*arguments, target="flac", **kwargs)
+
+        convert()
+        self.assertEqual(names(), ["image.cue", "image.flac"])
+        self.assertEqual(dict(vorbis_comments(destination / "image.flac")[0])["CUESHEET"], "stale")
+
+        convert("--flac-set", "Cue=embed")
+        self.assertEqual(names(), ["image.cue", "image.flac"])
+        self.assertEqual(dict(vorbis_comments(destination / "image.flac")[0])["CUESHEET"], cue_text)
+        self.assertEqual((destination / "image.cue").read_bytes(), cue.read_bytes())
+        report = self.audit(self.destination("flac"))
+        self.assertEqual((report["status"], report["embedCueSheets"], report["splitCueSheets"],
+                          report["counts"]["embeddedCueSheets"]), ("completed", True, False, 1), report)
+        resources = [item for entry in report["files"] for item in entry["resources"]]
+        self.assertTrue(any(item["name"] == "cue-embedded" and not item["fatal"] for item in resources), resources)
+        self.assertFalse(any(item["fatal"] for item in resources), resources)
+
+        update = ["--update", "--flac-set", "Cue=embed"]
+        result = self.convert(*update, target="flac")
+        self.assertIn("Conversion started: 0 audio files", result.stdout)
+        later = time.time() + 120
+        os.utime(cue, (later, later))
+        result = self.convert(*update, target="flac")
+        self.assertRegex(result.stdout, r"Conversion started: 1 audio files")
+        earlier = time.time() - 60
+        os.utime(cue, (earlier, earlier))
+        convert("--flac-set", "Cue=split", "--flac-set", "Tags.ReplayGain=album")
+        expected = {"01 - Intro.flac": ("Intro", "1/3", "Cue Artist", 3.0),
+                    "02 - TwoParts.flac": ("Two/Parts", "2/3", "Guest", 3.0 + 37 / 75),
+                    "03 - Outro.flac": ("Outro", "3/3", "Cue Artist", 3.0 - 37 / 75)}
+        self.assertEqual(names(), sorted(expected))
+        for name, (title, track, artist, duration) in expected.items():
+            probe = self.probe(destination / name)
+            tags = {k.upper(): v for k, v in probe["format"]["tags"].items()}
+            self.assertEqual((tags["TITLE"], tags["TRACK"], tags["ARTIST"], tags["ALBUM"]),
+                             (title, track, artist, "Cue Album"), name)
+            self.assertIn("REPLAYGAIN_ALBUM_GAIN", tags)
+            self.assertNotEqual(tags["REPLAYGAIN_TRACK_GAIN"], "-3.00 dB")
+            self.assertNotIn("CUESHEET", tags)
+            self.assertAlmostEqual(float(probe["format"]["duration"]), duration, delta=0.1, msg=name)
+        report = self.audit(self.destination("flac"))
+        self.assertEqual((report["status"], report["splitCueSheets"], report["counts"]["splitCueImages"]),
+                         ("completed", True, 1), report)
+        self.assertTrue(any(item["name"] == "cue-split" for entry in report["files"] for item in entry["resources"]))
+
+        convert("--flac-set", "Cue=split")
+        for name in expected:
+            tags = {k.upper() for k in self.probe(destination / name)["format"]["tags"]}
+            self.assertFalse({key for key in tags if "TRACK_GAIN" in key or "TRACK_PEAK" in key}, (name, tags))
+
+        result = self.convert("--update", "--flac-set", "Cue=split", target="flac")
+        self.assertIn("Conversion started: 0 audio files", result.stdout)
+
+        convert("--split-cue")
+        self.assertEqual(names(), sorted(expected))
+        convert("--no-split-cue", "--flac-set", "Cue=split")
+        self.assertEqual(names(), ["image.cue", "image.flac"])
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
+    def test_flac_artwork_options_resize_filter_and_add_folder_art(self):
+        large_path = self.work / "large.jpg"
+        checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1600x1200", "-frames:v", "1",
+                "-pix_fmt", "yuvj420p", large_path)
+        large = large_path.read_bytes()
+        album = self.source / "Art"
+        album.mkdir()
+        for name in ("pictured.flac", "bare.flac"):
+            checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=997:sample_rate=44100:duration=1", "-ac", "2", "-sample_fmt", "s16",
+                    "-c:a", "flac", album / name)
+        self.with_pictures(album / "pictured.flac", [picture(large, 3, "Front", b"image/jpeg", (1600, 1200, 24)),
+                                                     picture(self.image, 4, "Back")])
+        (album / "cover.png").write_bytes(self.image)
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+        destination = self.destination("flac") / "Art"
+
+        def convert(*flac_set):
+            if self.output.exists():
+                shutil.rmtree(self.output)
+            self.convert(*[item for setting in flac_set for item in ("--flac-set", setting)], target="flac")
+            report = self.audit(self.destination("flac"))
+            self.assertEqual(report["status"], "completed", report)
+            self.assertFalse(any(item["fatal"] for entry in report["files"] for item in entry["resources"]), report)
+            return report
+
+        def sizes(name):
+            return sorted((s["width"], s["height"]) for s in self.probe(destination / name)["streams"]
+                          if s.get("disposition", {}).get("attached_pic"))
+
+        convert()
+        self.assertEqual(self.picture_payloads(destination / "pictured.flac"), [large, self.image])
+        self.assertEqual(self.picture_payloads(destination / "bare.flac"), [])
+
+        report = convert("Artwork.MaxSize=500")
+        self.assertEqual(sizes("pictured.flac"), sorted([png_descriptor(self.image)[:2], (500, 375)]))
+        self.assertIn(self.image, self.picture_payloads(destination / "pictured.flac"))
+        self.assertNotIn(large, self.picture_payloads(destination / "pictured.flac"))
+        resources = next(entry for entry in report["files"] if entry["source"].endswith("pictured.flac"))["resources"]
+        self.assertTrue(any(item["resource"] == "picture-payload" and item["status"] == "Normalized" and
+                            "resized" in item["detail"] for item in resources), resources)
+
+        convert("Artwork.FrontCoverOnly=true")
+        self.assertEqual(self.picture_payloads(destination / "pictured.flac"), [large])
+
+        convert("Artwork.EmbedFolderArt=true")
+        self.assertEqual(self.picture_payloads(destination / "bare.flac"), [self.image])
+        self.assertEqual(self.picture_payloads(destination / "pictured.flac"), [large, self.image])
+        self.assertEqual(self.flac_format(destination / "bare.flac"), (44100, 16, 2))
+
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
+    def with_pictures(self, path, pictures):
+        data = path.read_bytes()
+        metadata, offset = blocks(data)
+        metadata = [(kind, payload) for kind, payload in metadata if kind != 6]
+        metadata += [(6, payload) for payload in pictures]
+        path.write_bytes(b"fLaC" + b"".join(
+            bytes([kind | (128 if index == len(metadata) - 1 else 0)]) +
+            len(payload).to_bytes(3, "big") + payload
+            for index, (kind, payload) in enumerate(metadata)) + data[offset:])
+
     def picture_payloads(self, path):
         info = self.probe(path)
         payloads = []

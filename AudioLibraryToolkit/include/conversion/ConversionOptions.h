@@ -266,7 +266,8 @@ struct ConversionOptions
     // left the target to the preset (CLI without --to, worker without target).
     std::string preset{};
     bool targetSpecified{ true };
-    // Unset uses Conversion.SplitCueSheets: split single-file cue images into tracks (lossy targets only).
+    // Unset uses Conversion.SplitCueSheets for lossy targets and Tools.FFmpeg.Flac.Cue ("split") for FLAC:
+    // split single-file cue images into tracks.
     std::optional<bool> splitCueSheets{};
     // Session overrides of Tools.FFmpeg.Flac as JSON text (the same keys, partial objects allowed);
     // merged over the configured profile by PrepareConversion and never written to the configuration.

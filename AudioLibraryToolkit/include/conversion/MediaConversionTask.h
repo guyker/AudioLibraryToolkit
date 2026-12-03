@@ -49,6 +49,8 @@ public:
     }
     // Encode only this cue-sheet track of the source image and write its track tags.
     void SetSegment(CueSegment segment) { _segment = std::move(segment); }
+    // Embed this album cue sheet's text as the CUESHEET tag of a FLAC output (not for cue-track segments).
+    void SetEmbeddedCue(fs::path cueSheet) { _embeddedCue = std::move(cueSheet); }
 
     virtual ~MediaConversionTask() {}
 
@@ -70,6 +72,7 @@ protected:
     std::vector<std::pair<std::string, std::string>> _replayGainTags;
     bool _computedReplayGain{ false };
     std::optional<CueSegment> _segment;
+    fs::path _embeddedCue;
 
     int _status;
 };

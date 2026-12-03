@@ -34,6 +34,8 @@ struct PlannedFileConversion {
     bool replace{ false };
     // A track cut from a single-file album image by its cue sheet (SplitCueSheets).
     std::optional<CueSegment> segment{};
+    // FLAC output: the album cue sheet embedded as the CUESHEET tag of this whole-image file.
+    fs::path embeddedCue{};
 };
 
 // A generated per-folder playlist; file.source is the album source folder.
@@ -68,6 +70,9 @@ struct FolderConversionPlan {
     bool splitCueSheets{ false };
     // Images split into tracks, with their cue sheets.
     std::vector<std::pair<fs::path, fs::path>> splitImages;
+    // FLAC output: album images that carry their cue sheet as a CUESHEET tag (the .cue file is still copied).
+    bool embedCueSheets{ false };
+    std::vector<std::pair<fs::path, fs::path>> embeddedCueImages;
     LossySourcePolicy lossySources{ LossySourcePolicy::Skip };
     ReplayGainMode replayGain{ ReplayGainMode::Off };
     ConversionOptions options;

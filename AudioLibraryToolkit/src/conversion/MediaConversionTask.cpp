@@ -2,6 +2,7 @@
 #include "MediaConversionTask.h"
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <cerrno>
 #include <charconv>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -467,43 +469,121 @@ std::string flacFilter(const FlacFormatSettings& settings, const FlacTarget& tar
     return filter;
 }
 
+struct FolderArt
+{
+    fs::path path;
+    std::string codec;
+    std::optional<int> width;
+    std::optional<int> height;
+};
+
+bool isFrontCover(const Stream& stream)
+{
+    if (!stream.tags) return false;
+    const auto comment = stream.tags->find("comment");
+    return comment != stream.tags->end() &&
+        JsonUtils::caseInsensitiveEquals(comment->second.c_str(), "Cover (front)");
+}
+
+bool hasAttachedPicture(const FFprobeOutput& metadata)
+{
+    return std::any_of(metadata.streams.begin(), metadata.streams.end(), [](const Stream& stream) {
+        return stream.disposition && stream.disposition->attached_pic;
+    });
+}
+
+std::string asciiLowerCopy(std::string text)
+{
+    for (auto& character : text) {
+        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character - 'A' + 'a');
+    }
+    return text;
+}
+
+// The best cover/folder/front/albumart JPEG or PNG in the folder (read-only), or nothing.
+std::optional<fs::path> findFolderArt(const fs::path& folder)
+{
+    static constexpr std::array<std::string_view, 4> names{ "cover", "folder", "front", "albumart" };
+    static constexpr std::array<std::string_view, 3> extensions{ ".jpg", ".jpeg", ".png" };
+    std::optional<fs::path> best;
+    std::size_t bestRank = (std::numeric_limits<std::size_t>::max)();
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entryError;
+        if (!it->is_regular_file(entryError) || entryError) continue;
+        const auto stem = asciiLowerCopy(CommonUtils::path_to_utf8(it->path().stem()));
+        const auto extension = asciiLowerCopy(CommonUtils::path_to_utf8(it->path().extension()));
+        const auto name = std::find(names.begin(), names.end(), stem);
+        const auto kind = std::find(extensions.begin(), extensions.end(), extension);
+        if (name == names.end() || kind == extensions.end()) continue;
+        const auto rank = static_cast<std::size_t>(name - names.begin()) * extensions.size() +
+            static_cast<std::size_t>(kind - extensions.begin());
+        if (rank < bestRank || (rank == bestRank && it->path().filename() < best->filename())) {
+            bestRank = rank;
+            best = it->path();
+        }
+    }
+    return best;
+}
+
 std::vector<std::string> conversionArguments(const ConversionOptions& options,
-    const FFprobeOutput& metadata, const FlacTarget* flacTarget)
+    const FFprobeOutput& metadata, const FlacTarget* flacTarget, const FolderArt* folderArt = nullptr)
 {
     std::vector<std::string> arguments{ "-map", "0:a:0" };
     std::vector<std::string> pictureCodecs;
     size_t mappedPictures = 0;
     // The Ogg muxer cannot carry attached pictures; Opus pictures are written by TagLib after encoding.
     const bool mapPictures = options.target != AudioTarget::Opus;
-    const int maxArtwork = options.target == AudioTarget::Mp3 ? options.ffmpeg.Mp3.MaxArtworkSize : 0;
+    const bool flacOutput = options.target == AudioTarget::Flac;
+    const auto& flacArtwork = options.ffmpeg.Flac.Artwork;
+    const int maxArtwork = flacOutput ? flacArtwork.MaxSize
+        : options.target == AudioTarget::Mp3 ? options.ffmpeg.Mp3.MaxArtworkSize : 0;
+    const int jpegQuality = flacOutput ? flacArtwork.JpegQuality : options.ffmpeg.Mp3.ArtworkJpegQuality;
+    // Only oversized pictures are re-encoded; the rest keep their exact payload bytes.
+    const auto addPicture = [&](const std::string& input, const std::string& codec,
+        std::optional<int> width, std::optional<int> height) {
+        arguments.insert(arguments.end(), { "-map", input });
+        const auto output = std::to_string(mappedPictures++);
+        if (maxArtwork > 0 && width && height && (*width > maxArtwork || *height > maxArtwork)) {
+            const bool png = codec == "png";
+            const auto size = std::to_string(maxArtwork);
+            pictureCodecs.insert(pictureCodecs.end(), { "-c:v:" + output, png ? "png" : "mjpeg",
+                "-filter:v:" + output, "scale=w=" + size + ":h=" + size +
+                ":force_original_aspect_ratio=decrease:flags=lanczos" + (png ? "" : ",format=yuvj420p") });
+            if (!png) pictureCodecs.insert(pictureCodecs.end(), { "-q:v:" + output, std::to_string(jpegQuality) });
+            spdlog::info("Resizing embedded picture {}x{} to fit {} px.", *width, *height, maxArtwork);
+        }
+        else {
+            pictureCodecs.insert(pictureCodecs.end(), { "-c:v:" + output, "copy" });
+        }
+        return output;
+    };
+    const auto embeddable = [&](const Stream& stream) {
+        const auto& codec = stream.codec_name;
+        // The MP4 cover atom carries only JPEG, PNG and BMP.
+        return codec && (*codec == "mjpeg" || *codec == "png" || *codec == "bmp" ||
+            (options.target != AudioTarget::Aac && (*codec == "gif" || *codec == "tiff" ||
+                *codec == "webp" || *codec == "jpegxl")));
+    };
+    // FrontCoverOnly keeps the picture marked as the front cover, or else the first embeddable one.
+    const Stream* onlyPicture = nullptr;
+    if (flacOutput && flacArtwork.FrontCoverOnly) {
+        for (const auto& stream : metadata.streams) {
+            if (!stream.disposition || !stream.disposition->attached_pic || !embeddable(stream) || !stream.index) continue;
+            if (onlyPicture == nullptr || (isFrontCover(stream) && !isFrontCover(*onlyPicture))) onlyPicture = &stream;
+        }
+    }
     for (const auto& stream : metadata.streams) {
         if (!stream.disposition || !stream.disposition->attached_pic || !mapPictures) {
             continue;
         }
-        const auto& codec = stream.codec_name;
-        // The MP4 cover atom carries only JPEG, PNG and BMP.
-        const bool embeddable = codec && (*codec == "mjpeg" || *codec == "png" || *codec == "bmp" ||
-            (options.target != AudioTarget::Aac && (*codec == "gif" || *codec == "tiff" ||
-                *codec == "webp" || *codec == "jpegxl")));
-        if (embeddable) {
+        if (flacOutput && flacArtwork.FrontCoverOnly && &stream != onlyPicture) {
+            spdlog::info("Dropping picture stream {}: only the front cover is embedded.", stream.index.value_or(-1));
+            continue;
+        }
+        if (embeddable(stream)) {
             if (stream.index) {
-                arguments.insert(arguments.end(), { "-map", "0:" + std::to_string(*stream.index) });
-                const auto output = std::to_string(mappedPictures++);
-                if (maxArtwork > 0 && stream.width && stream.height &&
-                    (*stream.width > maxArtwork || *stream.height > maxArtwork)) {
-                    // Only oversized pictures are re-encoded; the rest keep their exact payload bytes.
-                    const bool png = *codec == "png";
-                    const auto size = std::to_string(maxArtwork);
-                    pictureCodecs.insert(pictureCodecs.end(), { "-c:v:" + output, png ? "png" : "mjpeg",
-                        "-filter:v:" + output, "scale=w=" + size + ":h=" + size +
-                        ":force_original_aspect_ratio=decrease:flags=lanczos" + (png ? "" : ",format=yuvj420p") });
-                    if (!png) pictureCodecs.insert(pictureCodecs.end(),
-                        { "-q:v:" + output, std::to_string(options.ffmpeg.Mp3.ArtworkJpegQuality) });
-                    spdlog::info("Resizing embedded picture {}x{} to fit {} px.", *stream.width, *stream.height, maxArtwork);
-                }
-                else {
-                    pictureCodecs.insert(pictureCodecs.end(), { "-c:v:" + output, "copy" });
-                }
+                addPicture("0:" + std::to_string(*stream.index), *stream.codec_name, stream.width, stream.height);
             }
             else {
                 spdlog::warn("Picture stream has no index and cannot be mapped; original native FLAC pictures remain in the metadata sidecar.");
@@ -513,6 +593,12 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
             spdlog::warn("Picture stream {} cannot be embedded; original native FLAC pictures remain in the metadata sidecar.",
                 stream.index.value_or(-1));
         }
+    }
+    if (flacOutput && folderArt != nullptr && mappedPictures == 0) {
+        const auto output = addPicture("1:0", folderArt->codec, folderArt->width, folderArt->height);
+        pictureCodecs.insert(pictureCodecs.end(), { "-disposition:v:" + output, "attached_pic",
+            "-metadata:s:v:" + output, "comment=Cover (front)" });
+        spdlog::info("Embedding folder artwork '{}'.", CommonUtils::path_to_utf8(folderArt->path.filename()));
     }
     arguments.insert(arguments.end(), { "-map_metadata", "0", "-map_chapters", "0" });
     arguments.insert(arguments.end(), pictureCodecs.begin(), pictureCodecs.end());
@@ -568,12 +654,16 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
 
 int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::path& destination,
     bool overwrite, const std::vector<std::string>& conversion, const fs::path& diagnosticSource,
-    std::optional<double> duration, const MediaConversionTask::ProgressCallback& callback)
+    std::optional<double> duration, const MediaConversionTask::ProgressCallback& callback,
+    const fs::path& extraInput = {})
 {
     FFmpegProgressOutput progress(duration, callback);
 #ifdef _WIN32
     std::vector<std::wstring> arguments{ executable, L"-nostdin", L"-xerror", L"-i",
         PlatformUtils::WindowsLongPath(source) };
+    // A single image file is read as a still, never as a numbered sequence pattern.
+    if (!extraInput.empty()) arguments.insert(arguments.end(), { L"-f", L"image2", L"-pattern_type", L"none",
+        L"-i", PlatformUtils::WindowsLongPath(extraInput) });
     for (const auto& argument : conversion) {
         arguments.push_back(CommonUtils::utf8ToWstring(argument));
     }
@@ -704,6 +794,8 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
 #else
     const std::string executableUtf8 = PlatformUtils::wstringToUtf8_ver2(executable);
     std::vector<std::string> arguments{ executableUtf8, "-nostdin", "-xerror", "-i", source.string() };
+    if (!extraInput.empty()) arguments.insert(arguments.end(), { "-f", "image2", "-pattern_type", "none",
+        "-i", extraInput.string() });
     arguments.insert(arguments.end(), conversion.begin(), conversion.end());
     arguments.insert(arguments.end(), {
         overwrite ? "-y" : "-n", "-v", "warning", "-nostats",
@@ -970,6 +1062,8 @@ int MediaConversionTask::ConvertFile()
         return arguments;
     };
     std::optional<FlacTarget> flacTarget;
+    std::optional<FolderArt> folderArt;
+    std::optional<std::string> embeddedCueText;
     bool copyExisting = false;
     if (!lossyTarget) {
         const auto sourceAudio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
@@ -986,8 +1080,37 @@ int MediaConversionTask::ConvertFile()
         spdlog::info("FLAC target for '{}': {} Hz, {}-bit, {} channel(s).", CommonUtils::path_to_utf8(_sourcePath),
             flacTarget->sampleRate, flacTarget->bits, flacTarget->channels);
         copyExisting = !_segment && canCopyFlac(_options.ffmpeg.Flac, *sourceAudio, *flacTarget);
+        if (!_segment && !_embeddedCue.empty()) {
+            std::string text;
+            if (!CueSheetParser::ReadText(_embeddedCue, text, planError)) {
+                spdlog::error("Cannot embed cue sheet '{}': {}.", CommonUtils::path_to_utf8(_embeddedCue), planError);
+                if (preparedInput) removeTemporary(temporaryInputPath(_targetTMPPath));
+                if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+                _status = -1;
+                return _status;
+            }
+            embeddedCueText = std::move(text);
+        }
+        // Folder artwork fills in only for a track that carries no picture of its own.
+        if (_options.ffmpeg.Flac.Artwork.EmbedFolderArt && !hasAttachedPicture(metadata)) {
+            if (const auto found = findFolderArt(_sourcePath.parent_path())) {
+                std::string probeError;
+                const auto probe = FFmpeg::GetFFprobeMetadataAPI(*found, &probeError);
+                const auto image = std::find_if(probe.streams.begin(), probe.streams.end(),
+                    [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "video"; });
+                if (image != probe.streams.end() && image->codec_name &&
+                    (*image->codec_name == "mjpeg" || *image->codec_name == "png")) {
+                    folderArt = FolderArt{ *found, *image->codec_name, image->width, image->height };
+                }
+                else {
+                    spdlog::warn("Folder artwork '{}' cannot be embedded{}{}.", CommonUtils::path_to_utf8(found->filename()),
+                        probeError.empty() ? "" : ": ", probeError);
+                }
+            }
+        }
     }
-    const auto arguments = segmentArguments(conversionArguments(_options, metadata, flacTarget ? &*flacTarget : nullptr));
+    const auto arguments = segmentArguments(conversionArguments(_options, metadata,
+        flacTarget ? &*flacTarget : nullptr, folderArt ? &*folderArt : nullptr));
     // A cue track lasts until the next track's start, the last one until the end of the image.
     std::optional<double> expectedDuration = metadata.format.duration;
     if (_segment) {
@@ -1015,7 +1138,8 @@ int MediaConversionTask::ConvertFile()
     }
     else {
         result = runFFmpeg(executable, preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath,
-            _targetTMPPath, false, arguments, _sourcePath, expectedDuration, _progressCallback);
+            _targetTMPPath, false, arguments, _sourcePath, expectedDuration, _progressCallback,
+            folderArt ? folderArt->path : fs::path{});
     }
     if (preparedInput) {
         removeTemporary(temporaryInputPath(_targetTMPPath));
@@ -1107,14 +1231,24 @@ int MediaConversionTask::ConvertFile()
     }
     if (!lossyTarget) {
         const auto& tags = _options.ffmpeg.Flac.Tags;
+        std::string tagError;
+        if (_segment && !Mp3TagMetadata::ApplyOverrides(_targetTMPPath, _segment->tags, tagError, !_computedReplayGain)) {
+            spdlog::error("Cannot write cue track tags for '{}': {}", CommonUtils::path_to_utf8(_targetPath), tagError);
+            _audit = {};
+            _audit.ok = false;
+            _audit.entries.push_back({ PreservationAudit::Status::NotVerified, "tags", "cue track tags", tagError, true });
+            removeTemporary(_targetTMPPath);
+            _status = -1;
+            return _status;
+        }
         FlacTagEditor::Edits edits;
         edits.normalizeKeys = tags.NormalizeKeys;
         // A copied file keeps its source encoder field unless it is removed here.
         edits.removeEncoder = copyExisting && tags.EncoderTag == "remove";
         edits.replaceReplayGain = _computedReplayGain || tags.ReplayGain == "strip";
         if (_computedReplayGain) edits.replayGain = _replayGainTags;
+        edits.cueSheet = embeddedCueText;
         std::vector<std::string> tagWarnings;
-        std::string tagError;
         if (!FlacTagEditor::Apply(_targetTMPPath, edits, tagWarnings, tagError)) {
             spdlog::error("Cannot edit FLAC tags for '{}': {}", CommonUtils::path_to_utf8(_sourcePath), tagError);
             _audit = {};
@@ -1172,14 +1306,23 @@ int MediaConversionTask::ConvertFile()
     }
     const bool replayGainReplaced = _computedReplayGain ||
         (!lossyTarget && _options.ffmpeg.Flac.Tags.ReplayGain == "strip");
+    PreservationAudit::Allowances allowances;
+    allowances.droppedNonFrontPictures = !lossyTarget && _options.ffmpeg.Flac.Artwork.FrontCoverOnly;
+    allowances.embeddedCueSheet = embeddedCueText.has_value();
+    const int auditMaxArtwork = !lossyTarget ? _options.ffmpeg.Flac.Artwork.MaxSize
+        : _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0;
     _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, verifiedArchive,
-        lossyTarget ? _options.tagIssues : Mp3TagIssues::Resolutions{},
-        _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0, replayGainReplaced);
+        lossyTarget ? _options.tagIssues : Mp3TagIssues::Resolutions{}, auditMaxArtwork, replayGainReplaced, allowances);
     if (!_audit.ok) {
         removeTemporary(_targetTMPPath);
         if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
         _status = -1;
         return _status;
+    }
+    if (embeddedCueText) {
+        _audit.entries.push_back({ PreservationAudit::Status::Normalized, "tags", "cue-embedded",
+            fmt::format("the album's cue sheet '{}' was embedded as the CUESHEET tag",
+                CommonUtils::path_to_utf8(_embeddedCue.filename())), false });
     }
     _status = 0;
     return _status;

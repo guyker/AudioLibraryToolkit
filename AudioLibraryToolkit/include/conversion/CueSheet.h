@@ -41,6 +41,8 @@ namespace CueSheetParser
 // at least two AUDIO tracks, and strictly increasing INDEX 01 times; error explains any other sheet.
 bool ParseText(std::string text, CueSheet& sheet, std::string& error);
 bool Parse(const std::filesystem::path& cue, CueSheet& sheet, std::string& error);
+// The sheet's text as UTF-8 without a BOM (Latin-1 sheets are converted); at most 1 MiB.
+bool ReadText(const std::filesystem::path& cue, std::string& text, std::string& error);
 // The candidate the FILE entry names: an exact case-insensitive file name, otherwise a unique stem match
 // (cue sheets often keep the name of the original WAV after the image was compressed).
 std::optional<std::filesystem::path> ResolveAudio(const CueSheet& sheet,

@@ -45,9 +45,16 @@ struct Result
 // picture fits within it (re-encoded by the configured artwork resize); it is reported as Normalized.
 // recomputedReplayGain means ReplayGain/R128 tags were deliberately replaced or stripped, so a changed
 // or absent gain tag is reported as Normalized instead of lost.
+// allowances name deliberate changes the run was asked to make: dropping every picture but the front cover,
+// and writing or replacing the CUESHEET field with the album's cue sheet. They are reported as Normalized.
+struct Allowances
+{
+    bool droppedNonFrontPictures{ false };
+    bool embeddedCueSheet{ false };
+};
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,
     const Mp3TagIssues::Resolutions& resolutions = {}, int maxArtworkSize = 0,
-    bool recomputedReplayGain = false);
+    bool recomputedReplayGain = false, const Allowances& allowances = {});
 const char* StatusName(Status status);
 }

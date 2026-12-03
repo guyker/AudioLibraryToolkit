@@ -180,7 +180,7 @@ struct AppSettingsJson
 	int ParallelJobs{ 0 }; // 0 automatic; 1-16 concurrent audio encodes
 	bool ContinueOnError{ false };
 	bool Playlists{ false }; // write <folder>.m3u8 in each converted output folder
-	bool SplitCueSheets{ false }; // lossy targets: split single-file albums into tracks by their .cue sheet
+	bool SplitCueSheets{ false }; // lossy targets: split single-file albums into tracks by their .cue sheet (FLAC uses Tools.FFmpeg.Flac.Cue)
 	std::string LossySources{ "skip" }; // lossy targets: skip, copy or transcode lossy sources
 	std::string ReplayGain{ "off" }; // lossy targets: off, track or album ReplayGain 2.0 tags
 	// Named run defaults (convert --preset / worker preset); explicit run choices take precedence.

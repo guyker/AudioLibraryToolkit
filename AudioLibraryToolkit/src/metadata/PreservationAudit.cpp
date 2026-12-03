@@ -783,7 +783,8 @@ bool isAudioDerivedTag(const std::string& key)
 
 void compareTags(PreservationAudit::Result& result, const Media& source, const Media& output,
     const NativeMetadata* sourceNative, const NativeMetadata* outputNative,
-    bool verifiedArchive, const Mp3TagIssues::Resolutions& resolutions, bool recomputedReplayGain)
+    bool verifiedArchive, const Mp3TagIssues::Resolutions& resolutions, bool recomputedReplayGain,
+    const PreservationAudit::Allowances& allowances)
 {
     TagMap sourceTags = source.tags;
     TagMap outputTags = output.tags;
@@ -893,6 +894,12 @@ void compareTags(PreservationAudit::Result& result, const Media& source, const M
         }
 
         const auto resolvedKey = resolvedKeys.find(key);
+        if (allowances.embeddedCueSheet && key == "cuesheet" && !equal) {
+            addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
+                std::string("The album's cue sheet text was embedded as requested") +
+                (sourceValues.empty() ? "." : "; it replaced the source field."));
+            continue;
+        }
         if (equal && resolvedKey != resolvedKeys.end()) {
             addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
                 "Changed by the selected tag-issue resolution (" + resolvedKey->second +
@@ -966,7 +973,8 @@ bool sameDescriptor(const Picture& left, const Picture& right)
 }
 
 void comparePictures(PreservationAudit::Result& result, const std::vector<Picture>& sourcePictures,
-    const std::vector<Picture>& outputPictures, bool verifiedArchive, int maxArtworkSize)
+    const std::vector<Picture>& outputPictures, bool verifiedArchive, int maxArtworkSize,
+    bool droppedNonFrontPictures)
 {
     std::vector<bool> used(outputPictures.size(), false);
     for (std::size_t sourceIndex = 0; sourceIndex < sourcePictures.size(); ++sourceIndex) {
@@ -1035,6 +1043,18 @@ void comparePictures(PreservationAudit::Result& result, const std::vector<Pictur
             if (match != outputPictures.size()) continue;
         }
         if (match == outputPictures.size()) {
+            constexpr std::uint32_t frontCoverType = 3;
+            const bool front = sourcePicture.descriptorsVerified && sourcePicture.type == frontCoverType;
+            // A second front cover is also dropped when one front cover remains.
+            const bool frontKept = std::any_of(outputPictures.begin(), outputPictures.end(), [&](const Picture& picture) {
+                return picture.descriptorsVerified && picture.type == frontCoverType;
+            });
+            if (droppedNonFrontPictures && (!front || frontKept)) {
+                addEntry(result, PreservationAudit::Status::Normalized, "picture-payload",
+                    "picture[" + std::to_string(sourceIndex) + "]",
+                    "Picture dropped because only the front cover is embedded.");
+                continue;
+            }
             addEntry(result, PreservationAudit::Status::MissingOrChanged, "picture-payload",
                 "picture[" + std::to_string(sourceIndex) + "]",
                 "Supported image payload is absent or changed; exact payload preservation is required.",
@@ -1265,7 +1285,8 @@ bool ReadFlacTagSource(const std::filesystem::path& flac, Mp3TagIssues::FlacTagS
 
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,
-    const Mp3TagIssues::Resolutions& resolutions, int maxArtworkSize, bool recomputedReplayGain)
+    const Mp3TagIssues::Resolutions& resolutions, int maxArtworkSize, bool recomputedReplayGain,
+    const Allowances& allowances)
 {
     Result result;
     Media sourceMedia;
@@ -1358,8 +1379,9 @@ Result Compare(const std::filesystem::path& source,
                 "only observed fields, chapters and attached pictures are compared.");
         }
         compareTags(result, sourceMedia, outputMedia, sourceNative, outputNative,
-            hasVerifiedFlacArchive, resolutions, recomputedReplayGain);
-        comparePictures(result, sourceMedia.pictures, outputMedia.pictures, hasVerifiedFlacArchive, maxArtworkSize);
+            hasVerifiedFlacArchive, resolutions, recomputedReplayGain, allowances);
+        comparePictures(result, sourceMedia.pictures, outputMedia.pictures, hasVerifiedFlacArchive, maxArtworkSize,
+            allowances.droppedNonFrontPictures);
         compareChapters(result, sourceMedia.chapters, outputMedia.chapters, hasVerifiedFlacArchive);
         if (sourceNative != nullptr) {
             compareOpaqueBlocks(result, *sourceNative, outputNative, hasVerifiedFlacArchive,

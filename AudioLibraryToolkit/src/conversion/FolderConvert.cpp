@@ -266,6 +266,10 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
             overrides.Accept(writer);
         }
     }
+    if (plan.options.target == AudioTarget::Flac) {
+        writer.Key("splitCueSheets"); writer.Bool(plan.splitCueSheets);
+        writer.Key("embedCueSheets"); writer.Bool(plan.embedCueSheets);
+    }
     if (plan.options.target == AudioTarget::Flac && plan.replayGain != ReplayGainMode::Off) {
         text("replayGain", ReplayGainModeName(plan.replayGain));
     }
@@ -294,6 +298,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("skippedAudio"); writer.Uint64(plan.skippedAudio.size());
     writer.Key("copiedLossyAudio"); writer.Uint64(plan.lossyCopies.size());
     writer.Key("splitCueImages"); writer.Uint64(plan.splitImages.size());
+    writer.Key("embeddedCueSheets"); writer.Uint64(plan.embeddedCueImages.size());
     writer.Key("plannedDirectories"); writer.Uint64(plan.directories.size());
     writer.Key("skippedUnchangedDirectories"); writer.Uint64(plan.skippedDirectories.size());
     writer.Key("skippedByTagIssue"); writer.Uint64(plan.tagIssueSkipped.size());
@@ -671,8 +676,12 @@ int FolderConvert::PrepareConversion(
         if (tags.ReplayGain == "track") plan.replayGain = ReplayGainMode::Track;
         else if (tags.ReplayGain == "album") plan.replayGain = ReplayGainMode::Album;
     }
-    plan.splitCueSheets = IsLossyTarget(options.target) &&
-        options.splitCueSheets.value_or(AppSettingsJson::AppSetting()->SplitCueSheets);
+    plan.splitCueSheets = options.target == AudioTarget::Flac
+        ? options.splitCueSheets.value_or(options.ffmpeg.Flac.Cue == "split")
+        : IsLossyTarget(options.target) &&
+            options.splitCueSheets.value_or(AppSettingsJson::AppSetting()->SplitCueSheets);
+    plan.embedCueSheets = options.target == AudioTarget::Flac && !plan.splitCueSheets &&
+        options.ffmpeg.Flac.Cue == "embed";
     if (options.bitrate != -1 && options.target != AudioTarget::Opus && options.target != AudioTarget::Aac) {
         spdlog::error("A bitrate applies only to Opus and AAC output.");
         return -1;
@@ -982,9 +991,12 @@ int FolderConvert::PrepareConversion(
         });
     }
 
-    // Cue splitting: map each single-file album image to its sheet; the split sheet is not copied.
+    // Cue sheets: map each single-file album image to its sheet. A split sheet is not copied; an embedded
+    // sheet is also kept as a companion file.
     std::map<fs::path, std::pair<fs::path, CueSheet>> cueImages;
-    if (plan.splitCueSheets) {
+    std::map<fs::path, fs::path> embeddedCues;
+    if (plan.splitCueSheets || plan.embedCueSheets) {
+        const char* const verb = plan.splitCueSheets ? "split" : "embedded";
         std::map<fs::path, std::vector<fs::path>> audioByFolder;
         for (const auto& entry : audio) audioByFolder[entry.path().parent_path()].push_back(entry.path());
         std::map<fs::path, std::vector<std::pair<fs::path, CueSheet>>> sheetsByImage;
@@ -994,27 +1006,33 @@ int FolderConvert::PrepareConversion(
             CueSheet sheet;
             std::string error;
             if (!CueSheetParser::Parse(entry.path(), sheet, error)) {
-                spdlog::warn("Cue sheet not split ({}): '{}'.", error, cueName);
+                spdlog::warn("Cue sheet not {} ({}): '{}'.", verb, error, cueName);
                 continue;
             }
             const auto folder = audioByFolder.find(entry.path().parent_path());
             const auto image = folder == audioByFolder.end() ? std::nullopt :
                 CueSheetParser::ResolveAudio(sheet, folder->second);
             if (!image) {
-                spdlog::warn("Cue sheet not split: its audio file '{}' is not a converted file in the same folder: '{}'.",
-                    sheet.file, cueName);
+                spdlog::warn("Cue sheet not {}: its audio file '{}' is not a converted file in the same folder: '{}'.",
+                    verb, sheet.file, cueName);
                 continue;
             }
             sheetsByImage[*image].emplace_back(entry.path(), std::move(sheet));
         }
         for (auto& [image, sheets] : sheetsByImage) {
             if (sheets.size() > 1) {
-                spdlog::warn("Cue sheets not split: {} sheets reference '{}'; it is converted as one file.",
-                    sheets.size(), CommonUtils::path_to_utf8(image));
+                spdlog::warn("Cue sheets not {}: {} sheets reference '{}'; it is converted as one file.",
+                    verb, sheets.size(), CommonUtils::path_to_utf8(image));
                 continue;
             }
-            plan.splitImages.emplace_back(image, sheets.front().first);
-            cueImages.emplace(image, std::move(sheets.front()));
+            if (plan.splitCueSheets) {
+                plan.splitImages.emplace_back(image, sheets.front().first);
+                cueImages.emplace(image, std::move(sheets.front()));
+            }
+            else {
+                plan.embeddedCueImages.emplace_back(image, sheets.front().first);
+                embeddedCues.emplace(image, sheets.front().first);
+            }
         }
         std::erase_if(companions, [&](const fs::directory_entry& entry) {
             return std::any_of(plan.splitImages.begin(), plan.splitImages.end(),
@@ -1138,9 +1156,12 @@ int FolderConvert::PrepareConversion(
             return -1;
         }
         if (plan.playlists) playlistTracks[target.parent_path()].push_back({ source, target });
+        const auto embedded = embeddedCues.find(source);
+        const fs::path embeddedCue = embedded == embeddedCues.end() ? fs::path{} : embedded->second;
         bool replace = false;
         if (plan.update && (targetExisted || sidecarExisted)) {
             const bool current = targetExisted && isUpToDate(source, target, false) &&
+                (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
                 (!wantsSidecar || (sidecarExisted &&
                     isUpToDate(source, FlacMetadata::SidecarPath(target, options.sidecarFormat), false)));
             if (current) {
@@ -1150,7 +1171,8 @@ int FolderConvert::PrepareConversion(
             replace = true;
         }
 
-        plan.audio.push_back({ source, target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
+        plan.audio.push_back({ source, target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace,
+            std::nullopt, embeddedCue });
         if (IsLossyTarget(options.target)) {
             Mp3TagIssues::FlacTagSource tagSource;
             std::string tagError;
@@ -1629,6 +1651,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 anchoredOutputPath(relativeTemporary, plan.output),
                 plan.overwrite || conversion.replace, segmentOptions(conversion), ffmpegExecutable);
             if (conversion.segment) task->SetSegment(*conversion.segment);
+            if (!conversion.embeddedCue.empty()) task->SetEmbeddedCue(conversion.embeddedCue);
             if (replayGainTags[index]) task->SetReplayGain(*replayGainTags[index]);
             const std::size_t trackNumber = index + 1;
             const auto trackLabel = fmt::format("Track {}/{} ", trackNumber, plan.audio.size());

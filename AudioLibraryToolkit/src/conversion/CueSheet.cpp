@@ -203,19 +203,27 @@ bool CueSheetParser::ParseText(std::string text, CueSheet& sheet, std::string& e
     return true;
 }
 
-bool CueSheetParser::Parse(const std::filesystem::path& cue, CueSheet& sheet, std::string& error)
+bool CueSheetParser::ReadText(const std::filesystem::path& cue, std::string& text, std::string& error)
 {
     std::ifstream stream(cue, std::ios::binary);
     if (!stream) {
         error = "cannot read the cue sheet";
         return false;
     }
-    std::string text{ std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>() };
+    text.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
     if (text.size() > 1024 * 1024) {
         error = "the cue sheet is larger than 1 MiB";
         return false;
     }
-    return ParseText(std::move(text), sheet, error);
+    if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
+    else if (!isValidUtf8(text)) text = latin1ToUtf8(text);
+    return true;
+}
+
+bool CueSheetParser::Parse(const std::filesystem::path& cue, CueSheet& sheet, std::string& error)
+{
+    std::string text;
+    return ReadText(cue, text, error) && ParseText(std::move(text), sheet, error);
 }
 
 std::optional<std::filesystem::path> CueSheetParser::ResolveAudio(const CueSheet& sheet,
