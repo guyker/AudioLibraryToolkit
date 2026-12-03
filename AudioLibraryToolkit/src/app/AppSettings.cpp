@@ -229,7 +229,7 @@ constexpr ConfigFieldGroup configFieldGroups[] {
     { "ScanFlacMetadataArchives", "Scan" }, { "RecursionDirectorySearchDepth", "Scan" },
     { "AlbumsSplitThreshold", "Scan" }, { "JsonBatchTargetBytes", "Scan" },
     { "MetadataSidecars", "Conversion" }, { "TagIssueResolution", "Conversion" },
-    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" },
+    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" }, { "LossySources", "Conversion" },
     { "RepairCategories", "Repair" },
     { "MinMatchingTracksForDuplicate", "Duplicates" }, { "SizeMatchPercentageThreshold", "Duplicates" },
     { "DuplicateDurationToleranceSeconds", "Duplicates" }, { "DuplicateFuzzyNames", "Duplicates" },
@@ -1543,6 +1543,7 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("ParallelJobs", ParallelJobs, allocator);
     doc.AddMember("ContinueOnError", ContinueOnError, allocator);
     doc.AddMember("Playlists", Playlists, allocator);
+    doc.AddMember("LossySources", rapidjson::Value(LossySources.c_str(), allocator), allocator);
     doc.AddMember("MetadataScanMaxThreads", MetadataScanMaxThreads, allocator);
     doc.AddMember("DecodeWorkers", DecodeWorkers, allocator);
     rapidjson::Value catalogExtensions(rapidjson::kArrayType);
@@ -1745,6 +1746,13 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
         spdlog::error("Playlists must be true or false.");
         return false;
     }
+    if (doc.HasMember("LossySources")) {
+        LossySourcePolicy policy;
+        if (!doc["LossySources"].IsString() || !ParseLossySourcePolicy(doc["LossySources"].GetString(), policy)) {
+            spdlog::error("LossySources must be skip, copy or transcode.");
+            return false;
+        }
+    }
     if (doc.HasMember("UseFFmpegLibraryAPI")) {
         spdlog::warn("UseFFmpegLibraryAPI is deprecated and ignored; metadata re-probes always use FFmpeg libraries.");
     }
@@ -1912,6 +1920,9 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
     }
     if (doc.HasMember("Playlists")) {
         Playlists = doc["Playlists"].GetBool();
+    }
+    if (doc.HasMember("LossySources")) {
+        LossySources = doc["LossySources"].GetString();
     }
     if (doc.HasMember("MetadataScanMaxThreads")) {
         MetadataScanMaxThreads = doc["MetadataScanMaxThreads"].GetInt();

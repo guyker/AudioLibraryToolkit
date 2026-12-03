@@ -41,6 +41,8 @@ encodes, and `Conversion.ContinueOnError` (default `false`) records failed files
 CLI `--jobs`, `--continue-on-error`/`--stop-on-error` and worker `jobs`/`continueOnError` override them per run (F-001).
 `Conversion.Playlists` (default `false`) writes per-folder `.m3u8` playlists; `--playlists`/`--no-playlists` and
 worker `playlists` override it.
+`Conversion.LossySources` (`skip`|`copy`|`transcode`, default `skip`; other values fail loading) selects how MP3
+conversion treats lossy sources (F-002); `--lossy-sources` and worker `lossySources` override it per run.
 `TagIssueResolution` (`ask`|`auto`, default `ask`; other values fail loading) controls MP3 tag issues (F-002): `ask`
 prompts in the menu and fails the CLI before writing; `auto` applies the recommended fixes.
 `RepairCategories` sets option 7 defaults per member: `metadata=fix`, `integrity=off`, `container=off`,
@@ -124,7 +126,7 @@ After upgrading, run the installed `bin/migrate_config.py` to merge the shipped 
 config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
 Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
 value. Version `1.2.0` relocates known flat fields into the groups, migrates the encoder alias and removes the unused
-quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`. The version advances only with a successful, revision-checked replacement and backup (K-082).
+quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`. The version advances only with a successful, revision-checked replacement and backup (K-082).
 An invalid or newer file is not downgraded. Normal startup does not migrate files.
 
 ## Entry points

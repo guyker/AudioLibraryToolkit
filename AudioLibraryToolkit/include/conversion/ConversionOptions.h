@@ -4,11 +4,34 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 
 enum class AudioTarget { Flac, Mp3 };
 
 // Effective sidecar format for one conversion run, resolved from MetadataSidecars settings.
 enum class MetadataSidecarFormat { None, Binary, Json };
+
+// Lossy-target handling of lossy sources: skip them, copy them unchanged, or re-encode them
+// (sources already in the target codec are copied rather than re-encoded).
+enum class LossySourcePolicy { Skip, Copy, Transcode };
+
+inline bool ParseLossySourcePolicy(std::string_view text, LossySourcePolicy& policy)
+{
+    if (text == "skip") policy = LossySourcePolicy::Skip;
+    else if (text == "copy") policy = LossySourcePolicy::Copy;
+    else if (text == "transcode") policy = LossySourcePolicy::Transcode;
+    else return false;
+    return true;
+}
+
+inline const char* LossySourcePolicyName(LossySourcePolicy policy)
+{
+    switch (policy) {
+    case LossySourcePolicy::Copy: return "copy";
+    case LossySourcePolicy::Transcode: return "transcode";
+    default: return "skip";
+    }
+}
 
 struct ResamplerSettings
 {
@@ -67,4 +90,6 @@ struct ConversionOptions
     int jobs{ -1 }; // -1 configured; 0 automatic; otherwise 1-16 parallel audio encodes.
     // Unset uses Conversion.Playlists: write an .m3u8 per output folder containing audio.
     std::optional<bool> playlists{};
+    // Unset uses Conversion.LossySources; resolved by PrepareConversion. Applies to lossy targets only.
+    std::optional<LossySourcePolicy> lossySources{};
 };

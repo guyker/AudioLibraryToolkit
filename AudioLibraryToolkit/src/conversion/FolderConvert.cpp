@@ -122,14 +122,15 @@ fs::path makeTemporaryOutputPath(const fs::path& targetPath, std::uint64_t seque
     return targetPath.parent_path() / filename;
 }
 
-// MP3 planning probes non-FLAC sources so lossy files (for example AAC in .m4a) are skipped, not transcoded.
-bool isLosslessSource(const fs::path& path)
+// MP3 planning probes non-FLAC sources: lossless audio is converted, lossy audio (for example AAC in .m4a)
+// follows the lossy-source policy. Returns no value when no audio stream is readable.
+std::optional<std::string> sourceAudioCodec(const fs::path& path)
 {
     const auto metadata = FFmpeg::GetFFprobeMetadataAPI(path);
     const auto audio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
         [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
-    return audio != metadata.streams.end() && audio->codec_name &&
-        IsLosslessAudioCodec(*audio->codec_name);
+    if (audio == metadata.streams.end() || !audio->codec_name) return std::nullopt;
+    return *audio->codec_name;
 }
 
 bool isConversionTemporaryFile(const fs::path& path)
@@ -255,6 +256,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
     writer.Key("parallelJobs"); writer.Uint64(plan.workers);
     writer.Key("playlists"); writer.Bool(plan.playlists);
+    if (plan.options.target == AudioTarget::Mp3) text("lossySources", LossySourcePolicyName(plan.lossySources));
     writer.Key("counts"); writer.StartObject();
     writer.Key("plannedAudio"); writer.Uint64(plan.audio.size());
     writer.Key("plannedCompanions"); writer.Uint64(plan.companions.size());
@@ -267,6 +269,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("installedPlaylists"); writer.Uint64(installedPlaylists);
     writer.Key("upToDatePlaylists"); writer.Uint64(plan.upToDatePlaylists.size());
     writer.Key("skippedAudio"); writer.Uint64(plan.skippedAudio.size());
+    writer.Key("copiedLossyAudio"); writer.Uint64(plan.lossyCopies.size());
     writer.Key("plannedDirectories"); writer.Uint64(plan.directories.size());
     writer.Key("skippedUnchangedDirectories"); writer.Uint64(plan.skippedDirectories.size());
     writer.Key("skippedByTagIssue"); writer.Uint64(plan.tagIssueSkipped.size());
@@ -298,6 +301,12 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("skippedAudio"); writer.StartArray();
     for (const auto& skipped : plan.skippedAudio) {
         const auto path = CommonUtils::path_to_utf8(skipped.lexically_relative(plan.input));
+        writer.String(path.data(), static_cast<rapidjson::SizeType>(path.size()));
+    }
+    writer.EndArray();
+    writer.Key("copiedLossyAudio"); writer.StartArray();
+    for (const auto& copied : plan.lossyCopies) {
+        const auto path = CommonUtils::path_to_utf8(copied.lexically_relative(plan.input));
         writer.String(path.data(), static_cast<rapidjson::SizeType>(path.size()));
     }
     writer.EndArray();
@@ -547,7 +556,9 @@ void FolderConvert::ApplyTagIssueResolutions(FolderConversionPlan& plan, const M
     });
     const auto hasAudio = [&](const fs::path& directory) {
         return std::any_of(plan.audio.begin(), plan.audio.end(),
-            [&](const PlannedFileConversion& file) { return within(file.source, directory); });
+            [&](const PlannedFileConversion& file) { return within(file.source, directory); }) ||
+            std::any_of(plan.lossyCopies.begin(), plan.lossyCopies.end(),
+                [&](const fs::path& source) { return within(source, directory); });
     };
     // Drop companions of the highest folder (below the input root) left without planned audio.
     std::set<fs::path> emptied;
@@ -591,6 +602,16 @@ int FolderConvert::PrepareConversion(
     }
     plan.continueOnError = options.continueOnError.value_or(AppSettingsJson::AppSetting()->ContinueOnError);
     plan.playlists = options.playlists.value_or(AppSettingsJson::AppSetting()->Playlists);
+    if (!options.lossySources) {
+        LossySourcePolicy configured{};
+        if (!ParseLossySourcePolicy(AppSettingsJson::AppSetting()->LossySources, configured)) {
+            spdlog::error("LossySources must be skip, copy or transcode; got '{}'.",
+                AppSettingsJson::AppSetting()->LossySources);
+            return -1;
+        }
+        options.lossySources = configured;
+    }
+    plan.lossySources = *options.lossySources;
     const int jobs = options.jobs >= 0 ? options.jobs : AppSettingsJson::AppSetting()->ParallelJobs;
     if (jobs < 0 || jobs > 16) {
         spdlog::error("Parallel jobs must be 0 (automatic) or 1-16; got {}.", jobs);
@@ -699,6 +720,7 @@ int FolderConvert::PrepareConversion(
 
     std::vector<fs::directory_entry> audio;
     std::vector<fs::directory_entry> companions;
+    std::set<fs::path> lossyCopySources;
     const bool completeTree = options.target == AudioTarget::Flac;
     // Subtree classification; relative source directories, with the library root as the empty path.
     struct SubtreeCounts { std::size_t files{ 0 }, audioFiles{ 0 }, conversions{ 0 }; };
@@ -769,10 +791,36 @@ int FolderConvert::PrepareConversion(
                     return -1;
                 }
                 const auto extension = MediaTrack::FileExtension(entry.path());
-                if (MediaTrack::IsFileConvertable(entry.path())) {
-                    if (!completeTree && extension != u8".flac" && !isLosslessSource(entry.path())) {
+                const bool convertible = MediaTrack::IsFileConvertable(entry.path());
+                const bool otherAudio = !convertible && audioExtensions.contains(extension);
+                if (completeTree) {
+                    if (convertible) {
+                        audio.push_back(entry);
+                        discovery.AdvanceSecondary();
+                    }
+                    else {
+                        companions.push_back(entry);
+                    }
+                    count(entry.path(), convertible || otherAudio, convertible);
+                }
+                else if (convertible || otherAudio) {
+                    // Lossy target: convert FLAC and probed lossless audio; lossy audio follows the policy.
+                    const auto codec = extension == u8".flac" ? std::optional<std::string>("flac") :
+                        sourceAudioCodec(entry.path());
+                    if (codec && IsLosslessAudioCodec(*codec)) {
+                        audio.push_back(entry);
+                        discovery.AdvanceSecondary();
+                        count(entry.path(), true, true);
+                    }
+                    else if (!codec || plan.lossySources == LossySourcePolicy::Skip) {
                         plan.skippedAudio.push_back(entry.path());
                         count(entry.path(), true, false);
+                    }
+                    else if (plan.lossySources == LossySourcePolicy::Copy || *codec == "mp3") {
+                        // Same-codec sources are copied, never re-encoded (generation loss without benefit).
+                        companions.push_back(entry);
+                        lossyCopySources.insert(entry.path());
+                        count(entry.path(), true, true);
                     }
                     else {
                         audio.push_back(entry);
@@ -781,14 +829,8 @@ int FolderConvert::PrepareConversion(
                     }
                 }
                 else {
-                    const bool unsupportedAudio = audioExtensions.contains(extension);
-                    if (!completeTree && unsupportedAudio) {
-                        plan.skippedAudio.push_back(entry.path());
-                    }
-                    else {
-                        companions.push_back(entry);
-                    }
-                    count(entry.path(), unsupportedAudio, false);
+                    companions.push_back(entry);
+                    count(entry.path(), false, false);
                 }
             }
             discovery.Finish();
@@ -798,7 +840,7 @@ int FolderConvert::PrepareConversion(
             return -1;
         }
     }
-    if (audio.empty() && !completeTree) {
+    if (audio.empty() && lossyCopySources.empty() && !completeTree) {
         spdlog::warn("No convertible audio files found under '{}'.", CommonUtils::path_to_utf8(inputRoot));
         return 0;
     }
@@ -975,6 +1017,8 @@ int FolderConvert::PrepareConversion(
         if (!preflight(target, entry.path(), targetExisted)) {
             return -1;
         }
+        const bool lossyCopy = lossyCopySources.contains(entry.path());
+        if (lossyCopy && plan.playlists) playlistTracks[target.parent_path()].push_back({ entry.path(), target });
         bool replace = false;
         if (plan.update && targetExisted) {
             if (isUpToDate(entry.path(), target, true)) {
@@ -984,6 +1028,7 @@ int FolderConvert::PrepareConversion(
             replace = true;
         }
         plan.companions.push_back({ entry.path(), target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
+        if (lossyCopy) plan.lossyCopies.push_back(entry.path());
     }
     for (auto& [folder, tracks] : playlistTracks) {
         std::sort(tracks.begin(), tracks.end(), [](const auto& left, const auto& right) {
@@ -1434,6 +1479,9 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     std::set<fs::path> failedTargets;
     for (std::size_t index = 0; index < plan.audio.size(); ++index) {
         if (files[index].status == "failed") failedTargets.insert(plan.audio[index].target);
+    }
+    for (std::size_t index = 0; index < plan.companions.size(); ++index) {
+        if (files[plan.audio.size() + index].status == "failed") failedTargets.insert(plan.companions[index].target);
     }
     for (const auto& playlist : plan.playlistFiles) {
         auto& record = files[current++];

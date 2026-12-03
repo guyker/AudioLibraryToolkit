@@ -106,6 +106,7 @@ export interface WorkerOperationParameters {
   /** Convert: record a failed file and convert the rest instead of stopping. */
   continueOnError?: boolean;
   playlists?: boolean;
+  lossySources?: "skip" | "copy" | "transcode";
   noMetadataSidecar?: boolean;
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;
   fullRescan?: boolean;

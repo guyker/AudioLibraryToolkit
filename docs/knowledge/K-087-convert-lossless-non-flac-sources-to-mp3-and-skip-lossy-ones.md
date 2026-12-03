@@ -3,8 +3,9 @@ id: K-087
 kind: decision
 title: "Convert lossless non-FLAC sources to MP3 and skip lossy ones"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-066]
+superseded_by: K-089
 created: 2026-12-03
 reviewed: 2026-12-03
 cites:

@@ -61,6 +61,7 @@ struct FolderConversionPlan {
     bool continueOnError{ false };
     std::size_t workers{ 1 };
     bool playlists{ false };
+    LossySourcePolicy lossySources{ LossySourcePolicy::Skip };
     ConversionOptions options;
     std::vector<PlannedFileConversion> audio;
     std::vector<PlannedFileConversion> companions;
@@ -69,6 +70,8 @@ struct FolderConversionPlan {
     std::vector<fs::path> directories;
     std::vector<SkippedDirectory> skippedDirectories;
     std::vector<fs::path> skippedAudio;
+    // Lossy-target runs: lossy sources copied unchanged (LossySourcePolicy::Copy, or same-codec Transcode).
+    std::vector<fs::path> lossyCopies;
     // Update mode: sources whose destinations are already up to date and are not rewritten.
     std::vector<fs::path> upToDateAudio;
     std::vector<fs::path> upToDateCompanions;

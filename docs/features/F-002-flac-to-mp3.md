@@ -17,8 +17,11 @@ default; F-007). Sidecars remain necessary for FLAC metadata that ID3 cannot rep
 loss of such metadata still fails the conversion.
 Lossless non-FLAC audio (WAV/AIFF PCM, ALAC, APE, WavPack, TTA, DSD; detected by probing the codec) is converted too:
 its tags are read through TagLib and verified against the same view, and no sidecar is written. Lossy audio (for
-example AAC) is reported as skipped (`skippedAudio`) and never copied; companions are copied, except that the topmost
-folders containing audio but no conversion (for example MP3-only albums) are omitted with all their files and listed in
+example AAC, MP3, Ogg Vorbis, Opus) follows `LossySources`/`--lossy-sources`/worker `lossySources`: `skip`
+(default) reports it in `skippedAudio`; `copy` copies it unchanged and lists it in `copiedLossyAudio`; `transcode`
+re-encodes it to MP3 with a lossy-quality warning, but copies MP3 sources unchanged. Copied lossy tracks appear in
+folder playlists. Companions are copied, except that the topmost folders containing audio but no conversion or lossy
+copy (for example MP3-only albums under `skip`) are omitted with all their files and listed in
 `conversion-audit.json` (`skippedUnchangedDirectories`), as in F-001. Preparation reports the same discovery and planning
 progress as FLAC conversion (F-001). Execution also shares F-001's overall installed-file and current-track progress:
 one updating line across libraries, with the track's encoding percentage and verification/install stages.
@@ -59,7 +62,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Conversion; Files and schemas (sidecar)
 - K-038 metadata sidecar policy, K-065 output layout and retained menu defaults,
-  K-029 preservation audit, K-087 lossless MP3 sources and skipped folders, K-088 TagLib MP3 tag writing and verification,
+  K-029 preservation audit, K-089 lossless MP3 sources and skipped folders, K-088 TagLib MP3 tag writing and verification,
   K-084 independent configurable format profiles
 
 ## Acceptance checks
@@ -86,6 +89,8 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 - [ ] An MP3-only album folder is absent from the output and listed in `skippedUnchangedDirectories`.
 - [x] WAV, WavPack and ALAC sources convert to tagged MP3s that pass the audit; an AAC `.m4a` is listed in
       `skippedAudio` and produces no output (`test_mp3_converts_lossless_non_flac_sources_and_skips_lossy`).
+- [x] `--lossy-sources copy` copies AAC, MP3 and Opus sources unchanged and lists them in the playlist; `transcode`
+      re-encodes AAC/Opus to MP3 and copies the MP3 source (`test_mp3_lossy_source_policy_copies_or_transcodes`).
 - [ ] 5.1 source without downmix fails; with downmix produces stereo.
 - [ ] `--mp3-quality 10` is rejected by the CLI (`app/CommandLine.cpp#ParseCommandLine`).
 

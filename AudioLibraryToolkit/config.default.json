@@ -1,5 +1,5 @@
 {
-  "Version": "1.4.0",
+  "Version": "1.5.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -32,7 +32,10 @@
     // false stops at the first failed file; true records it and converts the rest.
     "ContinueOnError": false,
     // true writes <folder name>.m3u8 (UTF-8, relative entries) in each output folder with converted audio.
-    "Playlists": false
+    "Playlists": false,
+    // MP3 output of lossy sources (for example AAC, MP3, Ogg): skip, copy unchanged, or transcode
+    // (sources already in the target codec are copied, never re-encoded).
+    "LossySources": "skip"
   },
   "Repair": {
     // metadata/integrity: off, detect, fix; container/decode: off, detect.

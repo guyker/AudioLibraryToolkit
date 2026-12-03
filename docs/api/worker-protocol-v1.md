@@ -44,6 +44,7 @@ For conversion, `update` keeps destinations whose modification time is not older
 older ones; it cannot be combined with `overwrite`. `jobs` sets concurrent encodes for this request (0 automatic) and
 `continueOnError` records failed files and converts the rest; both default to `ParallelJobs` and `ContinueOnError`.
 `playlists` writes a `<folder>.m3u8` per output folder and defaults to `Playlists`.
+`lossySources` (`skip`|`copy`|`transcode`, MP3 only; invalid values are rejected) defaults to `LossySources`.
 A run that finishes with recorded failures reports `completed.status` `failed` (exit code 1) while its verified
 outputs stay installed; `conversion-audit.json` has `status: completed-with-errors` and lists each failed file.
 Older v1 workers ignore these fields, so clients must not rely on them without a matching worker build.

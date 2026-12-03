@@ -10,7 +10,7 @@ export const configurationGroups = {
   "Library & paths": ["OutDirectory", "MediaDirectoryList"],
   Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
     "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
-  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists"],
+  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources"],
   Repair: ["RepairCategories"],
   Duplicates: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
@@ -117,6 +117,19 @@ export const configurationFields = {
     help: "On: each output folder that receives converted audio also gets a playlist named after the folder " +
       "(<folder>.m3u8, UTF-8) listing its tracks in file-name order. Tracks that fail are left out. Off (default): " +
       "no playlists are written. A conversion can choose differently for one run.",
+  },
+  LossySources: {
+    control: "select",
+    options: [
+      { value: "skip", label: "skip - leave lossy sources out" },
+      { value: "copy", label: "copy - copy lossy sources unchanged" },
+      { value: "transcode", label: "transcode - re-encode lossy sources to MP3" },
+    ],
+    help: "What an MP3 conversion does with lossy source audio such as AAC, MP3, Ogg Vorbis or Opus. skip " +
+      "(default): it is left out and listed in conversion-audit.json. copy: it is copied unchanged so the album " +
+      "stays complete. transcode: it is re-encoded to MP3, which loses some further quality; files that are " +
+      "already MP3 are copied instead. Lossless sources are always converted. A conversion can choose " +
+      "differently for one run.",
   },
   RepairCategories: {
     control: "modes",

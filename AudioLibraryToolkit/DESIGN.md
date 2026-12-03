@@ -94,7 +94,7 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
+| `convert <input> [--to flac\|mp3] [--mp3-quality 0-9] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `scan <library> [--output-dir] [--full-rescan] [--tier catalog\|integrity\|analysis] [--archive-flac-metadata\|--no-archive-flac-metadata]` | `ApplicationServices::Run` → `ScanFolderAndCreateJSON` | One library; name = folder name; archive flags override configuration |
 | `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
 | `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
@@ -211,10 +211,13 @@ and actionable preservation warnings and errors remain visible.
    audio but no conversions are skipped with all their files and recorded in
    `FolderConversionPlan::skippedDirectories`; a FLAC library without conversions skips its root (`"."`) and writes
    only the report. Every other FLAC directory is retained and every other regular file is copied, including
-   unsupported audio beside conversions and folders without audio (K-087). Directory links and non-regular entries
+   unsupported audio beside conversions and folders without audio (K-089). Directory links and non-regular entries
    fail FLAC planning anywhere, including inside skipped subtrees, rather than disappearing from output. MP3 mode
    copies only non-audio companions outside skipped subtrees, converts FLAC and probed lossless sources
-   (`IsLosslessAudioCodec`), lists lossy audio in `skippedAudio` and does nothing without a conversion. Nothing is written.
+   (`IsLosslessAudioCodec`) and applies `ConversionOptions::lossySources` to lossy audio: `Skip` lists it in
+   `skippedAudio`; `Copy` (and `Transcode` for sources already MP3) plans it as a companion copy
+   (`FolderConversionPlan::lossyCopies`); `Transcode` converts other lossy codecs. It does nothing without a
+   conversion or lossy copy. Nothing is written.
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total
    unknown) and `Conversion planning` (destinations checked out of the known total, with ETA); an early planning
    failure logs the phase as `[stopped]`.
@@ -250,7 +253,8 @@ Per file, `MediaConversionTask::ConvertFile`:
 1. probes the source (`FFmpeg::GetFFprobeMetadataAPI`) and rejects it below 16-bit / 44.1 kHz or if required
    properties are unverifiable (`isAtLeastCDQuality`, K-048). AAC bypasses only the bit-depth check because its
    encoded stream does not establish source PCM depth; it still requires a verified rate of at least 44.1 kHz and
-   emits a lossy-conversion warning. MP3 also requires a lossless codec (`IsLosslessAudioCodec`; DSD is exempt from the depth check) and mono/stereo unless downmix is enabled;
+   emits a lossy-conversion warning. MP3 also requires a lossless codec (`IsLosslessAudioCodec`; DSD is exempt from the depth check) unless the
+   lossy policy is `Transcode`, which skips the depth check for lossy codecs and warns, and mono/stereo unless downmix is enabled;
 2. rejects destinations that alias the source or pre-existing temporaries;
 3. for MP3 or native FLAC sources (`FlacMetadata::AppliesTo`), writes and verifies a metadata sidecar to a
    temporary when the run's `ConversionOptions::sidecarFormat` is not `None` (K-038); with format `None` it
@@ -769,6 +773,7 @@ The template and worker snapshots use the following groups. Leaf names below are
 | `Conversion.ParallelJobs` | 0 | Concurrent audio encodes, 0-16; 0 = hardware concurrency capped at 8 (fallback 4); clamped to the audio count |
 | `Conversion.ContinueOnError` | false | Record a failed file and convert the rest instead of stopping |
 | `Conversion.Playlists` | false | Write `<folder>.m3u8` in each output folder receiving audio |
+| `Conversion.LossySources` | skip | MP3 handling of lossy sources: `skip`, `copy` unchanged, or `transcode` (MP3 sources copied) |
 | `Repair.RepairCategories` | metadata fix; other categories off | Independent category defaults; runtime overrides are not persisted |
 | `Duplicates` | existing matching defaults | All seven duration, naming and partial-match settings; legacy size-percentage name still means duration |
 | `Performance.UseAsyncMetadataReads` | true | Parallel TagLib reads; old async alias accepted |
@@ -816,7 +821,8 @@ no audio. Describes the source, not the output.
 `plannedPlaylists`, `installedPlaylists`, `upToDatePlaylists`},
 `upToDate[]` (relative sources kept in update mode), `skippedUnchangedDirectories[]` {`source` (relative
 directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: `counts.skippedByTagIssue`,
-`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources),
+`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`,
+`counts.copiedLossyAudio`, `copiedLossyAudio[]` (relative lossy sources copied as companions),
 `files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
 (`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,
 `resources[]` {`status`, `resource`, `name`, `detail`, `fatal`}}. Resource statuses are

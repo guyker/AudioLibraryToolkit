@@ -3659,6 +3659,46 @@ class ConversionTests(unittest.TestCase):
             self.assertFalse(any(resource["fatal"] for resource in item["resources"]), item)
         self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
 
+    def test_mp3_lossy_source_policy_copies_or_transcodes(self):
+        album = self.source / "Lossy"
+        album.mkdir()
+        tone = ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=997:sample_rate=48000:duration=1.3", "-ac", "2"]
+        self.make_aac_m4a(album / "aac.m4a", 44100)
+        checked(ARGS.ffmpeg, *tone, "-c:a", "libmp3lame", "-q:a", "4",
+                "-metadata", "title=Already MP3", album / "already.mp3")
+        checked(ARGS.ffmpeg, *tone, "-c:a", "libopus", "-b:a", "96k",
+                "-metadata", "title=Opus title", album / "voice.opus")
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+        destination = self.destination() / "Lossy"
+
+        self.convert("--lossy-sources", "copy", "--playlists")
+        for source in album.iterdir():
+            self.assertEqual((destination / source.name).read_bytes(), sources[source], source.name)
+        self.assertFalse((destination / "aac.mp3").exists())
+        self.assertEqual((destination / "Lossy.m3u8").read_text(encoding="utf-8"),
+                         "#EXTM3U\naac.m4a\nalready.mp3\nvoice.opus\n")
+        report = self.audit(self.destination())
+        self.assertEqual(report["status"], "completed")
+        self.assertEqual(report["lossySources"], "copy")
+        self.assertEqual(report["counts"]["copiedLossyAudio"], 3)
+        self.assertEqual(report["skippedAudio"], [])
+
+        shutil.rmtree(self.output)
+        self.convert("--lossy-sources", "transcode")
+        for name, title in (("aac", None), ("voice", "Opus title")):
+            probe = self.probe(destination / f"{name}.mp3")
+            self.assertEqual(probe["streams"][0]["codec_name"], "mp3", name)
+            if title:
+                format_tags = {k.lower(): v for k, v in probe["format"].get("tags", {}).items()}
+                self.assertEqual(format_tags.get("title"), title)
+        self.assertFalse((destination / "aac.m4a").exists())
+        self.assertEqual((destination / "already.mp3").read_bytes(), sources[album / "already.mp3"])
+        report = self.audit(self.destination())
+        self.assertEqual(report["status"], "completed", report)
+        self.assertEqual(report["lossySources"], "transcode")
+        self.assertEqual([Path(p).name for p in report["copiedLossyAudio"]], ["already.mp3"])
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
     def test_convert_playlists_list_converted_tracks_per_folder(self):
         album = self.source / "Album Ä"
         album.mkdir()

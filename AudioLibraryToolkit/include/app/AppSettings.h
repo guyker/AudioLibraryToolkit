@@ -133,7 +133,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.4.0";
+	static constexpr const char* ConfigVersion = "1.5.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -165,6 +165,7 @@ struct AppSettingsJson
 	int ParallelJobs{ 0 }; // 0 automatic; 1-16 concurrent audio encodes
 	bool ContinueOnError{ false };
 	bool Playlists{ false }; // write <folder>.m3u8 in each converted output folder
+	std::string LossySources{ "skip" }; // lossy targets: skip, copy or transcode lossy sources
 	std::vector<std::string> CatalogExtensions{ ".flac", ".mp3" };
 	double DuplicateDurationToleranceSeconds{ 2.0 }; // minimum absolute duplicate duration tolerance
 	bool DuplicateFuzzyNames{ false };

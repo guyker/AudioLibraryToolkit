@@ -242,6 +242,16 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             if (!getBool(params, "playlists", playlists, error)) return false;
             options.conversion.playlists = playlists;
         }
+        if (params.HasMember("lossySources")) {
+            std::string policyName;
+            LossySourcePolicy policy{};
+            if (!getString(params, "lossySources", policyName, true, error)) return false;
+            if (!ParseLossySourcePolicy(policyName, policy)) {
+                error = "lossySources must be 'skip', 'copy' or 'transcode'.";
+                return false;
+            }
+            options.conversion.lossySources = policy;
+        }
         if (params.HasMember("jobs")) {
             if (!params["jobs"].IsInt() || params["jobs"].GetInt() < 0 ||
                 params["jobs"].GetInt() > 16) {

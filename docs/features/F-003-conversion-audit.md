@@ -14,6 +14,8 @@ Reports also record `updateMode`, `continueOnError` and `parallelJobs`, the coun
 `status: failed` with its `errorType`; the report `status` becomes `completed-with-errors`, the marker is removed and
 the folder is not renamed. Reports record `playlists` and the counts `plannedPlaylists`, `installedPlaylists` and
 `upToDatePlaylists`; playlist files have `kind: playlist` (`status: skipped` when every track failed).
+MP3 reports record `lossySources` (`skip`/`copy`/`transcode`), `counts.copiedLossyAudio` and `copiedLossyAudio[]`
+(relative lossy sources copied unchanged as companions; F-002).
 For FLAC-to-MP3 conversion, TagLib writes mapped FLAC comments to ID3v2.4 and the audit reads the resulting ID3
 properties directly through TagLib, including repeated values and their key spellings; FFmpeg's flattened tag
 dictionary is not used for MP3 tag comparison. Unsupported FLAC metadata still requires a verified sidecar or a
@@ -44,7 +46,7 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Files and schemas (`conversion-audit.json`); Output-directory anchoring; Contracts
   (ownership, reserved names)
 - K-029 preservation audit, K-030 failure marking and ownership, K-024 sequential stop-on-error,
-  K-087 complete folders and skipped unchanged folders, K-088 direct TagLib verification of MP3 tags
+  K-089 complete folders and skipped unchanged folders, K-088 direct TagLib verification of MP3 tags
 
 ## Acceptance checks
 - [ ] Successful run: report `status: completed`, `errorType: ""`, counts equal plan, no marker.

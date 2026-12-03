@@ -162,6 +162,7 @@ function operationParameters(
         ...output,
         target: options.target as "flac" | "mp3",
         ...(options.target === "mp3" ? { mp3Quality: Number(options.mp3Quality) } : {}),
+        ...(options.target === "mp3" ? { lossySources: String(options.lossySources) as "skip" | "copy" | "transcode" } : {}),
         ...(options.target === "mp3" && Object.keys(tagIssueResolutions).length > 0
           ? { tagIssueResolutions }
           : {}),
@@ -252,6 +253,7 @@ export function App() {
     convertJobs: 0,
     continueOnError: false,
     playlists: false,
+    lossySources: "skip",
   });
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
@@ -663,7 +665,9 @@ export function App() {
     const convertJobs = configurationValue(configuration, "ParallelJobs");
     const continueOnError = configurationValue(configuration, "ContinueOnError");
     const playlists = configurationValue(configuration, "Playlists");
+    const lossySources = configurationValue(configuration, "LossySources");
     setOptions((current) => ({ ...current,
+      ...(lossySources === "skip" || lossySources === "copy" || lossySources === "transcode" ? { lossySources } : {}),
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
       ...(typeof continueOnError === "boolean" ? { continueOnError } : {}),
       ...(typeof playlists === "boolean" ? { playlists } : {}),
@@ -881,7 +885,9 @@ export function App() {
           (selectedOperation === "convert"
             ? `Existing output files: ${options.existingOutput === "update" ? "update (keep current, convert new and changed)" : options.existingOutput === "replace" ? "replace all" : "stop before writing"}\n` +
               `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n` +
-              `Folder playlists: ${options.playlists === true ? "write .m3u8" : "none"}\n\n`
+              `Folder playlists: ${options.playlists === true ? "write .m3u8" : "none"}\n` +
+              (options.target === "mp3" ? `Lossy sources: ${options.lossySources === "copy" ? "copy unchanged" : options.lossySources === "transcode" ? "transcode (MP3 sources copied)" : "skip"}\n` : "") +
+              "\n"
             : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
       if (!accepted) return;
@@ -1586,6 +1592,16 @@ export function App() {
                       <span>LAME VBR quality</span>
                       <select value={String(options.mp3Quality)} onChange={(event) => setOption("mp3Quality", Number(event.target.value))}>
                         {Array.from({ length: 10 }, (_, quality) => <option value={quality} key={quality}>{quality}{quality === 0 ? " · highest" : ""}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  {options.target === "mp3" && (
+                    <label className="field">
+                      <span>Lossy sources (AAC, MP3, Ogg…)</span>
+                      <select value={String(options.lossySources)} onChange={(event) => setOption("lossySources", event.target.value)}>
+                        <option value="skip">Skip</option>
+                        <option value="copy">Copy unchanged</option>
+                        <option value="transcode">Transcode to MP3 (MP3 files are copied)</option>
                       </select>
                     </label>
                   )}

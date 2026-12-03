@@ -367,6 +367,7 @@ selector lists every entry and disables inactive ones. A changed operation outpu
 The unused quality-metrics setting has been removed. `Conversion.ParallelJobs` (0-16, `0` automatic) and
 `Conversion.ContinueOnError` (default `false`) set conversion concurrency and failure handling;
 `Conversion.Playlists` (default `false`) writes a per-folder `.m3u8` playlist.
+`Conversion.LossySources` (`skip`, `copy` or `transcode`; default `skip`) selects how MP3 conversion treats lossy sources.
 
 **After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
 
@@ -535,7 +536,7 @@ reparse points are rejected too; links are neither followed nor materialized as 
 Explicit `--overwrite` replaces existing targets; unrelated existing output files (including folders that are now
 skipped) are retained, so this is not a directory-mirroring/delete operation.
 MP3 conversion keeps its narrower policy: FLAC and other lossless sources are converted, lossy audio (for example
-AAC) is listed as skipped and never copied, and empty/copy-only trees are not exported.
+AAC) follows `Conversion.LossySources` (skipped by default), and empty/copy-only trees are not exported.
 
 ### Preservation audit and incomplete output
 
@@ -576,8 +577,12 @@ state filename at the library root block preflight, before any output is created
 similar, identified by probing the codec) using **libmp3lame**, with configured VBR quality 0 by default.
 `Tools.FFmpeg.Mp3.VbrQuality` controls the default quality/size tradeoff; `--mp3-quality 0..9` overrides it
 for a run. Larger numbers mean lower quality.
-The FFmpeg executable must include the `libmp3lame` encoder. Lossy sources (for example AAC `.m4a`) are listed in
-the audit's `skippedAudio` and are not converted or copied in this mode. Tags of non-FLAC sources are read through
+The FFmpeg executable must include the `libmp3lame` encoder. Lossy sources (for example AAC `.m4a`, MP3, Ogg
+Vorbis, Opus) follow `Conversion.LossySources`, overridden per run by `--lossy-sources skip|copy|transcode`:
+`skip` (default) lists them in the audit's `skippedAudio`; `copy` copies them unchanged (verified byte-for-byte,
+listed in `copiedLossyAudio`) so an album stays complete; `transcode` re-encodes them to MP3 with a lossy-quality
+warning, except that MP3 sources are copied rather than re-encoded. A folder whose lossy audio is copied or
+transcoded is no longer omitted as having nothing to convert. Tags of non-FLAC sources are read through
 TagLib; `.flac-metadata` sidecars apply only to FLAC sources. The default `--to flac` and legacy menu retain their
 existing FLAC conversion behavior.
 

@@ -152,7 +152,8 @@ std::optional<int> parseInteger(const std::optional<std::string>& value)
     return parsed;
 }
 
-bool isAtLeastCDQuality(const fs::path& source, const FFprobeOutput& metadata)
+// allowLossy: a lossy-target transcode of a lossy source; such codecs have no PCM bit depth to verify.
+bool isAtLeastCDQuality(const fs::path& source, const FFprobeOutput& metadata, bool allowLossy)
 {
     const auto audioStream = std::find_if(metadata.streams.begin(), metadata.streams.end(),
         [](const Stream& stream) {
@@ -168,6 +169,7 @@ bool isAtLeastCDQuality(const fs::path& source, const FFprobeOutput& metadata)
     const bool isAac = audioStream->codec_name && *audioStream->codec_name == "aac";
     // DSD is 1-bit by definition; its resolution is the sample rate, not a PCM bit depth.
     const bool isDsd = audioStream->codec_name && audioStream->codec_name->rfind("dsd_", 0) == 0;
+    const bool isLossy = allowLossy && audioStream->codec_name && !IsLosslessAudioCodec(*audioStream->codec_name);
     std::vector<std::string> issues;
     if (!sampleRate) {
         issues.emplace_back("sample rate could not be verified");
@@ -175,7 +177,7 @@ bool isAtLeastCDQuality(const fs::path& source, const FFprobeOutput& metadata)
     else if (*sampleRate < 44100) {
         issues.emplace_back("sample rate " + std::to_string(*sampleRate) + " Hz is below 44100 Hz");
     }
-    if (!isAac && !isDsd) {
+    if (!isAac && !isDsd && !isLossy) {
         const auto bitDepth = audioStream->bits_per_sample;
         if (!bitDepth) {
             issues.emplace_back("bit depth could not be verified");
@@ -186,6 +188,10 @@ bool isAtLeastCDQuality(const fs::path& source, const FFprobeOutput& metadata)
     }
 
     if (issues.empty()) {
+        if (isLossy && !isAac) {
+            spdlog::warn("Lossy source '{}' ({}) is transcoded; the output cannot restore quality lost during the original encoding.",
+                CommonUtils::path_to_utf8(source), *audioStream->codec_name);
+        }
         if (isAac) {
             spdlog::warn("AAC source '{}' is lossy; conversion cannot restore quality lost during AAC encoding.",
                 CommonUtils::path_to_utf8(source));
@@ -602,7 +608,9 @@ int MediaConversionTask::ConvertFile()
     }
     if (_progressCallback) _progressCallback(std::nullopt, "Preparing");
     const auto metadata = FFmpeg::GetFFprobeMetadataAPI(_sourcePath);
-    if (!isAtLeastCDQuality(_sourcePath, metadata)) {
+    const bool transcodeLossy = _options.target == AudioTarget::Mp3 &&
+        _options.lossySources == LossySourcePolicy::Transcode;
+    if (!isAtLeastCDQuality(_sourcePath, metadata, transcodeLossy)) {
         _status = -1;
         return _status;
     }
@@ -615,10 +623,11 @@ int MediaConversionTask::ConvertFile()
         const auto quality = _options.mp3Quality == -1 ? _options.ffmpeg.Mp3.VbrQuality : _options.mp3Quality;
         if (quality < 0 || quality > 9 ||
             _targetPath.extension() != ".mp3" || _targetTMPPath.extension() != ".mp3" ||
-            !audio->codec_name || !IsLosslessAudioCodec(*audio->codec_name) ||
+            !audio->codec_name || (!transcodeLossy && !IsLosslessAudioCodec(*audio->codec_name)) ||
             !audio->channels || *audio->channels < 1 ||
             (*audio->channels > 2 && !_options.downmixToStereo)) {
-            spdlog::error("MP3 requires lossless input (FLAC, ALAC, APE, WavPack, TTA, PCM or DSD; found '{}'), "
+            spdlog::error("MP3 requires lossless input (FLAC, ALAC, APE, WavPack, TTA, PCM or DSD; found '{}') "
+                "unless lossy sources are transcoded, "
                 "VBR quality 0..9 and mono/stereo audio "
                 "(use --downmix-to-stereo to explicitly allow multichannel input).",
                 audio->codec_name.value_or("unknown"));
