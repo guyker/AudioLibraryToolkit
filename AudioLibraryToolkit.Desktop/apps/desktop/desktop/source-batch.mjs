@@ -12,6 +12,10 @@ export function sourceBatchPaths(request) {
 
 export async function runSourceBatch(request, paths, run, { signal, onSource, onEvent }) {
   let completed = 0;
+  let failed = 0;
+  let failure;
+  // With continueOnError a source that finished with recorded file failures does not stop the batch.
+  const continueAfterFailure = request.operation === "convert" && request.parameters?.continueOnError === true;
   let stdout = "";
   let stderr = "";
   let result;
@@ -33,15 +37,24 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
     }
     stdout = (stdout + `\nSource ${source.index}/${source.total}: ${inputPath}\n` + result.stdout).slice(-200_000);
     stderr = (stderr + result.stderr).slice(-200_000);
-    if (result.status !== "succeeded") break;
-    completed++;
+    if (result.status === "succeeded") {
+      completed++;
+      continue;
+    }
+    if (continueAfterFailure && result.status === "failed" && typeof result.exitCode === "number") {
+      failed++;
+      failure = result;
+      continue;
+    }
+    break;
   }
+  const final = result?.status === "succeeded" && failure ? failure : result;
   return {
-    ...result,
+    ...final,
     requestId: request.requestId,
-    status: signal.aborted ? "cancelled" : result.status,
-    exitCode: result?.exitCode ?? null,
+    status: signal.aborted ? "cancelled" : final?.status,
+    exitCode: final?.exitCode ?? null,
     stdout, stderr,
-    sourceBatch: { completed, total: paths.length },
+    sourceBatch: { completed, failed, total: paths.length },
   };
 }

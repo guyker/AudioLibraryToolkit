@@ -225,7 +225,8 @@ and actionable preservation warnings and errors remain visible.
    matched image is planned as one `PlannedFileConversion` per track carrying a `CueSegment` (start/end, cue-derived
    tags), named `NN - Title`, and its `.cue` is not copied (`FolderConversionPlan::splitImages`). Unreadable, unmatched
    or ambiguous sheets are logged and the image converts whole. `MediaConversionTask` cuts the segment with an
-   `atrim` filter (keeping cover art), drops chapters, writes no sidecar, replaces the track tags
+   `atrim` filter (keeping cover art), drops chapters, writes no sidecar, drops whole-image track gain/peak unless
+   ReplayGain is computed, replaces the track tags
    (`Mp3TagMetadata::ApplyOverrides`) and verifies TITLE/TRACKNUMBER by readback instead of the whole-image
    preservation comparison. ReplayGain slices the image measurement per track (peak is the image peak).
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total

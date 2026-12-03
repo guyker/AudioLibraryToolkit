@@ -922,7 +922,7 @@ int MediaConversionTask::ConvertFile()
             _status = -1;
             return _status;
         }
-        if (_segment && !Mp3TagMetadata::ApplyOverrides(_targetTMPPath, _segment->tags, tagError)) {
+        if (_segment && !Mp3TagMetadata::ApplyOverrides(_targetTMPPath, _segment->tags, tagError, !_computedReplayGain)) {
             spdlog::error("Cannot write cue track tags for '{}': {}", CommonUtils::path_to_utf8(_targetPath), tagError);
             _audit = {};
             _audit.ok = false;

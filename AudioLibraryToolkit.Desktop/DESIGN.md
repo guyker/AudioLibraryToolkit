@@ -87,7 +87,9 @@ Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinar
 source, sequentially, with common options and output root. Conversion previews every selected source before one
 confirmation listing the sources; changing selections/options/configuration invalidates the preview, including
 changes during preview. A batch stops on its first failure or cancellation, preserving completed outputs without
-rollback; remaining sources are not started. Source-index labels and per-source progress resets distinguish the current
+rollback; remaining sources are not started. Exception: a conversion with `continueOnError` whose source finishes with
+recorded file failures (status `failed` with an exit code) continues with the next source, and the batch reports
+`failed` with the count of such sources. Source-index labels and per-source progress resets distinguish the current
 worker; the batch's estimated overall fraction weights each source equally, while logs retain the source headings.
 Only the aggregate successful result completes the batch.
 Selected rows display approximate album counts from asynchronous directory enumeration, refreshed on app load and

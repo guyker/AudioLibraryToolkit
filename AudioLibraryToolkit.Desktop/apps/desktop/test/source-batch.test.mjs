@@ -31,7 +31,7 @@ test("repeated source entries are both previewed and executed in their selected 
     }, { ...options(), onSource: (source) => sources.push(source.index) });
     assert.deepEqual(calls, inputPaths);
     assert.deepEqual(sources, [1, 2]);
-    assert.deepEqual(result.sourceBatch, { completed: 2, total: 2 });
+    assert.deepEqual(result.sourceBatch, { completed: 2, failed: 0, total: 2 });
   }
 });
 
@@ -54,7 +54,7 @@ test("previews and runs process each selected source sequentially with the same 
     assert.ok(calls.every((value) => value.mode === mode && value.parameters.target === "flac" &&
       value.parameters.configPath === "settings.json" && value.inputPaths === undefined));
     assert.deepEqual(events, sources);
-    assert.deepEqual(result.sourceBatch, { completed: 3, total: 3 });
+    assert.deepEqual(result.sourceBatch, { completed: 3, failed: 0, total: 3 });
     assert.equal(result.status, "succeeded");
     for (const input of paths) assert.ok(result.stdout.includes(input));
   }
@@ -72,7 +72,18 @@ test("a failed source stops the batch and retains its diagnostics and previous l
   assert.deepEqual(result.diagnostics, diagnostics);
   assert.ok(result.stdout.includes(paths[0]) && result.stdout.includes(paths[1]));
   assert.equal(result.stderr, "failure");
-  assert.deepEqual(result.sourceBatch, { completed: 1, total: 3 });
+  assert.deepEqual(result.sourceBatch, { completed: 1, failed: 0, total: 3 });
+});
+
+test("continueOnError conversion runs every source and reports sources with failed files", async () => {
+  let calls = 0;
+  const batch = { ...request, parameters: { ...request.parameters, continueOnError: true } };
+  const result = await runSourceBatch(batch, paths, async () =>
+    ++calls === 2 ? { ...success, status: "failed", exitCode: 1, stderr: "file failed" } : success, options());
+  assert.equal(calls, 3);
+  assert.equal(result.status, "failed");
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.sourceBatch, { completed: 2, failed: 1, total: 3 });
 });
 
 test("cancellation prevents subsequent sources even when the current source finished successfully", async () => {

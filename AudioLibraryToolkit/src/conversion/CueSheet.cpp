@@ -108,6 +108,7 @@ bool CueSheetParser::ParseText(std::string text, CueSheet& sheet, std::string& e
     std::size_t files = 0;
     CueTrack* track = nullptr;
     bool audioTrack = false;
+    bool inTrackSection = false;
     while (std::getline(lines, line)) {
         line = trim(line);
         if (line.empty()) continue;
@@ -127,6 +128,7 @@ bool CueSheetParser::ParseText(std::string text, CueSheet& sheet, std::string& e
             std::string type;
             fields >> number >> type;
             audioTrack = upper(type) == "AUDIO";
+            inTrackSection = true;
             if (!audioTrack) {
                 track = nullptr;
                 continue;
@@ -147,6 +149,10 @@ bool CueSheetParser::ParseText(std::string text, CueSheet& sheet, std::string& e
                 error = "invalid INDEX 01 time '" + time + "'";
                 return false;
             }
+        }
+        else if (inTrackSection && !track) {
+            // Lines inside a non-audio (data) track describe that track, not the album.
+            continue;
         }
         else if (keyword == "TITLE") {
             (track ? track->title : sheet.title) = value(rest);

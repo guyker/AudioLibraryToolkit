@@ -527,7 +527,9 @@ export function App() {
             ? "Moving duplicates stopped. Albums moved before the failure stay in the removed-duplicates folder; " +
               "the others are unchanged in the library. Scan the library and run Find duplicates again."
             : `${result.sourceBatch ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed. ` +
-                "The batch stopped at the first failure; remaining sources were not started. " : ""}` +
+                (result.sourceBatch.failed
+                  ? `${result.sourceBatch.failed} finished with failed files; the other sources still ran. `
+                  : "The batch stopped at the first failure; remaining sources were not started. ") : ""}` +
               `The backend returned exit code ${result.exitCode}. Completed outputs may remain; no rollback is implied.`,
           diagnostics: result.diagnostics ?? [],
           rawDiagnostics: result.diagnostics?.length ? "" : [result.stderr, result.stdout].filter(Boolean).join("\n"),
@@ -1712,7 +1714,8 @@ export function App() {
                     <span>Parallel jobs</span>
                     <select value={String(options.convertJobs)} onChange={(event) => setOption("convertJobs", Number(event.target.value))}>
                       <option value={0}>Automatic</option>
-                      {[1, 2, 4, 8, 16].map((jobs) => <option value={jobs} key={jobs}>{jobs}</option>)}
+                      {[...new Set([1, 2, 4, 8, 16, Number(options.convertJobs)])].filter((jobs) => jobs > 0)
+                        .sort((a, b) => a - b).map((jobs) => <option value={jobs} key={jobs}>{jobs}</option>)}
                     </select>
                   </label>
                   <CheckField label="Continue after a failed file" checked={options.continueOnError === true} onChange={(value) => setOption("continueOnError", value)} />

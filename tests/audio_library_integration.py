@@ -3787,13 +3787,22 @@ class ConversionTests(unittest.TestCase):
         album.mkdir()
         checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=9",
                 "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", "-metadata", "ALBUM=Image Album",
-                "-metadata", "TITLE=Whole image", album / "image.flac")
+                "-metadata", "TITLE=Whole image", "-metadata", "REPLAYGAIN_TRACK_GAIN=-3.00 dB",
+                "-metadata", "REPLAYGAIN_TRACK_PEAK=0.5", album / "image.flac")
         (album / "image.cue").write_text(
             'REM DATE 2001\nPERFORMER "Cue Artist"\nTITLE "Cue Album"\nFILE "IMAGE.flac" WAVE\n'
             '  TRACK 01 AUDIO\n    TITLE "Intro"\n    INDEX 01 00:00:00\n'
             '  TRACK 02 AUDIO\n    TITLE "Two/Parts"\n    PERFORMER "Guest"\n    INDEX 01 00:03:00\n'
-            '  TRACK 03 AUDIO\n    TITLE "Outro"\n    INDEX 01 00:06:37\n', encoding="utf-8")
+            '  TRACK 03 AUDIO\n    TITLE "Outro"\n    INDEX 01 00:06:37\n'
+            # A trailing data track's TITLE/PERFORMER must not replace the album values.
+            '  TRACK 04 MODE1/2352\n    TITLE "Data Session"\n    PERFORMER "Data"\n    INDEX 01 00:08:00\n',
+            encoding="utf-8")
         sources = {p: p.read_bytes() for p in album.iterdir()}
+        # "auto" keeps source ReplayGain tags, which split tracks must not inherit as track gain.
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings["TagIssueResolution"] = "auto"
+        self.config = self.work / "cue-auto-tag-issues.json"
+        self.config.write_text(json.dumps(settings), encoding="utf-8")
 
         self.convert("--split-cue", "--replaygain", "album", "--playlists")
         destination = self.destination() / "Image"
@@ -3835,6 +3844,8 @@ class ConversionTests(unittest.TestCase):
                 tags = {k.upper(): v for k, v in {**probe["format"].get("tags", {}),
                                                    **probe["streams"][0].get("tags", {})}.items()}
                 self.assertEqual((tags["TITLE"], tags["ARTIST"]), ("Two/Parts", "Guest"), tags)
+                # Without ReplayGain the whole-image track gain must not be copied to each track.
+                self.assertFalse([key for key in tags if "TRACK_GAIN" in key or "TRACK_PEAK" in key], tags)
                 self.assertAlmostEqual(float(probe["format"]["duration"]), 3.0 + 37 / 75, delta=0.1)
                 self.assertFalse((track.parent / "image.cue").exists())
 

@@ -20,7 +20,9 @@ bool WriteFromSource(const std::filesystem::path& source,
     std::string& error, const ReplayGainTags* replayGain = nullptr);
 // Replaces these tags in an encoded output (pictures kept) and drops whole-image cue and track-count tags.
 using OverrideTags = std::vector<std::pair<std::string, std::string>>;
-bool ApplyOverrides(const std::filesystem::path& temporaryOutput, const OverrideTags& overrides, std::string& error);
+// dropSourceTrackGain removes track gain/peak copied from the whole source image (no computed ReplayGain).
+bool ApplyOverrides(const std::filesystem::path& temporaryOutput, const OverrideTags& overrides, std::string& error,
+    bool dropSourceTrackGain = false);
 // TagLib's unified properties of any supported source; readable is false when TagLib cannot open it.
 bool ReadSourceProperties(const std::filesystem::path& source, TagMap& tags, bool& readable,
     std::string& error);

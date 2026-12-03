@@ -243,7 +243,7 @@ bool retagEncodedOutput(const std::filesystem::path& temporaryMp3,
 }
 
 bool Mp3TagMetadata::ApplyOverrides(const std::filesystem::path& temporaryOutput, const OverrideTags& overrides,
-    std::string& error)
+    std::string& error, bool dropSourceTrackGain)
 {
     ensureTagLibLogListener();
     TagLib::PropertyMap properties;
@@ -269,7 +269,9 @@ bool Mp3TagMetadata::ApplyOverrides(const std::filesystem::path& temporaryOutput
     std::vector<TagLib::String> stale;
     for (auto property = properties.begin(); property != properties.end(); ++property) {
         const auto key = property->first.upper();
-        if (key.startsWith("CUE") || key == "TRACKTOTAL" || key == "TOTALTRACKS") stale.push_back(property->first);
+        const bool trackGain = key.startsWith("REPLAYGAIN_TRACK_") || key == "R128_TRACK_GAIN";
+        if (key.startsWith("CUE") || key == "TRACKTOTAL" || key == "TOTALTRACKS" || (dropSourceTrackGain && trackGain))
+            stale.push_back(property->first);
     }
     for (const auto& key : stale) properties.erase(key);
     for (const auto& [key, value] : overrides) {
