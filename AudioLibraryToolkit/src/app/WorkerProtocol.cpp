@@ -463,6 +463,13 @@ bool WorkerProtocol::MakeOptions(const std::string& requestJson, CommandLineOpti
 
 int WorkerProtocol::Run(std::istream& input, std::ostream& output, const OperationRunner& runOperation)
 {
+    // The operation redirects cout while this thread reads stdin. A tied input would flush that
+    // changing stream buffer concurrently, even though protocol output itself is synchronized.
+    struct RestoreTie {
+        std::istream& input;
+        std::ostream* previous;
+        ~RestoreTie() { input.tie(previous); }
+    } restoreTie{ input, input.tie(nullptr) };
     std::mutex outputMutex;
     const auto emit = [&](const std::string& id, std::string_view type,
                           const std::function<void(JsonWriter&)>& fields = {}) {
@@ -530,13 +537,16 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
                     if (activeRequestId != requestId && finishedRequests.contains(requestId)) continue;
                     if (activeRequestId != requestId) refusal = "No running request '" + requestId + "' to pause.";
                     else if (!activePausable) refusal = "Only convert, repair, scan and resume runs can be paused.";
-                    else accepted = true;
+                    else {
+                        // Apply under the same lock as completion, before another request can reset it.
+                        Jobs::PauseController::Request(*scope, "user");
+                        accepted = true;
+                    }
                 }
                 if (!accepted) {
                     emitError(requestId, refusal);
                     continue;
                 }
-                Jobs::PauseController::Request(*scope, "user");
                 emit(requestId, "pauseRequested", [&](JsonWriter& writer) {
                     writer.Key("scope");
                     writer.String(Jobs::PauseScopeKey(*scope));

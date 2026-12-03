@@ -246,10 +246,12 @@ already being processed). Accepted requests emit `pauseRequested {scope}`; a sec
 for a request that has already completed is ignored. Only `convert`, `repair`, `scan`, `resume` and
 `retryFailedItems` runs can be paused. The run then ends with `completed.status: "paused"`, exit code 3 and its
 `jobId`; completed outputs and the conversion in-progress marker are kept, and nothing is renamed or rolled back.
-A scan publishes nothing until it completes; its finished batches are checkpointed in the job state. Paused runs
+A scan publishes nothing until it completes; completed tracks are journaled at the requested tier and finished
+batches checkpointed in the job state. Pause checks do not depend on the discovery batch threshold. Paused runs
 carry no `diagnostics`. The backend also pauses on its own (same completion) when the output folder becomes
 unreachable or its drive has less than 1 GiB free; the job's `pauseReason` is then `output-unavailable` or
-`low-disk-space` instead of `user`.
+`low-disk-space` instead of `user`. Journal/registry write failures log an error and request a safe stop with
+`pauseReason: "job-state-write-failed"`; completed items whose evidence could not be saved may need to run again.
 
 **Unfinished work** (feature `jobs.resume.v1`). `listUnfinishedWork` completes with `output` text containing one JSON
 record per line; ignore other lines. Each record has `jobId`, `operation` (`convert`, `repair`, `scan`), `status`,

@@ -191,14 +191,20 @@ file URLs; no new renderer filesystem or arbitrary-path access is added.
 Worker startup/version/parse failures and termination without completion must not look successful. Cancellation
 terminates the worker; already installed outputs may remain. Do not imply transactional rollback.
 
-Pause and unfinished work follow the public protocol's pause section (toolkit F-014). While convert, repair or scan
-runs, **Pause after album** and **Pause after file** call `operation:pause`; main writes the control line through
+Pause and unfinished work follow the public protocol's pause section (toolkit F-014). **Settings > Library work**
+saves `pauseScope` (`album`, the legacy/default value, or `item`) in desktop `ui-settings.json`, independently of
+backend configuration. A single **Pause** action is offered only for executed convert, repair, scan, resume and retry
+runs with the advertised feature. Main captures the saved policy when a run starts; `operation:pause` accepts only
+its request id, not a renderer-selected scope. Main writes the control line through
 `WorkerRunControl`, or keeps it pending until the worker's `started` event. A `paused` completion is a distinct run state,
-not a failure or cancellation. The **Unfinished work** panel lists `listUnfinishedWork` results (status, reason, item
+not a failure or cancellation. False IPC results are reported rather than shown as accepted. Startup/progress events
+cannot overwrite a pending pause message; completion or failure clears the pending state. Restoring the policy
+defaults changes only its draft until Save.
+The **Unfinished work** panel lists `listUnfinishedWork` results (status, reason, item
 counts, suspects) and offers Resume (also skipping suspect files), Retry failed items, or Dismiss; Resume is hidden
 for running or stale jobs, and Retry is offered only for failed-items jobs. Older workers without the feature yield an
 empty list. Main holds an Electron `powerSaveBlocker` while any operation runs. The backend owns job state; the
-desktop stores none.
+desktop stores no job state.
 Failed operations show an `OperationFailure` panel with validated backend diagnostics, full affected paths and known
 resolution steps instead of only a generic status. Older workers fall back to retained stderr/stdout; no log wording
 is parsed into an error code or recovery authorization. Startup/protocol failures keep their real message and raw

@@ -17,11 +17,16 @@ written to source libraries. Job state has two parts:
 
 - **Pause.** In the CLI and menu, Ctrl+C during a job pauses instead of exiting: the first press finishes the album or
   folder in progress, the second only the files already being processed, the third exits immediately (the job remains
-  resumable). The desktop client offers *Pause after album* and *Pause after file*. A paused run ends with exit code
+  resumable). The desktop client offers one *Pause* button; **Settings > Library work > Pause policy** saves
+  album (default) or track scope for new and resumed operations. A paused run ends with exit code
   3 (worker status `paused`); its completed outputs and the conversion in-progress marker remain, and nothing is
-  renamed. A paused scan publishes nothing; finished batches are checkpointed and reused.
+  renamed. A paused scan publishes nothing; completed tracks are journaled and finished batches checkpointed.
+  Resume reuses unchanged tracks at the requested scan tier, including those from a partially processed album.
+  Pause is checked within metadata/decode work, independently of the discovery batch size.
 - **Automatic pause.** Before claiming each item the run pauses when the output folder is unreachable (drive removed)
   or its drive has less than 1 GiB free (`output-unavailable` / `low-disk-space`).
+  Job-state write failures also stop new work and log the cause (`job-state-write-failed`); initial persistence
+  failure refuses to start media work rather than running without recoverable state.
 - **Abnormal stop.** A crash, kill or power loss leaves the job `interrupted`, detected by the job's lock not being held.
 - **Indication.** The interactive menu lists unfinished work at start and offers option 8 *Unfinished work*.
   `AudioLibraryToolkit jobs list [--all] [--json]` lists it in the CLI, and the desktop client shows an
@@ -51,7 +56,7 @@ written to source libraries. Job state has two parts:
   `AudioLibraryToolkit/src/app/WorkerProtocol.cpp`; [worker protocol](../api/worker-protocol-v1.md#pause-and-unfinished-work)
 - Job state, journal, pause controller → `AudioLibraryToolkit/src/common/JobJournal.cpp`
 - Item skipping and pause points → `conversion/FolderConvert.cpp#ExecuteConversion`, `repair/AudioRepair.cpp`,
-  the scan batch loop in `app/AudioLibraryToolkitMain.cpp`
+  the scan batch loop in `app/AudioLibraryToolkitMain.cpp` and `catalog/AlbumCollection.cpp#ImportMetadata`
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Persistent jobs (pause/resume)
@@ -65,10 +70,14 @@ written to source libraries. Job state has two parts:
 - [ ] A killed conversion is listed as `interrupted`; resume redoes only the item that was active and keeps the rest.
 - [ ] Resume after changing an output-shaping setting fails unless `--accept-changes` is given.
 - [ ] A paused scan leaves the previous catalog JSON byte-for-byte unchanged until the resumed scan completes.
+- [ ] With the default batch threshold (1000), a scan paused while reading/decoding stops before unclaimed tracks;
+      album scope finishes the active album. Repeated pause/resume publishes every track exactly once.
+- [ ] A torn journal tail followed by another interruption preserves the new session and still resumes.
 
 ## Known limitations
 - Duplicate detection and database import are not jobs; they are short or transactional and are rerun instead.
 - When a desktop multi-source batch is paused, later sources are not started and are not part of the job; rerun them
   after resuming.
 - An item is redone rather than resumed mid-file; long single files restart from the beginning.
+- Journal flushing protects against process termination; sudden power loss may also lose device/OS write-cache data.
 - If a failed conversion renamed its output folder (`ERROR_*`/`INCOMPLETE_`), the job becomes `stale` and cannot resume.

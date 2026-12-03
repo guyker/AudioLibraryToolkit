@@ -33,7 +33,10 @@ warning and processes both in order; no selected entry is silently dropped.
 There is no separate manual source input. Add new sources in Settings. Selected sources run sequentially with
 common options; conversion previews them all before confirmation, and changed choices invalidate that preview.
 Failure/cancellation stops the batch without starting remaining sources or rolling back completed outputs.
-Convert, repair and scan runs can be paused after the current album or file. Paused and interrupted runs appear under
+Convert, repair and scan runs offer one **Pause** action. **Settings > Library work > Pause policy** saves album
+(default) or track scope, also used by resumed/retried runs. Restore defaults is draft-only until explicitly saved.
+The pending pause message survives progress events, and a rejected IPC request reports an error instead of pretending
+to pause. Paused and interrupted runs appear under
 **Unfinished work** with Resume, Resume skipping problem files, Retry failed items and Dismiss; pausing a multi-source
 batch does not start later sources. The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
@@ -161,6 +164,8 @@ rather than an invented cause.
 - [x] Worker-client tests parse `job`, `pauseRequested` and paused completions, filter unfinished-work records and
       deliver a pause control line only after `started`, keeping the paused result's `jobId`.
 - [ ] Pausing a conversion shows Paused; after restarting the app, Unfinished work lists it and Resume completes it.
+- [ ] The real-executable `test:pause-ui` harness passes conversion/catalog Pause and Resume, forced-stop recovery,
+      and saving the pause policy through the actual renderer/preload/main IPC path.
 - [ ] Opening reported Windows folders normalizes slash/namespace forms for the shell without widening report authorization; failures include the path and recovery advice.
 - [ ] Recursive reports show nested CD/bonus metadata and hash-based artwork/companion differences; old reports never imply recursive coverage.
 - [ ] Failed conversion/configuration shows actual backend error details without opening logs. Known interrupted-output

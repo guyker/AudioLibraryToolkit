@@ -240,6 +240,9 @@ Nothing is written to sources. A per-user registry lists jobs: `%LOCALAPPDATA%\A
 else `$XDG_STATE_HOME/AudioLibraryToolkit/jobs` (or `~/.local/state/...`); set `AUDIOLIBRARYTOOLKIT_STATE_DIR` to
 override. The crash-safe journal, job identity and lock of a convert or repair run live inside the output's
 in-progress marker and are removed with it on completion.
+Scans keep completed track records and batch checkpoints in their job state, including work from a partially
+processed album. Album/track pause points do not wait for a whole discovery batch. Nothing replaces the previous
+catalog until the resumed scan finishes. Job-state write failures are reported explicitly and stop new work.
 Resume refuses to continue if an installed output was changed or the in-progress marker is missing.
 
 ## Interrupted conversion without a job

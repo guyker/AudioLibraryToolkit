@@ -125,6 +125,8 @@ struct JournalState
     // Installed target -> installation evidence (entry.source is the input-relative source).
     std::map<std::string, InstalledEntry> installed;
     std::set<std::string> failed;
+    // Scan source-relative path -> serialized MediaRecord, saved as each track completes.
+    std::map<std::string, std::string> scanned;
     // Items in flight in each of the last two consecutive interrupted sessions (poison-item guard).
     std::set<std::string> suspects;
     std::string lastStarted;
@@ -133,7 +135,8 @@ struct JournalState
     bool tornTail{ false };
 };
 
-JournalState LoadJournal(const std::string& id);
+// Listing jobs needs session evidence, not the potentially large serialized scan records.
+JournalState LoadJournal(const std::string& id, bool includeScanRecords = false);
 // Journal item key of path: relative to root, generic separators, UTF-8.
 std::string ItemKey(const std::filesystem::path& root, const std::filesystem::path& path);
 std::int64_t FileTimeValue(const std::filesystem::file_time_type& time);
@@ -151,15 +154,16 @@ public:
     bool Open(const std::string& id, const std::filesystem::path& directory, std::string& error);
     bool IsOpen() const;
     const std::string& Id() const { return _id; }
-    void SessionStarted();
+    bool SessionStarted();
     void Started(const std::string& source);
     void Installed(const std::string& target, const InstalledEntry& entry);
     void Failed(const std::string& source);
+    void Scanned(const std::string& source, const std::string& record);
     void SessionEnded(const std::string& status);
     void Close();
 
 private:
-    void Append(const std::string& json);
+    bool Append(const std::string& json);
 
     std::string _id;
     std::mutex _mutex;
@@ -199,7 +203,7 @@ public:
     void Abort();
 
 private:
-    void SaveLocked();
+    bool SaveLocked();
 
     Journal _journal;
     JobRecord _record;

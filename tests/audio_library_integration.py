@@ -639,7 +639,7 @@ class ConversionTests(unittest.TestCase):
         self.assert_converted_library(library, sources)
 
     def test_job_resume_ignores_torn_journal_line(self):
-        library, sources = self.job_library(albums=2)
+        library, sources = self.job_library(albums=3)
         crashed = self.job_convert(library, self.job_environment(EXIT_AFTER_ITEMS=2))
         self.assertEqual(crashed.returncode, 70, crashed.stdout + crashed.stderr)
         env = self.job_environment()
@@ -654,9 +654,30 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in registry.iterdir()), ["job.json"])
         with journal.open("ab") as stream:
             stream.write(b'0badc0de {"type":"item","key":"tor')
+        # A second interruption must leave its session on a separate valid line.
+        interrupted_again = run(ARGS.converter, "resume", record["jobId"],
+                                env=self.job_environment(EXIT_AFTER_ITEMS=1))
+        self.assertEqual(interrupted_again.returncode, 70, interrupted_again.stdout + interrupted_again.stderr)
+        events = []
+        for line in journal.read_text(encoding="utf-8").splitlines():
+            try:
+                events.append(json.loads(line.split(" ", 1)[1]))
+            except json.JSONDecodeError:
+                pass  # The intentionally torn line must not swallow a later session.
+        self.assertEqual(sum(event["e"] == "session" for event in events), 2)
         resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         self.assert_converted_library(library, sources)
+
+    def test_job_registry_write_failure_refuses_to_start_media_work(self):
+        library, sources = self.job_library(albums=1)
+        env = self.job_environment()
+        Path(env["AUDIOLIBRARYTOOLKIT_STATE_DIR"]).write_text("not a directory", encoding="utf-8")
+        refused = self.job_convert(library, env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("cannot persist job", refused.stdout + refused.stderr)
+        self.assertEqual(list(self.output.rglob("*.mp3")), [])
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
 
     def test_job_resume_refuses_marker_owned_by_another_job(self):
         library, _ = self.job_library(albums=2)
@@ -759,7 +780,21 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(self.job_records(env, "--all"), [])
 
     def test_job_worker_pause_control_list_and_resume(self):
+        self.assert_job_worker_pause_and_resume("convert")
+
+    def test_job_worker_scan_pause_inside_default_discovery_batch(self):
+        self.assert_job_worker_pause_and_resume("scan")
+
+    def test_job_worker_repair_pause_control_and_resume(self):
+        self.assert_job_worker_pause_and_resume("repair")
+
+    def assert_job_worker_pause_and_resume(self, operation):
         library, sources = self.job_library(albums=4, tracks=3)
+        if operation == "repair":
+            data = add_vorbis_comments(self.repair_fixture.read_bytes(), ["CDTOC=A+96+1234", "CDTOC=A+96+1234"])
+            for path in library.rglob("*.flac"):
+                path.write_bytes(data)
+            sources = {p: p.read_bytes() for p in library.rglob("*") if p.is_file()}
         env = self.job_environment()
         events = queue.Queue()
         process = subprocess.Popen([str(ARGS.converter), "--worker"], stdin=subprocess.PIPE,
@@ -773,13 +808,13 @@ class ConversionTests(unittest.TestCase):
         def send(message):
             process.stdin.write(json.dumps({"protocolVersion": 1, **message}) + "\n")
             process.stdin.flush()
-        def until(request_id, kind="completed"):
+        def until(request_id, kind="completed", matches=lambda event: True):
             seen = []
             while True:
                 event = events.get(timeout=120)
                 self.assertIsNotNone(event, seen)
                 seen.append(event)
-                if event.get("requestId") == request_id and event["type"] == kind:
+                if event.get("requestId") == request_id and event["type"] == kind and matches(event):
                     return event, seen
         try:
             ready = events.get(timeout=30)
@@ -788,14 +823,22 @@ class ConversionTests(unittest.TestCase):
             send({"requestId": "idle-pause", "type": "control", "action": "pause"})
             refused, _ = until("idle-pause", "error")
             self.assertIn("No running request", refused["message"])
-            send({"requestId": "convert", "type": "run", "operation": "convert",
-                  "parameters": {"inputPath": str(library), "outputDirectory": str(self.output),
-                                 "configPath": str(self.config), "target": "mp3", "jobs": 1}})
-            job, _ = until("convert", "job")
-            self.assertEqual((job["operation"], job["resumed"]), ("convert", False))
-            send({"requestId": "convert", "type": "control", "action": "pause", "scope": "item"})
-            completed, seen = until("convert")
-            self.assertIn("pauseRequested", [e["type"] for e in seen if e.get("requestId") == "convert"])
+            parameters = {"inputPath": str(library), "outputDirectory": str(self.output),
+                          "configPath": str(self.config)}
+            parameters.update({"target": "mp3", "jobs": 1} if operation == "convert" else
+                              {"tier": "analysis"} if operation == "scan" else
+                              {"rules": ["flac.duplicate-comments"], "jobs": 1})
+            send({"requestId": operation, "type": "run", "operation": operation, "parameters": parameters})
+            job, _ = until(operation, "job")
+            self.assertEqual((job["operation"], job["resumed"]), (operation, False))
+            if operation == "scan":
+                # The default 1000-album batch used to hide a pause until the whole scan was finished.
+                until(operation, "progress", lambda event:
+                      event.get("progress", {}).get("phase") == "scan.metadata" and
+                      event["progress"]["completed"] > 0)
+            send({"requestId": operation, "type": "control", "action": "pause", "scope": "item"})
+            completed, seen = until(operation)
+            self.assertIn("pauseRequested", [e["type"] for e in seen if e.get("requestId") == operation])
             self.assertEqual((completed["status"], completed["exitCode"], completed["jobId"]),
                              ("paused", 3, job["jobId"]))
             self.assertNotIn("diagnostics", completed)
@@ -817,7 +860,19 @@ class ConversionTests(unittest.TestCase):
             process.stdin.close()
             process.wait(timeout=60)
             process.stdout.close()
-        self.assert_converted_library(library, sources)
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        if operation == "convert":
+            self.assert_converted_library(library, sources)
+        elif operation == "scan":
+            catalog = self.output / "catalog-json" / library.name
+            albums = [album for part in catalog.glob("media_out_*.json")
+                      for album in json.loads(part.read_text(encoding="utf-8"))]
+            self.assertEqual(sum(len(album["Tracks"]) for album in albums), 12)
+        else:
+            repaired = list(self.output.rglob("*.flac"))
+            self.assertEqual(len(repaired), 12)
+            for path in repaired:
+                self.assertEqual(vorbis_comments(path)[0].count(("CDTOC", "A+96+1234")), 1)
         self.assertEqual(self.job_records(env, "--all"), [])
 
     def test_audit_success_descriptors_and_companion_bytes(self):

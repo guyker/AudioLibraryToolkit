@@ -45,6 +45,7 @@ extern "C" {
 }
 
 #include "AlbumCollection.h"
+#include "MediaRecordJson.h"
 #include "ApplicationServices.h"
 #include "BoundedTaskRunner.h"
 #include "CommandLine.h"
@@ -1231,6 +1232,18 @@ std::size_t loadScanCheckpoint(const std::string& jobId, const fs::path& library
         }
         for (auto& [key, record] : batchRecords) {
             cache.insert_or_assign(std::move(key), std::move(record));
+            ++records;
+        }
+    }
+    for (const auto& [relative, json] : Jobs::LoadJournal(jobId, true).scanned) {
+        const auto source = pathFromUtf8(relative);
+        if (source.empty() || source.has_root_path() ||
+            std::ranges::any_of(source, [](const auto& component) { return component == ".."; })) continue;
+        rapidjson::Document document;
+        document.Parse(json.c_str(), json.size());
+        if (document.HasParseError()) continue;
+        if (auto record = ParseMediaRecord(document)) {
+            cache.insert_or_assign(pathToUtf8((normalizedRoot / source).lexically_normal()), std::move(*record));
             ++records;
         }
     }
@@ -2449,7 +2462,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             spdlog::info("Incremental scan cache contains {} catalog record(s).",
                 cachedRecords.size());
         }
-        // Persistent scan job (F-014): pauses only at batch boundaries; nothing is published until it completes.
+        // Persistent scan job (F-014): checkpoints completed work without publishing a partial catalog.
         const Jobs::JobBinding job = jobFor ? jobFor(mediaEntry) : Jobs::JobBinding{};
         std::size_t checkpointRecords = 0;
         if (!job.id.empty() && job.resume) {
@@ -2542,9 +2555,41 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     // Discovery has counted every album before the first batch, so progress spans all batches.
                     const auto totalAlbums = (std::max)(static_cast<std::size_t>(scanReport.discovery.albums),
                         processedAlbums + albumListPtr->size());
+                    std::mutex claimMutex;
+                    std::set<fs::path> startedAlbums;
+                    const auto mayStart = [&](const fs::path& track) {
+                        if (!jobRun.Active()) return true;
+                        std::lock_guard lock(claimMutex);
+                        const auto scope = Jobs::PauseController::Requested();
+                        const auto album = track.parent_path();
+                        if (scope == Jobs::PauseScope::None) {
+                            startedAlbums.insert(album);
+                            return true;
+                        }
+                        return scope == Jobs::PauseScope::Album && startedAlbums.contains(album);
+                    };
                     ac.ImportMetadata(albumListPtr, processedAlbums, totalAlbums,
                         settings->UseAsyncMetadataReads,
-                        metadataCache, metadataProgress.get(), libraryIoPath);
+                        metadataCache, metadataProgress.get(), libraryIoPath, mayStart,
+                        [&](const fs::path& track, const MediaRecord& record) {
+                            if (jobRun.Active()) {
+                                jobRun.Log().Scanned(Jobs::ItemKey(libraryIoPath, track),
+                                    SerializeMediaRecord(record));
+                            }
+                        });
+                    if (jobRun.Active() &&
+                        Jobs::PauseController::Requested() != Jobs::PauseScope::None) {
+                        paused = true;
+                        // Only fully processed records may be reused. Unclaimed tracks (or metadata-only
+                        // records waiting for a decode tier) are deliberately read again on resume.
+                        for (auto& album : *albumListPtr) {
+                            std::erase_if(album.trackList, [&](const auto& track) {
+                                return !track.catalogRecord || track.catalogRecord->scanTier != settings->ScanTier;
+                            });
+                        }
+                        std::erase_if(*albumListPtr, [](const auto& album) { return album.trackList.empty(); });
+                        if (albumListPtr->empty()) return;
+                    }
                 }
                 processedAlbums += albumListPtr->size();
                 for (auto& album : *albumListPtr) {
@@ -2680,7 +2725,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             const auto pauseRequested = [&] {
                 if (!jobRun.Active()) return false;
                 if (Jobs::PauseController::Requested() == Jobs::PauseScope::None) {
-                    Jobs::CheckOutputResources(Jobs::ScanCheckpointDirectory(job.id));
+                    Jobs::CheckOutputResources(Jobs::ScanCheckpointDirectory(job.id).parent_path());
                 }
                 return Jobs::PauseController::Requested() != Jobs::PauseScope::None;
             };
@@ -2700,6 +2745,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                         break;
                     }
                     writeBatch(albums);
+                    if (paused) break;
                 }
                 preparedAlbums[libraryIndex].clear();
             }
@@ -2712,6 +2758,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                         break;
                     }
                     writeBatch(albums);
+                    if (paused) break;
                 }
             }
             if (metadataProgress) metadataProgress->Finish(!paused);

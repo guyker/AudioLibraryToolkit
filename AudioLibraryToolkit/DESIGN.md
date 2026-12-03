@@ -922,11 +922,20 @@ as usable audio metadata.
   atomically. A new convert/repair run reserves its marker exclusively before taking the job lock inside it; a resume
   checks the marker's `run.json` identity, takes the lock, and only then discards abandoned temporaries. A failed
   conversion closes the journal and lock before renaming its owned folder (open handles block the rename on Windows).
+  Scan metadata/decode claims poll independently of `AlbumsSplitThreshold`: album scope finishes the active album,
+  item scope starts no further reads or decodes. Each completed track at the requested tier is journaled before its
+  progress event; resume overlays those records on batch checkpoints, validates their source fingerprints and tiers,
+  and reuses them without publishing a partial catalog. Published JSON batching remains unchanged.
+  Journal reopening separates an unterminated crash tail before appending the new session. Failure to persist initial
+  registry/session state refuses media work; later journal/registry write failures log an error and request a safe stop
+  (`job-state-write-failed`). Appends flush to the OS, not necessarily through a device's write cache.
   Resume keeps journaled installs whose output still matches and redoes the item active at the stop; items active
   during two consecutive abnormal stops become `suspects` that `--skip-suspect` sets aside. On Windows
   `ScopedJobActivity` keeps the system awake.
-- Worker mode reserves stdout for protocol events and redirects application console logs to stderr. On Windows the
-  worker uses a Job Object with kill-on-close; on POSIX it runs in a process group so client cancellation can terminate
+- Worker mode reserves stdout for protocol events and redirects application console logs to stderr. The
+  stdin reader is untied from application stdout while controls run concurrently with console capture; pause acceptance
+  and application of the request share the completion lock so a late control cannot pause the next operation.
+  On Windows the worker uses a Job Object with kill-on-close; on POSIX it runs in a process group so client cancellation can terminate
   the worker and its FFmpeg descendants. Completed verified outputs are not rolled back.
 
 ## Error handling

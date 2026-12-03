@@ -629,7 +629,9 @@ std::pair<long long, long long> AlbumCollection::GetNumberOfItemsInFolder(std::f
 size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList> albumListPtr,
     size_t currentCount, size_t totalCount, bool bAsync,
     const std::map<std::string, MediaRecord>* cachedRecords, RunLogging::PhaseProgress* progress,
-    const std::filesystem::path& progressRoot)
+    const std::filesystem::path& progressRoot,
+    const std::function<bool(const std::filesystem::path&)>& mayStart,
+    const std::function<void(const std::filesystem::path&, const MediaRecord&)>& completed)
 {
 	if (albumListPtr == nullptr || albumListPtr->empty())
 	{
@@ -722,6 +724,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     : automaticLimit;
                 BoundedTaskRunner::ForEach(metadataTargets.size(), threadLimit, [&](size_t targetIndex) {
                     auto& target = metadataTargets[targetIndex];
+                    if (mayStart && !mayStart(target.path)) return;
                     if (progress) progress->SetItem({ progressPath(target.path),
                         "Reading metadata (latest active file)", std::nullopt, std::nullopt, std::nullopt });
                     auto result = TagLibReader::Read(target.path,
@@ -743,12 +746,15 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                             *target.track->LastErroString
                         });
                     }
+                    if (completed && target.track->catalogRecord && scanTierRank(settings->ScanTier) == 0)
+                        completed(target.path, *target.track->catalogRecord);
                     if (progress && (scanTierRank(settings->ScanTier) == 0 || !target.track->catalogRecord))
                         progress->Advance();
                 });
             }
             else {
                 for (auto& target : metadataTargets) {
+                    if (mayStart && !mayStart(target.path)) break;
                     if (progress) progress->SetItem({ progressPath(target.path),
                         "Reading metadata", std::nullopt, std::nullopt, std::nullopt });
                     auto result = TagLibReader::Read(target.path,
@@ -771,6 +777,8 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                         });
                     }
                     CommonUtils::show_progress_bar(progressInfoPtr, CommonUtils::ProgressBarType::SubProgress);
+                    if (completed && target.track->catalogRecord && scanTierRank(settings->ScanTier) == 0)
+                        completed(target.path, *target.track->catalogRecord);
                     if (progress && (scanTierRank(settings->ScanTier) == 0 || !target.track->catalogRecord))
                         progress->Advance();
                 }
@@ -802,11 +810,13 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                 BoundedTaskRunner::ForEach(decodeTargets.size(), decodeLimit,
                     [&](size_t targetIndex) {
                         auto& target = decodeTargets[targetIndex];
+                        if (mayStart && !mayStart(target.path)) return;
                         if (progress) progress->SetItem({ progressPath(target.path),
                             "Decoding (latest active file)", std::nullopt, std::nullopt, std::nullopt });
                         applyScanTier(target.path, *target.track->catalogRecord);
                         target.track->formatInfo =
                             makeLegacyProjection(*target.track->catalogRecord);
+                        if (completed) completed(target.path, *target.track->catalogRecord);
                         if (progress) progress->Advance();
                     });
             }

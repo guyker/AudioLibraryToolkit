@@ -610,7 +610,7 @@ std::string ItemKey(const fs::path& root, const fs::path& path)
     return std::string(key.begin(), key.end());
 }
 
-JournalState LoadJournal(const std::string& id)
+JournalState LoadJournal(const std::string& id, bool includeScanRecords)
 {
     JournalState state;
     if (!validId(id)) return state;
@@ -654,6 +654,15 @@ JournalState LoadJournal(const std::string& id)
         }
         else if (type == "failed") {
             state.failed.insert(source);
+            session.done.insert(source);
+        }
+        else if (type == "scanned" && event.HasMember("record") && event["record"].IsObject()) {
+            if (includeScanRecords) {
+                rapidjson::StringBuffer buffer;
+                rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+                event["record"].Accept(writer);
+                state.scanned[source] = buffer.GetString();
+            }
             session.done.insert(source);
         }
         else if (type == "end") {
@@ -725,17 +734,37 @@ bool Journal::Open(const std::string& id, const fs::path& directory, std::string
         Close();
         return false;
     }
+    // A crash may leave an unterminated tail. Separate it from the next session so that a second
+    // pause/crash does not concatenate the new session event onto a damaged line.
+    {
+        std::ifstream tail(native(directory / "journal.jsonl"), std::ios::binary | std::ios::ate);
+        if (tail && tail.tellg() > 0) {
+            tail.seekg(-1, std::ios::end);
+            if (tail.get() != '\n') {
+                if (std::fputc('\n', _file) == EOF || std::fflush(_file) != 0) {
+                    error = "cannot repair job journal tail in '" + utf8(directory) + "'";
+                    Close();
+                    return false;
+                }
+            }
+        }
+    }
     _id = id;
     return true;
 }
 
-void Journal::Append(const std::string& json)
+bool Journal::Append(const std::string& json)
 {
     std::lock_guard lock(_mutex);
-    if (!_file) return;
+    if (!_file) return false;
     const auto line = hex32(crc32(json)) + " " + json + "\n";
-    std::fwrite(line.data(), 1, line.size(), _file);
-    std::fflush(_file);
+    if (std::fwrite(line.data(), 1, line.size(), _file) != line.size() || std::fflush(_file) != 0) {
+        spdlog::error("Cannot persist job {} journal; stopping at the next safe point. "
+            "Resume may need to repeat the current item.", _id);
+        PauseController::Request(PauseScope::Immediate, "job-state-write-failed");
+        return false;
+    }
+    return true;
 }
 
 namespace {
@@ -760,14 +789,14 @@ std::string event(const char* type, std::initializer_list<std::pair<const char*,
 }
 }
 
-void Journal::SessionStarted()
+bool Journal::SessionStarted()
 {
 #ifdef _WIN32
     const auto pid = static_cast<std::int64_t>(GetCurrentProcessId());
 #else
     const auto pid = static_cast<std::int64_t>(::getpid());
 #endif
-    Append(event("session", { { "at", NowUtc() } }, { { "pid", pid } }));
+    return Append(event("session", { { "at", NowUtc() } }, { { "pid", pid } }));
 }
 
 void Journal::Started(const std::string& source) { Append(event("start", { { "s", source } })); }
@@ -780,6 +809,18 @@ void Journal::Installed(const std::string& target, const InstalledEntry& entry)
 }
 
 void Journal::Failed(const std::string& source) { Append(event("failed", { { "s", source } })); }
+
+void Journal::Scanned(const std::string& source, const std::string& record)
+{
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    writer.StartObject();
+    writer.Key("e"); writer.String("scanned");
+    writer.Key("s"); writer.String(source.c_str(), static_cast<rapidjson::SizeType>(source.size()));
+    writer.Key("record"); writer.RawValue(record.c_str(), record.size(), rapidjson::kObjectType);
+    writer.EndObject();
+    Append(buffer.GetString());
+}
 
 void Journal::SessionEnded(const std::string& status)
 {
@@ -894,9 +935,12 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
             return false;
         }
     }
+    if (!SaveLocked() || !_journal.SessionStarted()) {
+        error = "cannot persist job " + binding.id + "; no media work was started";
+        _journal.Close();
+        return false;
+    }
     _active = true;
-    SaveLocked();
-    _journal.SessionStarted();
     {
         std::lock_guard handlerLock(g_jobStartedMutex);
         if (g_jobStarted) g_jobStarted(_record, binding.resume);
@@ -906,11 +950,17 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
     return true;
 }
 
-void JobRun::SaveLocked()
+bool JobRun::SaveLocked()
 {
     _record.updated = NowUtc();
-    SaveRecord(_record);
+    if (!SaveRecord(_record)) {
+        spdlog::error("Cannot persist job {} registry; stopping at the next safe point. "
+            "Check the job state directory.", _record.id);
+        PauseController::Request(PauseScope::Immediate, "job-state-write-failed");
+        return false;
+    }
     _lastSave = steadySeconds();
+    return true;
 }
 
 namespace {

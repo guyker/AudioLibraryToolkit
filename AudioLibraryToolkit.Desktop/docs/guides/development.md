@@ -66,5 +66,18 @@ for two sources disabled in the saved config, checks estimates, and verifies unc
 node test\source-batch-integration.mjs "C:\Toolkit\AudioLibraryToolkit.exe" "C:\FFmpeg\ffmpeg.exe"
 ```
 
+After `npm run build`, these optional generated-fixture checks exercise persistent pause/resume:
+
+```text
+npm run test:pause-integration --workspace @audio-library/worker-client -- "C:\Toolkit\AudioLibraryToolkit.exe" "C:\FFmpeg\ffmpeg.exe"
+npm run test:pause-ui --workspace @audio-library/desktop -- "C:\Toolkit\AudioLibraryToolkit.exe" "C:\FFmpeg\ffmpeg.exe"
+```
+
+The client check covers conversion and scan with both policies, repeated pause/resume, a default-sized discovery
+batch and complete catalog publication. The Electron check uses the real main process, preload, built renderer and
+worker (not a mock bridge) to click Pause/Resume for conversion and scan, recover force-stopped work, and save the
+policy. Both isolate job state and use disposable generated audio; the Electron runner removes its isolated profile
+after the child exits. No user's settings or media are used.
+
 Before finishing changes, check this module's links, feature acceptance and knowledge using `AGENTS.md`.
 The repository-level boundary checker is optional coordination tooling, not a dependency of this module's build.

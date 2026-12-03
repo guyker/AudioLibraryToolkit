@@ -15,6 +15,7 @@
     "test": "node --test test/*.test.mjs",
     "test:duplicate-ui": "electron test/duplicate-selection-smoke.mjs",
     "test:configuration-ui": "electron test/configuration-ui-smoke.mjs",
+    "test:pause-ui": "node test/pause-resume-ui-integration.mjs",
     "test:duplicate-scale": "node test/run-duplicate-scale.mjs --check",
     "package:dir": "electron-builder --dir",
     "package:win": "electron-builder --win nsis",

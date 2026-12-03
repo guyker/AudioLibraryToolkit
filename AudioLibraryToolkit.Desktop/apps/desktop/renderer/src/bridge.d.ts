@@ -20,6 +20,7 @@ interface DesktopSettings {
   configPath: string;
   outputDirectory: string;
   libraryPath: string;
+  pauseScope: PauseScope;
 }
 
 export interface BackendConfigurationSnapshot {
@@ -84,8 +85,8 @@ interface AudioLibraryBridge {
     inputPaths?: string[];
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
-  /** Asks the running operation to stop at the next album (default) or file boundary and keep its job. */
-  pauseOperation(requestId: string, scope: PauseScope): Promise<boolean>;
+  /** Uses the saved Library work pause policy; false means there is no pausable operation. */
+  pauseOperation(requestId: string): Promise<boolean>;
   listUnfinishedWork(): Promise<UnfinishedWork[]>;
   dismissUnfinishedWork(jobId: string): Promise<string | null>;
   getLogs(): Promise<{ revision: number; text: string }>;

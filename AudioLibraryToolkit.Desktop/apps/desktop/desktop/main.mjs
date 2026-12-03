@@ -17,6 +17,7 @@ import {
   validateDuplicateSelectionProfiles,
 } from "./duplicate-selection-profiles.mjs";
 import { getUnpackagedToolkitCandidate } from "./worker-candidates.mjs";
+import { defaultDesktopSettings, normalizeDesktopSettings } from "./ui-settings.mjs";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 app.setName("AudioLibraryToolkit Desktop");
@@ -110,16 +111,10 @@ async function getSettings() {
   await migrateLegacySettings();
   const file = settingsFile();
   if (!existsSync(file)) {
-    return { backendPath: "", configPath: "", outputDirectory: "", libraryPath: "" };
+    return { ...defaultDesktopSettings };
   }
   const parsed = JSON.parse(await readFile(file, "utf8"));
-  if (typeof parsed !== "object" || parsed === null ||
-      typeof parsed.backendPath !== "string" ||
-      typeof parsed.configPath !== "string" ||
-      typeof parsed.outputDirectory !== "string") {
-    throw new Error("The desktop settings file is invalid. Remove or repair ui-settings.json.");
-  }
-  return { ...parsed, libraryPath: typeof parsed.libraryPath === "string" ? parsed.libraryPath : "" };
+  return normalizeDesktopSettings(parsed);
 }
 
 function workerCandidates() {
@@ -278,17 +273,11 @@ function updatePowerSaveBlocker() {
 }
 
 async function saveSettings(value) {
-  if (typeof value !== "object" || value === null ||
-      typeof value.backendPath !== "string" ||
-      typeof value.configPath !== "string" ||
-      typeof value.outputDirectory !== "string" ||
-      typeof value.libraryPath !== "string") {
-    throw new TypeError("Settings must contain backendPath, configPath, outputDirectory, and libraryPath strings.");
-  }
+  const validated = normalizeDesktopSettings(value);
   const file = settingsFile();
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(value, null, 2), "utf8");
-  return value;
+  await writeFile(file, JSON.stringify(validated, null, 2), "utf8");
+  return validated;
 }
 
 async function getDuplicateSelectionProfiles() {
@@ -429,7 +418,9 @@ ipcMain.handle("operation:start", async (event, request) => {
     const controller = new AbortController();
     const control = new WorkerRunControl();
     runningOperations.set(requestId, controller);
-    runControls.set(requestId, { control, pendingScope: null });
+    runControls.set(requestId, { control, pendingScope: null, pauseScope: settings.pauseScope,
+      pausable: request.mode !== "preview" &&
+        ["convert", "scan", "repair", "resume", "retryFailedItems"].includes(request.operation) });
     updatePowerSaveBlocker();
     void (async () => {
       try {
@@ -497,10 +488,10 @@ ipcMain.handle("operation:cancel", (_event, requestId) => {
   controller.abort();
   return true;
 });
-ipcMain.handle("operation:pause", (_event, requestId, scope) => {
+ipcMain.handle("operation:pause", (_event, requestId) => {
   const state = runControls.get(requestId);
-  if (!state) return false;
-  const pauseScope = scope === "item" ? "item" : "album";
+  if (!state?.pausable) return false;
+  const pauseScope = state.pauseScope;
   if (!state.control.pause(pauseScope)) state.pendingScope = pauseScope;
   return true;
 });

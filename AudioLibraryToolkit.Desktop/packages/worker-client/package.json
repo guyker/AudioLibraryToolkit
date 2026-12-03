@@ -12,7 +12,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
-    "test:integration": "npm run build && node test/integration.mjs"
+    "test:integration": "npm run build && node test/integration.mjs",
+    "test:pause-integration": "npm run build && node test/pause-resume-integration.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

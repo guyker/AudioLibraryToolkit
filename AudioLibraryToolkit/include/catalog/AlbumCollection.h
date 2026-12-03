@@ -76,7 +76,9 @@ public:
 		size_t currentCount = 0, size_t totalCount = 0, bool bAsync = true,
 		const std::map<std::string, MediaRecord>* cachedRecords = nullptr,
 		RunLogging::PhaseProgress* progress = nullptr,
-		const std::filesystem::path& progressRoot = {});
+		const std::filesystem::path& progressRoot = {},
+		const std::function<bool(const std::filesystem::path&)>& mayStart = {},
+		const std::function<void(const std::filesystem::path&, const MediaRecord&)>& completed = {});
 
 
 	//Export albums tracks information to a Database

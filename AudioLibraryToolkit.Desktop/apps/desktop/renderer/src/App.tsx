@@ -84,6 +84,7 @@ interface Settings {
   configPath: string;
   outputDirectory: string;
   libraryPath: string;
+  pauseScope: PauseScope;
 }
 
 const operationInfo: Record<WorkerOperation, { title: string; description: string; verb: string }> = {
@@ -155,7 +156,9 @@ const tagIssueFields: {
   },
 ];
 
-const emptySettings: Settings = { backendPath: "", configPath: "", outputDirectory: "", libraryPath: "" };
+const emptySettings: Settings = {
+  backendPath: "", configPath: "", outputDirectory: "", libraryPath: "", pauseScope: "album",
+};
 
 const buttonHelp = {
   discover: "Looks in a bounded set of likely locations for the toolkit executable and confirms each candidate " +
@@ -395,6 +398,8 @@ export function App() {
   const [operationFailure, setOperationFailure] = useState<OperationFailureDetails | null>(null);
   const [pauseAvailable, setPauseAvailable] = useState(false);
   const [pauseRequested, setPauseRequested] = useState<PauseScope | null>(null);
+  const pauseRequestedRef = useRef<PauseScope | null>(null);
+  const activePauseScopeRef = useRef<PauseScope>("album");
   const [unfinishedWork, setUnfinishedWork] = useState<UnfinishedWork[]>([]);
   const [unfinishedMessage, setUnfinishedMessage] = useState("");
 
@@ -536,16 +541,21 @@ export function App() {
         activeFeaturesRef.current = event.features ?? [];
         setStructuredAvailable(event.features?.includes("progress.structured.v1") ?? false);
         setPauseAvailable(activeModeRef.current === "run" &&
+          ["convert", "scan", "repair", "resume", "retryFailedItems"].includes(activeOperationRef.current ?? "") &&
           (event.features?.includes("operation.pause.v1") ?? false));
       }
-      if (event.type === "pauseRequested") setPauseRequested(event.scope);
+      if (event.type === "pauseRequested") {
+        pauseRequestedRef.current = event.scope;
+        setPauseRequested(event.scope);
+      }
       if (event.type === "progress" && event.progress) {
         const progress = source ? { ...event.progress,
           overallFraction: (source.index - 1 + event.progress.overallFraction) / source.total,
         } : event.progress;
         setRunProgress((current) => !current || progress.sequence > current.sequence ? progress : current);
       }
-      if (event.type !== "output" && event.type !== "ready") {
+      if (event.type !== "output" && event.type !== "ready" &&
+          !(pauseRequestedRef.current && ["started", "progress", "job"].includes(event.type))) {
         setRunMessage(eventText(event));
       }
     });
@@ -628,6 +638,7 @@ export function App() {
       setActiveRequest("");
       setPauseAvailable(false);
       setPauseRequested(null);
+      pauseRequestedRef.current = null;
       void refreshUnfinishedWorkRef.current();
     });
     const unsubscribeError = window.audioLibrary.onOperationError((failure) => {
@@ -649,6 +660,7 @@ export function App() {
       setActiveRequest("");
       setPauseAvailable(false);
       setPauseRequested(null);
+      pauseRequestedRef.current = null;
       void refreshUnfinishedWorkRef.current();
     });
     return () => {
@@ -936,6 +948,11 @@ export function App() {
       setSettingsMessage("Connection defaults restored in the draft. Save desktop settings to apply.");
       return;
     }
+    if (page === "Library work") {
+      setSettingsDraft((current) => ({ ...current, pauseScope: "album" }));
+      setSettingsMessage("Pause policy restored in the draft. Save library work settings to apply.");
+      return;
+    }
     setRestoringDefaults(true);
     try {
       if (page === "Duplicate selection") {
@@ -1044,6 +1061,8 @@ export function App() {
     runStartedAtRef.current = performance.now();
     setRunOperationLabel(mode === "preview" ? "Preview" : operationInfo[selectedOperation].title);
     setRunMessage(mode === "preview" ? "Preparing a backend preview…" : "Starting the backend worker…");
+    pauseRequestedRef.current = null;
+    activePauseScopeRef.current = settings.pauseScope ?? "album";
     const requestId = crypto.randomUUID();
     cancelDuplicatePreparation();
     activeRequestRef.current = requestId;
@@ -1321,14 +1340,24 @@ export function App() {
     }
   }
 
-  async function pauseOperation(scope: PauseScope) {
+  async function pauseOperation() {
     if (!activeRequest) return;
+    const requestId = activeRequest;
+    const scope = activePauseScopeRef.current;
     setPauseRequested(scope);
+    pauseRequestedRef.current = scope;
     setRunMessage(scope === "item" ? "Pausing after the current file…" : "Pausing after the current album…");
     try {
-      await window.audioLibrary.pauseOperation(activeRequest, scope);
+      const accepted = await window.audioLibrary.pauseOperation(requestId);
+      if (activeRequestRef.current !== requestId) return;
+      if (!accepted) {
+        throw new Error("The operation has finished or cannot be paused. Refresh unfinished work.");
+      }
     } catch (error) {
+      if (activeRequestRef.current !== requestId) return;
       setPauseRequested(null);
+      pauseRequestedRef.current = null;
+      setRunMessage("Pause was not accepted; the operation may still be running.");
       setErrorMessage(`Could not pause: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -1353,6 +1382,8 @@ export function App() {
     const title = operationInfo[work.operation as WorkerOperation]?.title ?? work.operation;
     setRunOperationLabel(`${operation === "resume" ? "Resume" : "Retry failed files"}: ${title}`);
     setRunMessage(operation === "resume" ? "Resuming saved work…" : "Retrying the files that failed…");
+    pauseRequestedRef.current = null;
+    activePauseScopeRef.current = settings.pauseScope ?? "album";
     cancelDuplicatePreparation();
     activeRequestRef.current = requestId;
     activeSourceRef.current = 0;
@@ -1439,18 +1470,11 @@ export function App() {
           <RunProgress progress={runProgress} state={runState} message={runMessage}
             operation={runOperationLabel} elapsedMs={elapsedMs} structuredAvailable={structuredAvailable} />
           {isRunning && pauseAvailable && (
-            <>
-              <button className="quiet-button" onClick={() => void pauseOperation("album")} type="button"
-                disabled={pauseRequested !== null}
-                title="Finish the album in progress, then stop and save progress so the run can be resumed later.">
-                {pauseRequested ? "Pausing…" : "Pause after album"}
-              </button>
-              <button className="quiet-button" onClick={() => void pauseOperation("item")} type="button"
-                disabled={pauseRequested === "item"}
-                title="Finish only the file in progress, then stop and save progress.">
-                Pause after file
-              </button>
-            </>
+            <button className="quiet-button" onClick={() => void pauseOperation()} type="button"
+              disabled={pauseRequested !== null}
+              title={`Save progress after the current ${activePauseScopeRef.current === "item" ? "track" : "album"}. Change future runs in Settings > Library work.`}>
+              {pauseRequested ? "Pausing…" : "Pause"}
+            </button>
           )}
           {isRunning && (
             <button className="quiet-button danger-text" onClick={() => void cancelOperation()} type="button">
@@ -1563,12 +1587,12 @@ export function App() {
                 title={`Restore defaults for ${configurationTab}, without saving`}
                 disabled={restoringDefaults || (configurationTab === "Duplicate selection"
                   ? !duplicateSelectionProfiles
-                  : configurationTab !== "Backend connection" && !configurationSnapshot)}>
+                  : !["Backend connection", "Library work"].includes(configurationTab) && !configurationSnapshot)}>
                 {restoringDefaults ? "Reading defaults..." : "Restore defaults"}
               </button>
             </div>
             <div className="settings-tabs" role="tablist" aria-label="Settings groups">
-              {["Backend connection", "Duplicate selection", ...Object.keys(configurationGroups)].map((tab) => (
+              {["Backend connection", "Library work", "Duplicate selection", ...Object.keys(configurationGroups)].map((tab) => (
                 <button
                   aria-selected={configurationTab === tab}
                   className={configurationTab === tab ? "active" : ""}
@@ -1652,6 +1676,26 @@ export function App() {
                     <code>{configurationSnapshot.path}</code>
                   </p>
                 )}
+              </div>
+            ) : configurationTab === "Library work" ? (
+              <div className="configuration-panel" role="tabpanel">
+                <label className="field">
+                  <span>Pause policy <HelpTip id="pause-policy-help" label="Pause policy" text="Pause saves progress after the current album or track. With parallel workers, tracks already running finish before pausing. Applies to conversion, catalog scans, repairs and resumed runs; it never terminates an active encoder." /></span>
+                  <select aria-label="Pause policy" value={settingsDraft.pauseScope ?? "album"}
+                    onChange={(event) => setSettingsDraft((current) => ({
+                      ...current, pauseScope: event.target.value === "item" ? "item" : "album",
+                    }))}>
+                    <option value="album">After the current album</option>
+                    <option value="item">After the current track</option>
+                  </select>
+                </label>
+                <p className="configuration-note">
+                  One Pause button uses this policy. Already running tracks finish safely; completed work is kept.
+                  The policy is saved by the desktop and applies to newly started or resumed operations.
+                </p>
+                <button className="primary-button" type="button" onClick={() => void saveSettings()}>
+                  Save library work settings
+                </button>
               </div>
             ) : configurationTab === "Duplicate selection" ? (
               <div className="configuration-panel" role="tabpanel">

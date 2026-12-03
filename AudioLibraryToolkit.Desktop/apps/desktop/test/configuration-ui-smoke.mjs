@@ -48,6 +48,8 @@ function installBridge(profiles, repeatedSources = false) {
   window.estimateRequests = [];
   window.runPrompts = [];
   window.restorePrompts = [];
+  window.desktopSettings = { backendPath: "fixture-backend", configPath: "generated-config.json",
+    outputDirectory: "", libraryPath: "", pauseScope: "album" };
   window.confirm = (message) => {
     if (message.startsWith("Restore defaults")) {
       window.restorePrompts.push(message);
@@ -57,8 +59,12 @@ function installBridge(profiles, repeatedSources = false) {
     return true;
   };
   window.audioLibrary = {
-    getSettings: async () => ({ backendPath: "fixture-backend", configPath: "generated-config.json",
-      outputDirectory: "", libraryPath: "" }),
+    getSettings: async () => structuredClone(window.desktopSettings),
+    saveSettings: async (settings) => {
+      window.desktopSettings = structuredClone(settings);
+      return structuredClone(settings);
+    },
+    pauseOperation: async () => window.pauseAccepted !== false,
     getDuplicateSelectionProfiles: async () => {
       const edited = structuredClone(profiles);
       edited.profiles[0].scoreMargin = 15;
@@ -106,6 +112,7 @@ function installBridge(profiles, repeatedSources = false) {
     startOperation: async (request) => {
       window.operation = request;
       window.operations.push(request);
+      window.emitEvent = (event) => operationEvent({ requestId: request.requestId, event });
       window.emitSourceProgress = (index, sequence, overallFraction) => operationEvent({
         requestId: request.requestId,
         source: { index, total: request.inputPaths.length, inputPath: request.inputPaths[index - 1] },
@@ -164,8 +171,69 @@ async function settingsTabsLayout(expectedWidth) {
   };
 }
 
+async function exercisePauseSettings() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Pause UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (text) => [...document.querySelectorAll("button")]
+    .find((item) => item.textContent.trim() === text);
+  const policy = () => document.querySelector('[aria-label="Pause policy"]');
+  await until(() => document.querySelector(".run-source-list input:checked"));
+  document.querySelector(".settings-link").click();
+  await until(() => button("Library work"));
+  button("Library work").click();
+  await until(policy);
+  policy().value = "item";
+  policy().dispatchEvent(new Event("change", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  button("Save library work settings").click();
+  await until(() => window.desktopSettings.pauseScope === "item");
+  button("Restore defaults").click();
+  await until(() => policy().value === "album");
+  const draftOnly = window.desktopSettings.pauseScope === "item";
+  button("Build a catalog").click();
+  await until(() => button("Start scan"));
+  window.holdOperation = true;
+  button("Start scan").click();
+  await until(() => window.operation?.operation === "scan");
+  window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
+  await until(() => button("Pause"));
+  const singlePause = [...document.querySelectorAll("button")]
+    .filter((item) => item.textContent.trim().startsWith("Pause")).length === 1;
+  const savedTrackPolicy = button("Pause").title.includes("track");
+  window.pauseAccepted = false;
+  button("Pause").click();
+  await until(() => document.body.innerText.includes("Could not pause:"));
+  const rejectionIsExplicit = !document.body.innerText.includes("Pausing after") &&
+    button("Pause")?.disabled === false;
+  window.pauseAccepted = true;
+  button("Pause").click();
+  await until(() => button("Pausing…")?.disabled);
+  window.emitEvent({ type: "started" });
+  window.emitEvent({ type: "progress", message: "Must not replace the pause message" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const pendingSurvivesProgress = document.body.innerText.includes("Pausing after the current file");
+  window.completeOperation();
+  await until(() => !button("Pausing…"));
+  button("Convert audio").click();
+  await until(() => button("Preview operation"));
+  button("Preview operation").click();
+  await until(() => window.operation?.mode === "preview");
+  window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const previewNotPausable = !button("Pause");
+  window.completeOperation();
+  return { draftOnly, singlePause, savedTrackPolicy, rejectionIsExplicit, pendingSurvivesProgress, previewNotPausable };
+}
+
 function assertSettingsTabsFit(layout) {
-  assert.equal(layout.groups.length, 12);
+  assert.equal(layout.groups.length, 13);
+  assert.ok(layout.groups.some((group) => group.label === "Library work"));
   assert.ok(layout.scrollWidth <= layout.clientWidth, JSON.stringify(layout));
   assert.ok(layout.groups.every((group) => group.visible), JSON.stringify(layout));
   assert.ok(Math.abs(layout.tabWidth - layout.availableWidth) < 1, "Settings tabs do not fill the page width");
@@ -664,6 +732,11 @@ app.whenReady().then(async () => {
   assert.deepEqual(flacSession.restoredValues, { compression: "-1", cue: "keep", engine: "swr" });
   assert.equal(flacSession.restoredParameters.flac, undefined);
   assert.equal(flacSession.saves, 0);
+  const pauseWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "pause-settings-smoke", backgroundThrottling: false } });
+  await pauseWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const pauseSettings = await pauseWindow.webContents.executeJavaScript(`(${exercisePauseSettings})()`);
+  assert.ok(Object.values(pauseSettings).every(Boolean), JSON.stringify(pauseSettings));
   console.log("Configuration UI: wrapping settings tabs, compact library rows, page defaults, configured-only sources and session-only FLAC settings passed.");
   clearTimeout(timeout);
   app.exit(0);
