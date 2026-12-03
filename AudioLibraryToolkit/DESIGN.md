@@ -94,7 +94,7 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--preset name] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
+| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `scan <library> [--output-dir] [--full-rescan] [--tier catalog\|integrity\|analysis] [--archive-flac-metadata\|--no-archive-flac-metadata]` | `ApplicationServices::Run` → `ScanFolderAndCreateJSON` | One library; name = folder name; archive flags override configuration |
 | `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
 | `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
@@ -220,7 +220,14 @@ and actionable preservation warnings and errors remain visible.
    conversion or lossy copy. Nothing is written. With MP3 `ConversionOptions::replayGain` track/album, execution
    first measures each source folder's planned sources (album mode also measures up-to-date siblings) in parallel
    with `DecodeAnalyzer::MeasureLoudness` (BS.1770, ReplayGain 2.0 at -18 LUFS); a failed measurement records
-   `REPLAYGAIN` failures for that folder's files (K-091).
+   `REPLAYGAIN` failures for that folder's files (K-091). With `ConversionOptions::splitCueSheets` (lossy targets
+   only), `.cue` companions are parsed by `CueSheetParser` and matched to one audio file in their folder; each
+   matched image is planned as one `PlannedFileConversion` per track carrying a `CueSegment` (start/end, cue-derived
+   tags), named `NN - Title`, and its `.cue` is not copied (`FolderConversionPlan::splitImages`). Unreadable, unmatched
+   or ambiguous sheets are logged and the image converts whole. `MediaConversionTask` cuts the segment with an
+   `atrim` filter (keeping cover art), drops chapters, writes no sidecar, replaces the track tags
+   (`Mp3TagMetadata::ApplyOverrides`) and verifies TITLE/TRACKNUMBER by readback instead of the whole-image
+   preservation comparison. ReplayGain slices the image measurement per track (peak is the image peak).
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total
    unknown) and `Conversion planning` (destinations checked out of the known total, with ETA); an early planning
    failure logs the phase as `[stopped]`.
@@ -784,6 +791,7 @@ The template and worker snapshots use the following groups. Leaf names below are
 | `Conversion.Playlists` | false | Write `<folder>.m3u8` in each output folder receiving audio |
 | `Conversion.LossySources` | skip | MP3 handling of lossy sources: `skip`, `copy` unchanged, or `transcode` (MP3 sources copied) |
 | `Conversion.ReplayGain` | off | MP3 ReplayGain tags measured from the source: `off` (copy source tags), `track`, or `album` (per source folder) |
+| `Conversion.SplitCueSheets` | false | Lossy targets: cut a single-file album with a matching `.cue` into tagged `NN - Title` tracks |
 | `Conversion.Presets` | `portable-mp3`, `phone-opus`, `apple-aac` | Named conversion bundles (`Target` plus optional `Mp3Quality`, `BitrateKbps`, `MaxArtworkSize`, `DownmixToStereo`, `ReplayGain`, `LossySources`); `--preset`/worker `preset` fills only unset run options; a file's object replaces the defaults as a whole |
 | `Repair.RepairCategories` | metadata fix; other categories off | Independent category defaults; runtime overrides are not persisted |
 | `Duplicates` | existing matching defaults | All seven duration, naming and partial-match settings; legacy size-percentage name still means duration |
@@ -833,8 +841,8 @@ no audio. Describes the source, not the output.
 `plannedPlaylists`, `installedPlaylists`, `upToDatePlaylists`},
 `upToDate[]` (relative sources kept in update mode), `skippedUnchangedDirectories[]` {`source` (relative
 directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: `counts.skippedByTagIssue`,
-`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`, `replayGain`, `maxArtworkSize` (0 = original artwork),
-`counts.copiedLossyAudio`, `copiedLossyAudio[]` (relative lossy sources copied as companions),
+`tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`, `replayGain`, `splitCueSheets`, `maxArtworkSize` (0 = original artwork),
+`counts.splitCueImages`, `counts.copiedLossyAudio`, `copiedLossyAudio[]` (relative lossy sources copied as companions),
 `files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
 (`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,
 `resources[]` {`status`, `resource`, `name`, `detail`, `fatal`}}. Resource statuses are

@@ -148,7 +148,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.9.0";
+	static constexpr const char* ConfigVersion = "1.10.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -180,6 +180,7 @@ struct AppSettingsJson
 	int ParallelJobs{ 0 }; // 0 automatic; 1-16 concurrent audio encodes
 	bool ContinueOnError{ false };
 	bool Playlists{ false }; // write <folder>.m3u8 in each converted output folder
+	bool SplitCueSheets{ false }; // lossy targets: split single-file albums into tracks by their .cue sheet
 	std::string LossySources{ "skip" }; // lossy targets: skip, copy or transcode lossy sources
 	std::string ReplayGain{ "off" }; // lossy targets: off, track or album ReplayGain 2.0 tags
 	// Named run defaults (convert --preset / worker preset); explicit run choices take precedence.

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <thread>
 #include "ConversionOptions.h"
+#include "CueSheet.h"
 #include "PreservationAudit.h"
 
 
@@ -46,6 +47,8 @@ public:
         _replayGainTags = std::move(tags);
         _computedReplayGain = true;
     }
+    // Encode only this cue-sheet track of the source image and write its track tags.
+    void SetSegment(CueSegment segment) { _segment = std::move(segment); }
 
     virtual ~MediaConversionTask() {}
 
@@ -66,6 +69,7 @@ protected:
     ProgressCallback _progressCallback;
     std::vector<std::pair<std::string, std::string>> _replayGainTags;
     bool _computedReplayGain{ false };
+    std::optional<CueSegment> _segment;
 
     int _status;
 };

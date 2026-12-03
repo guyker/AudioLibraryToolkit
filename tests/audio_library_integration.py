@@ -3782,6 +3782,62 @@ class ConversionTests(unittest.TestCase):
         result = self.convert("--replaygain", "track", target="flac", success=False)
         self.assertIn("--replaygain require --to mp3, opus or aac", result.stdout + result.stderr)
 
+    def test_split_cue_cuts_single_file_album_into_tagged_tracks(self):
+        album = self.source / "Image"
+        album.mkdir()
+        checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=9",
+                "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", "-metadata", "ALBUM=Image Album",
+                "-metadata", "TITLE=Whole image", album / "image.flac")
+        (album / "image.cue").write_text(
+            'REM DATE 2001\nPERFORMER "Cue Artist"\nTITLE "Cue Album"\nFILE "IMAGE.flac" WAVE\n'
+            '  TRACK 01 AUDIO\n    TITLE "Intro"\n    INDEX 01 00:00:00\n'
+            '  TRACK 02 AUDIO\n    TITLE "Two/Parts"\n    PERFORMER "Guest"\n    INDEX 01 00:03:00\n'
+            '  TRACK 03 AUDIO\n    TITLE "Outro"\n    INDEX 01 00:06:37\n', encoding="utf-8")
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+
+        self.convert("--split-cue", "--replaygain", "album", "--playlists")
+        destination = self.destination() / "Image"
+        expected = {"01 - Intro.mp3": ("Intro", "1/3", "Cue Artist", 3.0),
+                    "02 - TwoParts.mp3": ("Two/Parts", "2/3", "Guest", 3.0 + 37 / 75),
+                    "03 - Outro.mp3": ("Outro", "3/3", "Cue Artist", 3.0 - 37 / 75)}
+        self.assertEqual(sorted(p.name for p in destination.iterdir()),
+                         sorted([*expected, "Image.m3u8"]))
+        for name, (title, track, artist, duration) in expected.items():
+            probe = self.probe(destination / name)
+            tags = {k.upper(): v for k, v in probe["format"]["tags"].items()}
+            self.assertEqual((tags["TITLE"], tags["TRACK"], tags["ARTIST"], tags["ALBUM"]),
+                             (title, track, artist, "Cue Album"), name)
+            self.assertIn("REPLAYGAIN_ALBUM_GAIN", tags)
+            self.assertAlmostEqual(float(probe["format"]["duration"]), duration, delta=0.1, msg=name)
+        self.assertEqual((destination / "Image.m3u8").read_text(encoding="utf-8"),
+                         "#EXTM3U\n" + "".join(f"{name}\n" for name in sorted(expected)))
+        report = self.audit(self.destination())
+        self.assertEqual((report["status"], report["splitCueSheets"], report["counts"]["splitCueImages"]),
+                         ("completed", True, 1), report)
+        self.assertTrue(any(item["name"] == "cue-split" for entry in report["files"] for item in entry["resources"]))
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
+        result = run(ARGS.converter, "convert", self.source, "--output-dir", self.output, "--config", self.config,
+                     "--to", "mp3", "--split-cue", "--update",
+                     env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("all 4 destinations are up to date", result.stdout)
+
+        self.convert("--overwrite")
+        self.assertTrue((destination / "image.mp3").is_file())
+        self.assertTrue((destination / "image.cue").is_file())
+
+        for target, extension in (("opus", ".opus"), ("aac", ".m4a")):
+            with self.subTest(target=target):
+                self.convert("--split-cue", target=target)
+                track = self.destination(target) / "Image" / f"02 - TwoParts{extension}"
+                probe = self.probe(track)
+                tags = {k.upper(): v for k, v in {**probe["format"].get("tags", {}),
+                                                   **probe["streams"][0].get("tags", {})}.items()}
+                self.assertEqual((tags["TITLE"], tags["ARTIST"]), ("Two/Parts", "Guest"), tags)
+                self.assertAlmostEqual(float(probe["format"]["duration"]), 3.0 + 37 / 75, delta=0.1)
+                self.assertFalse((track.parent / "image.cue").exists())
+
     def test_opus_and_aac_targets_preserve_tags_pictures_and_loudness(self):
         source_pictures = self.picture_payloads(self.track)
         self.assertEqual(len(source_pictures), 2)

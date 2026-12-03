@@ -54,6 +54,7 @@ const std::string kConfigurationHelp =
     "  ParallelJobs (integer 0-16, default 0): concurrent audio encodes during conversion; 0 uses hardware threads, at most 8; convert --jobs overrides it.\n"
     "  ContinueOnError (bool, default false): record a failed file and convert the rest instead of stopping; convert --continue-on-error/--stop-on-error override it.\n"
     "  Playlists (bool, default false): write <folder>.m3u8 listing the converted audio of each output folder; convert --playlists/--no-playlists override it.\n"
+    "  SplitCueSheets (bool, default false): MP3/Opus/AAC output splits a single-file album (one audio file referenced by a .cue sheet) into tagged \"NN - Title\" tracks; convert --split-cue/--no-split-cue override it.\n"
     "  LossySources (skip|copy|transcode, default skip): MP3 output of lossy sources such as AAC, MP3 or Ogg; copy keeps them unchanged, transcode re-encodes them (same-codec sources are copied); convert --lossy-sources overrides it.\n"
     "  ReplayGain (off|track|album, default off): MP3 output: ReplayGain 2.0 tags (-18 LUFS reference) measured from the decoded source; album gain covers each source folder; convert --replaygain overrides it.\n"
     "  DecodeWorkers (integer >=0, default 0): separate full-decode worker cap; 0 uses at most 4 workers.\n"
@@ -154,6 +155,12 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     convert->add_flag_function("--no-playlists", [&options](std::int64_t) {
         options.conversion.playlists = false;
     }, "Do not write folder playlists, overriding Playlists.")->excludes("--playlists");
+    convert->add_flag_function("--split-cue", [&options](std::int64_t) {
+        options.conversion.splitCueSheets = true;
+    }, "MP3/Opus/AAC: split a single-file album into tracks using its .cue sheet. Defaults to SplitCueSheets.");
+    convert->add_flag_function("--no-split-cue", [&options](std::int64_t) {
+        options.conversion.splitCueSheets = false;
+    }, "Do not split cue-sheet albums, overriding SplitCueSheets.")->excludes("--split-cue");
     convert->add_option_function<std::string>("--lossy-sources", [&options](const std::string& value) {
         LossySourcePolicy policy{};
         ParseLossySourcePolicy(value, policy);

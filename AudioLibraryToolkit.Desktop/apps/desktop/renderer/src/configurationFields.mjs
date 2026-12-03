@@ -10,7 +10,7 @@ export const configurationGroups = {
   "Library & paths": ["OutDirectory", "MediaDirectoryList"],
   Scanning: ["Incremental", "ScanFlacMetadataArchives", "ScanTier", "CatalogExtensions",
     "AlbumsSplitThreshold", "JsonBatchTargetBytes", "RecursionDirectorySearchDepth"],
-  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain", "Presets"],
+  Conversion: ["MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain", "SplitCueSheets", "Presets"],
   Repair: ["RepairCategories"],
   Duplicates: [
     "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold",
@@ -147,6 +147,14 @@ export const configurationFields = {
       "track gain and peak. album: each file also gets album gain and peak for its source folder. Measured tags " +
       "replace any in the source. Updating keeps up-to-date files unchanged; replace all outputs to retag them. " +
       "A conversion can choose differently for one run.",
+  },
+  SplitCueSheets: {
+    control: "boolean",
+    help: "On: an MP3, Opus or AAC conversion cuts a single-file album (one audio file plus a .cue sheet that " +
+      "names it) into one file per track, named '01 - Title', tagged from the cue sheet and listed in the folder " +
+      "playlist; the .cue file is not copied. Sheets that cannot be read are reported and the album is converted " +
+      "as one file. Off (default): the image is converted as one file and the .cue is copied. FLAC conversions " +
+      "never split. A conversion can choose differently for one run.",
   },
   Presets: {
     control: "json",

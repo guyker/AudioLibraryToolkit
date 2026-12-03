@@ -1,5 +1,5 @@
 {
-  "Version": "1.9.0",
+  "Version": "1.10.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -35,6 +35,9 @@
     "ContinueOnError": false,
     // true writes <folder name>.m3u8 (UTF-8, relative entries) in each output folder with converted audio.
     "Playlists": false,
+    // Lossy targets: split a single-file album (one audio file plus a .cue sheet referencing it) into tagged tracks
+    // named "NN - Title"; the image and its cue sheet are not copied. FLAC output keeps the image and cue unchanged.
+    "SplitCueSheets": false,
     // MP3, Opus and AAC output of lossy sources (for example AAC, MP3, Ogg): skip, copy unchanged, or transcode
     // (sources already in the target codec are copied, never re-encoded).
     "LossySources": "skip",

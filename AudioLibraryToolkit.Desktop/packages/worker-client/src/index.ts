@@ -108,6 +108,8 @@ export interface WorkerOperationParameters {
   /** Convert: record a failed file and convert the rest instead of stopping. */
   continueOnError?: boolean;
   playlists?: boolean;
+  /** Convert to MP3, Opus or AAC: cut single-file albums described by a .cue sheet into tracks. */
+  splitCueSheets?: boolean;
   lossySources?: "skip" | "copy" | "transcode";
   replayGain?: "off" | "track" | "album";
   /** Convert: a configured `Conversion.Presets` name; fills only the options this request omits. */

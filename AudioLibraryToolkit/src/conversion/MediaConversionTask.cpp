@@ -34,6 +34,7 @@
 #include "FFmpegRuntime.h"
 #include "PlatformUtils.h"
 #include "FlacMetadata.h"
+#include "JsonUtils.h"
 #include "MediaTrack.h"
 #include "Mp3TagMetadata.h"
 #include "RunLogging.h"
@@ -808,10 +809,39 @@ int MediaConversionTask::ConvertFile()
 
     spdlog::debug("Processing: {}", CommonUtils::path_to_utf8(_sourcePath));
     _failureType = "AUDIO";
-    const auto arguments = conversionArguments(_options, metadata);
+    // Cue tracks: trim the audio (pictures keep their single frame) and drop the image's chapters.
+    const auto segmentArguments = [&](std::vector<std::string> arguments) {
+        if (!_segment) return arguments;
+        auto trim = fmt::format("atrim=start={:.6f}", _segment->start);
+        if (_segment->end) trim += fmt::format(":end={:.6f}", *_segment->end);
+        trim += ",asetpts=PTS-STARTPTS";
+        for (std::size_t index = 0; index + 1 < arguments.size(); ++index) {
+            if (arguments[index] == "-map_chapters") arguments[index + 1] = "-1";
+        }
+        const auto filter = std::find(arguments.begin(), arguments.end(), "-af");
+        if (filter != arguments.end() && filter + 1 != arguments.end()) *(filter + 1) = trim + "," + *(filter + 1);
+        else {
+            const auto codec = std::find(arguments.begin(), arguments.end(), "-c:a");
+            arguments.insert(codec, { "-af", trim });
+        }
+        return arguments;
+    };
+    const auto arguments = segmentArguments(conversionArguments(_options, metadata));
+    // A cue track lasts until the next track's start, the last one until the end of the image.
+    std::optional<double> expectedDuration = metadata.format.duration;
+    if (_segment) {
+        if (_segment->end) expectedDuration = *_segment->end - _segment->start;
+        else if (expectedDuration) expectedDuration = *expectedDuration - _segment->start;
+        if (expectedDuration && *expectedDuration <= 0) {
+            spdlog::error("Cue track starts after the end of '{}'.", CommonUtils::path_to_utf8(_sourcePath));
+            if (preparedInput) removeTemporary(temporaryInputPath(_targetTMPPath));
+            _status = -1;
+            return _status;
+        }
+    }
     if (_progressCallback) _progressCallback(std::nullopt, "Starting encoder");
     const int result = runFFmpeg(executable, preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath,
-        _targetTMPPath, false, arguments, _sourcePath, metadata.format.duration, _progressCallback);
+        _targetTMPPath, false, arguments, _sourcePath, expectedDuration, _progressCallback);
     if (preparedInput) {
         removeTemporary(temporaryInputPath(_targetTMPPath));
     }
@@ -842,7 +872,7 @@ int MediaConversionTask::ConvertFile()
             *audio->codec_name != AudioTargetCodec(_options.target) ||
             parseInteger(audio->sample_rate) != expectedRate || audio->channels != expectedChannels ||
             !output.format.duration || *output.format.duration <= 0 ||
-            (metadata.format.duration && std::abs(*metadata.format.duration - *output.format.duration) > 0.15)) {
+            (expectedDuration && std::abs(*expectedDuration - *output.format.duration) > 0.15)) {
             spdlog::error("{} output verification failed for '{}'.", AudioTargetName(_options.target),
                 CommonUtils::path_to_utf8(_targetTMPPath));
             removeTemporary(_targetTMPPath);
@@ -892,6 +922,46 @@ int MediaConversionTask::ConvertFile()
             _status = -1;
             return _status;
         }
+        if (_segment && !Mp3TagMetadata::ApplyOverrides(_targetTMPPath, _segment->tags, tagError)) {
+            spdlog::error("Cannot write cue track tags for '{}': {}", CommonUtils::path_to_utf8(_targetPath), tagError);
+            _audit = {};
+            _audit.ok = false;
+            _audit.entries.push_back({ PreservationAudit::Status::NotVerified, "tags", "cue track tags", tagError, true });
+            removeTemporary(_targetTMPPath);
+            _status = -1;
+            return _status;
+        }
+    }
+    if (_segment) {
+        // A cue track has its own tags by design, so the whole-image comparison does not apply;
+        // the written track tags are read back instead.
+        Mp3TagMetadata::TagMap written;
+        std::string readError;
+        _audit = {};
+        bool matches = Mp3TagMetadata::Read(_targetTMPPath, written, readError);
+        for (const auto& [key, value] : _segment->tags) {
+            if (!matches) break;
+            // Containers may normalise other values (dates, genres, disc numbers); these identify the track.
+            if (key != "TITLE" && key != "TRACKNUMBER") continue;
+            const auto found = std::find_if(written.begin(), written.end(), [&](const auto& entry) {
+                return JsonUtils::caseInsensitiveEquals(entry.first.c_str(), key.c_str());
+            });
+            matches = found != written.end() && !found->second.empty() && found->second.front() == value;
+            if (!matches) readError = "tag " + key + " was not written";
+        }
+        if (!matches) {
+            spdlog::error("Cue track tag verification failed for '{}': {}", CommonUtils::path_to_utf8(_targetPath), readError);
+            _audit.ok = false;
+            _audit.entries.push_back({ PreservationAudit::Status::NotVerified, "tags", "cue track tags", readError, true });
+            removeTemporary(_targetTMPPath);
+            _status = -1;
+            return _status;
+        }
+        _audit.entries.push_back({ PreservationAudit::Status::Normalized, "tags", "cue-split",
+            fmt::format("track cut from the album image at {:.2f} s using '{}'; its tags come from the cue sheet",
+                _segment->start, CommonUtils::path_to_utf8(_segment->cueSheet.filename())), false });
+        _status = 0;
+        return _status;
     }
     const bool verifiedArchive = _preserveOriginalMetadata &&
         FlacMetadata::Verify(_sourcePath, sidecarPath(_targetTMPPath, _options.sidecarFormat), _options.sidecarFormat);

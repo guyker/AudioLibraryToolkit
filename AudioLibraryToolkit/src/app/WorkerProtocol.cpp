@@ -257,6 +257,11 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             if (!getBool(params, "playlists", playlists, error)) return false;
             options.conversion.playlists = playlists;
         }
+        if (params.HasMember("splitCueSheets")) {
+            bool splitCueSheets = false;
+            if (!getBool(params, "splitCueSheets", splitCueSheets, error)) return false;
+            options.conversion.splitCueSheets = splitCueSheets;
+        }
         if (params.HasMember("lossySources")) {
             std::string policyName;
             LossySourcePolicy policy{};

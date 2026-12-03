@@ -198,6 +198,7 @@ function operationParameters(
           ? { tagIssueResolutions }
           : {}),
         ...(isLossyTarget(options.target) ? { downmixToStereo: options.downmixToStereo === true } : {}),
+        ...(isLossyTarget(options.target) ? { splitCueSheets: options.splitCueSheets === true } : {}),
         overwrite: options.existingOutput === "replace",
         update: options.existingOutput === "update",
         jobs: Number(options.convertJobs),
@@ -286,6 +287,7 @@ export function App() {
     convertJobs: 0,
     continueOnError: false,
     playlists: false,
+    splitCueSheets: false,
     lossySources: "skip",
     maxArtworkSize: 0,
     replayGain: "off",
@@ -710,12 +712,14 @@ export function App() {
     const convertJobs = configurationValue(configuration, "ParallelJobs");
     const continueOnError = configurationValue(configuration, "ContinueOnError");
     const playlists = configurationValue(configuration, "Playlists");
+    const splitCueSheets = configurationValue(configuration, "SplitCueSheets");
     setConversionPreset("");
     setOptions((current) => ({ ...current,
       ...configuredConvertDefaults(configuration),
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
       ...(typeof continueOnError === "boolean" ? { continueOnError } : {}),
       ...(typeof playlists === "boolean" ? { playlists } : {}),
+      ...(typeof splitCueSheets === "boolean" ? { splitCueSheets } : {}),
       ...(typeof tier === "string" ? { tier } : {}),
       ...(typeof archive === "boolean" ? { archiveFlacMetadata: archive } : {}),
     }));
@@ -933,6 +937,7 @@ export function App() {
               (isLossyTarget(options.target) ? `Lossy sources: ${options.lossySources === "copy" ? "copy unchanged" : options.lossySources === "transcode" ? `transcode (${targetNames[options.target as ConvertTarget]} sources copied)` : "skip"}\n` : "") +
               (options.target === "opus" || options.target === "aac" ? `Bitrate: ${options.target === "opus" ? options.opusBitrate : options.aacBitrate} kbit/s\n` : "") +
               (isLossyTarget(options.target) ? `ReplayGain: ${options.replayGain === "album" ? "track and album tags" : options.replayGain === "track" ? "track tags" : "off (source tags copied)"}\n` : "") +
+              (isLossyTarget(options.target) ? `Cue sheets: ${options.splitCueSheets === true ? "split single-file albums into tracks" : "copy unchanged"}\n` : "") +
               (options.target === "mp3" ? `Embedded artwork: ${Number(options.maxArtworkSize) > 0 ? `resize to fit ${options.maxArtworkSize} px` : "keep original"}\n` : "") +
               "\n"
             : "") +
@@ -1693,6 +1698,7 @@ export function App() {
                       </select>
                     </label>
                   )}
+                  {isLossyTarget(options.target) && <CheckField label="Split single-file albums by their cue sheet" checked={options.splitCueSheets === true} onChange={(value) => setOption("splitCueSheets", value)} />}
                   {isLossyTarget(options.target) && <CheckField label="Allow multichannel downmix to stereo" checked={options.downmixToStereo === true} onChange={(value) => setOption("downmixToStereo", value)} />}
                   <label className="field">
                     <span>Existing output files</span>

@@ -7,7 +7,7 @@ import { configurationFields, configurationGroups } from "../renderer/src/config
 // here and to the Settings pages with help text, which is what this list guards.
 const backendSettings = [
   "OutDirectory", "MediaDirectoryList", "Incremental", "ScanFlacMetadataArchives", "ScanTier",
-  "CatalogExtensions", "MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain", "Presets", "RepairCategories",
+  "CatalogExtensions", "MetadataSidecars", "TagIssueResolution", "ParallelJobs", "ContinueOnError", "Playlists", "LossySources", "ReplayGain", "SplitCueSheets", "Presets", "RepairCategories",
   "MinMatchingTracksForDuplicate", "SizeMatchPercentageThreshold", "DuplicateDurationToleranceSeconds",
   "DuplicateFuzzyNames", "DuplicateStripEditionText", "DuplicatePartialMatches", "DuplicatePartialMinCoverage",
   "UseAsyncMetadataReads", "MetadataScanMaxThreads", "DecodeWorkers",

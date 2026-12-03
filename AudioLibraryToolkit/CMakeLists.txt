@@ -24,6 +24,7 @@ add_library(AudioLibraryToolkitCore STATIC
     src/catalog/MediaRecordJson.cpp
     src/common/CommonUtils.cpp
     src/common/JsonUtils.cpp
+    src/conversion/CueSheet.cpp
     src/conversion/FolderConvert.cpp
     src/conversion/MediaConversionAsyncTask.cpp
     src/conversion/MediaConversionTask.cpp

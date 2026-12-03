@@ -5,8 +5,10 @@
 #include <string_view>
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <vector>
 #include "ConversionOptions.h"
+#include "CueSheet.h"
 
 namespace fs = std::filesystem;
 namespace RunLogging { class PhaseProgress; }
@@ -30,6 +32,8 @@ struct PlannedFileConversion {
     fs::path temporary;
     // Update mode: an outdated destination (or stale sidecar) is replaced for this file only.
     bool replace{ false };
+    // A track cut from a single-file album image by its cue sheet (SplitCueSheets).
+    std::optional<CueSegment> segment{};
 };
 
 // A generated per-folder playlist; file.source is the album source folder.
@@ -61,6 +65,9 @@ struct FolderConversionPlan {
     bool continueOnError{ false };
     std::size_t workers{ 1 };
     bool playlists{ false };
+    bool splitCueSheets{ false };
+    // Images split into tracks, with their cue sheets.
+    std::vector<std::pair<fs::path, fs::path>> splitImages;
     LossySourcePolicy lossySources{ LossySourcePolicy::Skip };
     ReplayGainMode replayGain{ ReplayGainMode::Off };
     ConversionOptions options;

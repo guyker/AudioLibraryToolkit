@@ -242,6 +242,43 @@ bool retagEncodedOutput(const std::filesystem::path& temporaryMp3,
 }
 }
 
+bool Mp3TagMetadata::ApplyOverrides(const std::filesystem::path& temporaryOutput, const OverrideTags& overrides,
+    std::string& error)
+{
+    ensureTagLibLogListener();
+    TagLib::PropertyMap properties;
+    std::string utf8Path;
+    const auto name = tagLibFileName(temporaryOutput, utf8Path);
+    if (isMp3Output(temporaryOutput)) {
+        TagLib::MPEG::File file(name, false, TagLib::MPEG::Properties::Fast);
+        if (!file.isValid()) {
+            error = "TagLib could not open the temporary MP3 for tag writing.";
+            return false;
+        }
+        if (const auto* tag = file.ID3v2Tag()) properties = tag->properties();
+    }
+    else {
+        TagLib::FileRef file(name, false);
+        if (file.isNull()) {
+            error = "TagLib could not open the temporary output for tag writing.";
+            return false;
+        }
+        properties = file.properties();
+    }
+    // Whole-image cue data and track counts would describe the album image, not this track.
+    std::vector<TagLib::String> stale;
+    for (auto property = properties.begin(); property != properties.end(); ++property) {
+        const auto key = property->first.upper();
+        if (key.startsWith("CUE") || key == "TRACKTOTAL" || key == "TOTALTRACKS") stale.push_back(property->first);
+    }
+    for (const auto& key : stale) properties.erase(key);
+    for (const auto& [key, value] : overrides) {
+        properties.replace(TagLib::String(key, TagLib::String::UTF8),
+            TagLib::StringList(TagLib::String(value, TagLib::String::UTF8)));
+    }
+    return writeProperties(temporaryOutput, properties, error);
+}
+
 bool Mp3TagMetadata::WriteFromSource(const std::filesystem::path& sourcePath,
     const std::filesystem::path& temporaryMp3, const Mp3TagIssues::Resolutions& resolutions,
     std::string& error, const ReplayGainTags* replayGain)

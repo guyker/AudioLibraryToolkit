@@ -212,6 +212,8 @@ struct ConversionOptions
     // left the target to the preset (CLI without --to, worker without target).
     std::string preset{};
     bool targetSpecified{ true };
+    // Unset uses Conversion.SplitCueSheets: split single-file cue images into tracks (lossy targets only).
+    std::optional<bool> splitCueSheets{};
 };
 
 // Named run defaults from Conversion.Presets. Unset members leave the configured defaults in place.

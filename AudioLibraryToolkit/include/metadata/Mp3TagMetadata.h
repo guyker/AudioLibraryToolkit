@@ -18,6 +18,9 @@ using ReplayGainTags = std::vector<std::pair<std::string, std::string>>;
 bool WriteFromSource(const std::filesystem::path& source,
     const std::filesystem::path& temporaryMp3, const Mp3TagIssues::Resolutions& resolutions,
     std::string& error, const ReplayGainTags* replayGain = nullptr);
+// Replaces these tags in an encoded output (pictures kept) and drops whole-image cue and track-count tags.
+using OverrideTags = std::vector<std::pair<std::string, std::string>>;
+bool ApplyOverrides(const std::filesystem::path& temporaryOutput, const OverrideTags& overrides, std::string& error);
 // TagLib's unified properties of any supported source; readable is false when TagLib cannot open it.
 bool ReadSourceProperties(const std::filesystem::path& source, TagMap& tags, bool& readable,
     std::string& error);

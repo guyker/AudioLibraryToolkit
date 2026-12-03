@@ -128,7 +128,7 @@ After upgrading, run the installed `bin/migrate_config.py` to merge the shipped 
 config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
 Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
 value. Version `1.2.0` relocates known flat fields into the groups, migrates the encoder alias and removes the unused
-quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`; `1.6.0` adds `Tools.FFmpeg.Mp3.MaxArtworkSize` and `ArtworkJpegQuality`; `1.7.0` adds `Conversion.ReplayGain`. `1.8.0` adds the `Tools.FFmpeg.Opus`/`Aac` profiles and the `ConvertToOpus`/`ConvertToAac` sidecar policies; `1.9.0` adds `Conversion.Presets`. The version advances only with a successful, revision-checked replacement and backup (K-082).
+quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`; `1.6.0` adds `Tools.FFmpeg.Mp3.MaxArtworkSize` and `ArtworkJpegQuality`; `1.7.0` adds `Conversion.ReplayGain`. `1.8.0` adds the `Tools.FFmpeg.Opus`/`Aac` profiles and the `ConvertToOpus`/`ConvertToAac` sidecar policies; `1.9.0` adds `Conversion.Presets`; `1.10.0` adds `Conversion.SplitCueSheets`. The version advances only with a successful, revision-checked replacement and backup (K-082).
 An invalid or newer file is not downgraded. Normal startup does not migrate files.
 
 ## Entry points

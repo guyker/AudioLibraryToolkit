@@ -102,7 +102,7 @@ def main(executable):
         run("--config", explicit, success=False)
         assert list(library.iterdir()) == [explicit] and explicit.read_bytes() == original
 
-        for invalid in [b'{"Version":"10.0.0"}', b'{"Version":"1.10.0"}', b'{"Version":"invalid"}',
+        for invalid in [b'{"Version":"10.0.0"}', b'{"Version":"1.99.0"}', b'{"Version":"invalid"}',
                         b'{"Version":3}', b'{"LogLevel":99}',
                         b'{"RepairCategories":{"container":"fix"}}', b'{"MetadataSidecars":[]}',
                         b'{"Custom":{"x":1,"x":2}}', b'{"Version":']:

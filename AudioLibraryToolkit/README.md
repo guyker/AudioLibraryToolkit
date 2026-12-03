@@ -371,6 +371,7 @@ The unused quality-metrics setting has been removed. `Conversion.ParallelJobs` (
 `Conversion.Playlists` (default `false`) writes a per-folder `.m3u8` playlist.
 `Conversion.LossySources` (`skip`, `copy` or `transcode`; default `skip`) selects how MP3 conversion treats lossy sources.
 `Conversion.ReplayGain` (`off`, `track` or `album`; default `off`) measures ReplayGain tags from the source for lossy targets.
+`Conversion.SplitCueSheets` (default `false`) splits single-file albums described by a `.cue` sheet for lossy targets.
 `Conversion.Presets` names reusable conversion bundles for `--preset` (see Conversion presets).
 
 **After a toolkit upgrade**, run the installed script as the user whose settings you want to migrate:
@@ -594,7 +595,12 @@ either side are then scaled to fit (aspect ratio kept; PNG stays PNG, others bec
 and reported as `Normalized` in the audit; smaller pictures stay byte-identical. `Conversion.ReplayGain` (or
 `--replaygain off|track|album`) measures each source's loudness (ReplayGain 2.0, -18 LUFS reference) and writes
 track tags, plus album tags per source folder in `album` mode, replacing any source ReplayGain/R128 tags; `off`
-copies source tags. `--update` does not retag up-to-date files; use `--overwrite` to retag them. Tags of non-FLAC sources are read through
+copies source tags. `--update` does not retag up-to-date files; use `--overwrite` to retag them.
+`Conversion.SplitCueSheets` (or `--split-cue`/`--no-split-cue`) cuts a single-file album - one audio file named by
+the `FILE` line of a `.cue` sheet in the same folder - into one output per track named `NN - Title`, tagged from the
+cue sheet (title, performer, album, date, genre, disc, track n/total; artwork kept) and listed in the folder playlist;
+the `.cue` is not copied and no metadata sidecar is written for the tracks. A sheet that cannot be parsed or matched
+is logged and the album is converted as one file. FLAC output never splits. Tags of non-FLAC sources are read through
 TagLib; `.flac-metadata` sidecars apply only to FLAC sources. The default `--to flac` and legacy menu retain their
 existing FLAC conversion behavior.
 

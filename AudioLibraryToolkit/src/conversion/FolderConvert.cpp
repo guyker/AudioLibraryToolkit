@@ -260,6 +260,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     if (IsLossyTarget(plan.options.target)) {
         text("lossySources", LossySourcePolicyName(plan.lossySources));
         text("replayGain", ReplayGainModeName(plan.replayGain));
+        writer.Key("splitCueSheets"); writer.Bool(plan.splitCueSheets);
         if (plan.options.target == AudioTarget::Mp3) {
             writer.Key("maxArtworkSize"); writer.Int(plan.options.ffmpeg.Mp3.MaxArtworkSize);
         }
@@ -280,6 +281,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("upToDatePlaylists"); writer.Uint64(plan.upToDatePlaylists.size());
     writer.Key("skippedAudio"); writer.Uint64(plan.skippedAudio.size());
     writer.Key("copiedLossyAudio"); writer.Uint64(plan.lossyCopies.size());
+    writer.Key("splitCueImages"); writer.Uint64(plan.splitImages.size());
     writer.Key("plannedDirectories"); writer.Uint64(plan.directories.size());
     writer.Key("skippedUnchangedDirectories"); writer.Uint64(plan.skippedDirectories.size());
     writer.Key("skippedByTagIssue"); writer.Uint64(plan.tagIssueSkipped.size());
@@ -339,7 +341,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
             text("errorType", entry.errorType);
         }
         const bool audio = std::string_view(entry.kind) == "audio";
-        if (audio && plan.options.sidecarFormat != MetadataSidecarFormat::None &&
+        if (audio && !entry.file->segment && plan.options.sidecarFormat != MetadataSidecarFormat::None &&
             FlacMetadata::AppliesTo(entry.file->source, plan.options)) {
             const auto archive = FlacMetadata::SidecarPath(
                 entry.file->target.lexically_relative(plan.output), plan.options.sidecarFormat);
@@ -640,6 +642,8 @@ int FolderConvert::PrepareConversion(
         options.replayGain = configured;
     }
     plan.replayGain = IsLossyTarget(options.target) ? *options.replayGain : ReplayGainMode::Off;
+    plan.splitCueSheets = IsLossyTarget(options.target) &&
+        options.splitCueSheets.value_or(AppSettingsJson::AppSetting()->SplitCueSheets);
     if (options.bitrate != -1 && options.target != AudioTarget::Opus && options.target != AudioTarget::Aac) {
         spdlog::error("A bitrate applies only to Opus and AAC output.");
         return -1;
@@ -929,6 +933,46 @@ int FolderConvert::PrepareConversion(
         });
     }
 
+    // Cue splitting: map each single-file album image to its sheet; the split sheet is not copied.
+    std::map<fs::path, std::pair<fs::path, CueSheet>> cueImages;
+    if (plan.splitCueSheets) {
+        std::map<fs::path, std::vector<fs::path>> audioByFolder;
+        for (const auto& entry : audio) audioByFolder[entry.path().parent_path()].push_back(entry.path());
+        std::map<fs::path, std::vector<std::pair<fs::path, CueSheet>>> sheetsByImage;
+        for (const auto& entry : companions) {
+            if (MediaTrack::FileExtension(entry.path()) != u8".cue") continue;
+            const auto cueName = CommonUtils::path_to_utf8(entry.path());
+            CueSheet sheet;
+            std::string error;
+            if (!CueSheetParser::Parse(entry.path(), sheet, error)) {
+                spdlog::warn("Cue sheet not split ({}): '{}'.", error, cueName);
+                continue;
+            }
+            const auto folder = audioByFolder.find(entry.path().parent_path());
+            const auto image = folder == audioByFolder.end() ? std::nullopt :
+                CueSheetParser::ResolveAudio(sheet, folder->second);
+            if (!image) {
+                spdlog::warn("Cue sheet not split: its audio file '{}' is not a converted file in the same folder: '{}'.",
+                    sheet.file, cueName);
+                continue;
+            }
+            sheetsByImage[*image].emplace_back(entry.path(), std::move(sheet));
+        }
+        for (auto& [image, sheets] : sheetsByImage) {
+            if (sheets.size() > 1) {
+                spdlog::warn("Cue sheets not split: {} sheets reference '{}'; it is converted as one file.",
+                    sheets.size(), CommonUtils::path_to_utf8(image));
+                continue;
+            }
+            plan.splitImages.emplace_back(image, sheets.front().first);
+            cueImages.emplace(image, std::move(sheets.front()));
+        }
+        std::erase_if(companions, [&](const fs::directory_entry& entry) {
+            return std::any_of(plan.splitImages.begin(), plan.splitImages.end(),
+                [&](const auto& split) { return split.second == entry.path(); });
+        });
+    }
+
     plan.audio.reserve(audio.size());
     std::set<fs::path, CaseInsensitivePathLess> plannedTargets;
     plannedTargets.insert(fs::weakly_canonical(outputRoot / auditFilename, ec));
@@ -1013,6 +1057,29 @@ int FolderConvert::PrepareConversion(
         if (canonicalSource == canonicalTarget) {
             spdlog::error("Refusing to overwrite a source file: {}", CommonUtils::path_to_utf8(source));
             return -1;
+        }
+        if (const auto cue = cueImages.find(source); cue != cueImages.end()) {
+            const auto& [cuePath, sheet] = cue->second;
+            const auto segments = CueSheetParser::Segments(sheet, cuePath);
+            for (std::size_t index = 0; index < segments.size(); ++index) {
+                fs::path trackTarget = target.parent_path() /
+                    CommonUtils::path_from_utf8(CueSheetParser::TrackFileStem(sheet, index));
+                trackTarget += AudioTargetExtension(options.target);
+                bool existed = false;
+                if (!preflight(trackTarget, source, existed)) return -1;
+                if (plan.playlists) playlistTracks[trackTarget.parent_path()].push_back({ source, trackTarget });
+                bool replace = false;
+                if (plan.update && existed) {
+                    if (isUpToDate(source, trackTarget, false) && isUpToDate(cuePath, trackTarget, false)) {
+                        plan.upToDateAudio.push_back(source);
+                        continue;
+                    }
+                    replace = true;
+                }
+                plan.audio.push_back({ source, trackTarget,
+                    makeTemporaryOutputPath(trackTarget, ++nextTemporaryId), replace, segments[index] });
+            }
+            continue;
         }
         const bool wantsSidecar = options.sidecarFormat != MetadataSidecarFormat::None &&
             FlacMetadata::AppliesTo(source, options);
@@ -1398,28 +1465,48 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         BoundedTaskRunner::ForEach(folderList.size(), measureWorkers, [&](std::size_t folderIndex) {
             if (stopRequested) return;
             const auto& [folder, measurement] = *folderList[folderIndex];
+            // Each source is decoded once: a split album image serves all its tracks.
+            std::map<fs::path, LoudnessMeasurement> measured;
             std::vector<LoudnessMeasurement> tracks(measurement.audioIndexes.size());
             std::string error;
             fs::path failedSource;
-            for (std::size_t track = 0; track < tracks.size() && error.empty(); ++track) {
-                const auto& source = plan.audio[measurement.audioIndexes[track]].source;
-                if (!DecodeAnalyzer::MeasureLoudness(source, tracks[track], error)) failedSource = source;
+            const auto measure = [&](const fs::path& source) -> const LoudnessMeasurement* {
+                if (const auto found = measured.find(source); found != measured.end()) return &found->second;
+                LoudnessMeasurement whole;
+                if (!DecodeAnalyzer::MeasureLoudness(source, whole, error)) {
+                    failedSource = source;
+                    return nullptr;
+                }
+                return &measured.emplace(source, std::move(whole)).first->second;
+            };
+            for (std::size_t track = 0; track < tracks.size(); ++track) {
+                const auto& conversion = plan.audio[measurement.audioIndexes[track]];
+                const auto* whole = measure(conversion.source);
+                if (!whole) break;
+                if (!conversion.segment) {
+                    tracks[track] = *whole;
+                    continue;
+                }
+                // Gating blocks start every 100 ms and last 400 ms; keep those inside the track.
+                const auto& segment = *conversion.segment;
+                for (std::size_t block = 0; block < whole->blocks.size(); ++block) {
+                    const double start = block * 0.1;
+                    if (start + 1e-9 >= segment.start && (!segment.end || start + 0.4 <= *segment.end + 1e-9)) {
+                        tracks[track].blocks.push_back(whole->blocks[block]);
+                    }
+                }
+                // The sample peak is known only for the whole image (an upper bound for the track).
+                tracks[track].peak = whole->peak;
             }
             std::vector<double> albumBlocks;
             double albumPeak = 0;
             if (error.empty() && plan.replayGain == ReplayGainMode::Album) {
                 for (const auto& source : measurement.upToDate) {
-                    LoudnessMeasurement sibling;
-                    if (!DecodeAnalyzer::MeasureLoudness(source, sibling, error)) {
-                        failedSource = source;
-                        break;
-                    }
-                    albumBlocks.insert(albumBlocks.end(), sibling.blocks.begin(), sibling.blocks.end());
-                    albumPeak = std::max(albumPeak, sibling.peak);
+                    if (!measure(source)) break;
                 }
-                for (const auto& track : tracks) {
-                    albumBlocks.insert(albumBlocks.end(), track.blocks.begin(), track.blocks.end());
-                    albumPeak = std::max(albumPeak, track.peak);
+                for (const auto& [source, whole] : measured) {
+                    albumBlocks.insert(albumBlocks.end(), whole.blocks.begin(), whole.blocks.end());
+                    albumPeak = std::max(albumPeak, whole.peak);
                 }
             }
             if (!error.empty()) {
@@ -1460,6 +1547,12 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         if (!firstFailure.empty()) return finish(firstFailure);
     }
     fs::path currentAlbumFolder;
+    // Split tracks carry no metadata sidecar: the image's archive describes the whole album.
+    const auto segmentOptions = [&](const PlannedFileConversion& conversion) {
+        auto options = plan.options;
+        if (conversion.segment) options.sidecarFormat = MetadataSidecarFormat::None;
+        return options;
+    };
     BoundedTaskRunner::ForEach(plan.audio.size(), workers, [&](std::size_t index) {
         if (stopRequested) return;
         if (files[index].status == "failed") return;
@@ -1485,7 +1578,8 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             auto task = std::make_shared<MediaConversionTask>(
                 conversion.source, anchoredOutputPath(relativeTarget, plan.output),
                 anchoredOutputPath(relativeTemporary, plan.output),
-                plan.overwrite || conversion.replace, plan.options, ffmpegExecutable);
+                plan.overwrite || conversion.replace, segmentOptions(conversion), ffmpegExecutable);
+            if (conversion.segment) task->SetSegment(*conversion.segment);
             if (replayGainTags[index]) task->SetReplayGain(*replayGainTags[index]);
             const std::size_t trackNumber = index + 1;
             const auto trackLabel = fmt::format("Track {}/{} ", trackNumber, plan.audio.size());
@@ -1677,7 +1771,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             spdlog::error("Expected installed output is missing: {}", CommonUtils::path_to_utf8(record.file->target));
             return finish("INCOMPLETE");
         }
-        if (std::string_view(record.kind) == "audio" &&
+        if (std::string_view(record.kind) == "audio" && !record.file->segment &&
             plan.options.sidecarFormat != MetadataSidecarFormat::None &&
             FlacMetadata::AppliesTo(record.file->source, plan.options)) {
             const auto sidecar = anchoredOutputPath(

@@ -229,7 +229,7 @@ constexpr ConfigFieldGroup configFieldGroups[] {
     { "ScanFlacMetadataArchives", "Scan" }, { "RecursionDirectorySearchDepth", "Scan" },
     { "AlbumsSplitThreshold", "Scan" }, { "JsonBatchTargetBytes", "Scan" },
     { "MetadataSidecars", "Conversion" }, { "TagIssueResolution", "Conversion" },
-    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" }, { "LossySources", "Conversion" }, { "ReplayGain", "Conversion" }, { "Presets", "Conversion" },
+    { "ParallelJobs", "Conversion" }, { "ContinueOnError", "Conversion" }, { "Playlists", "Conversion" }, { "SplitCueSheets", "Conversion" }, { "LossySources", "Conversion" }, { "ReplayGain", "Conversion" }, { "Presets", "Conversion" },
     { "RepairCategories", "Repair" },
     { "MinMatchingTracksForDuplicate", "Duplicates" }, { "SizeMatchPercentageThreshold", "Duplicates" },
     { "DuplicateDurationToleranceSeconds", "Duplicates" }, { "DuplicateFuzzyNames", "Duplicates" },
@@ -1673,6 +1673,7 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("ParallelJobs", ParallelJobs, allocator);
     doc.AddMember("ContinueOnError", ContinueOnError, allocator);
     doc.AddMember("Playlists", Playlists, allocator);
+    doc.AddMember("SplitCueSheets", SplitCueSheets, allocator);
     doc.AddMember("LossySources", rapidjson::Value(LossySources.c_str(), allocator), allocator);
     doc.AddMember("ReplayGain", rapidjson::Value(ReplayGain.c_str(), allocator), allocator);
     rapidjson::Value presetsObj(rapidjson::kObjectType);
@@ -1895,6 +1896,10 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
         spdlog::error("Playlists must be true or false.");
         return false;
     }
+    if (doc.HasMember("SplitCueSheets") && !doc["SplitCueSheets"].IsBool()) {
+        spdlog::error("SplitCueSheets must be true or false.");
+        return false;
+    }
     if (doc.HasMember("LossySources")) {
         LossySourcePolicy policy;
         if (!doc["LossySources"].IsString() || !ParseLossySourcePolicy(doc["LossySources"].GetString(), policy)) {
@@ -2080,6 +2085,9 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
     }
     if (doc.HasMember("Playlists")) {
         Playlists = doc["Playlists"].GetBool();
+    }
+    if (doc.HasMember("SplitCueSheets")) {
+        SplitCueSheets = doc["SplitCueSheets"].GetBool();
     }
     if (doc.HasMember("LossySources")) {
         LossySources = doc["LossySources"].GetString();

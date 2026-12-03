@@ -10,7 +10,7 @@ function installBridge(profiles, repeatedSources = false) {
   let operationResult;
   let operationEvent;
   let snapshot = { path: "generated-config.json", revision: "fixture", exists: true, configuration: {
-    Version: "1.9.0",
+    Version: "1.10.0",
     Library: { OutDirectory: "C:\\generated-output", MediaDirectoryList: [
       { mediaPath: "C:\\fixture\\First", mediaName: "First", isActive: true },
       { mediaPath: "C:\\fixture\\Second", mediaName: "Second", isActive: false, custom: 7 },

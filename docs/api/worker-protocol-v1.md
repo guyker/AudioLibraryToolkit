@@ -46,6 +46,8 @@ older ones; it cannot be combined with `overwrite`. `jobs` sets concurrent encod
 `playlists` writes a `<folder>.m3u8` per output folder and defaults to `Playlists`.
 `lossySources` (`skip`|`copy`|`transcode`, lossy targets only; invalid values are rejected) defaults to `LossySources`.
 `replayGain` (`off`|`track`|`album`, lossy targets only; invalid values are rejected) defaults to `ReplayGain`.
+`splitCueSheets` (bool) cuts single-file albums with a matching `.cue` sheet into tracks for lossy targets; it
+defaults to `SplitCueSheets` and is ignored for FLAC.
 `maxArtworkSize` (integer 0 or 64-8192, MP3 only) scales larger embedded pictures to fit and defaults to
 `Tools.FFmpeg.Mp3.MaxArtworkSize`; 0 keeps original artwork.
 `preset` (string) names a `Conversion.Presets` entry. It fills only the options the request omits, including
