@@ -77,6 +77,22 @@ def blocks(data):
             return result, offset
 
 
+def vorbis_comments(path):
+    for kind, payload in blocks(Path(path).read_bytes())[0]:
+        if kind != 4:
+            continue
+        offset = 4 + int.from_bytes(payload[:4], "little")
+        count = int.from_bytes(payload[offset:offset + 4], "little")
+        offset += 4
+        comments = []
+        for _ in range(count):
+            size = int.from_bytes(payload[offset:offset + 4], "little")
+            comments.append(payload[offset + 4:offset + 4 + size].decode("utf-8"))
+            offset += 4 + size
+        return [tuple(comment.split("=", 1)) for comment in comments], payload[4:4 + int.from_bytes(payload[:4], "little")].decode("utf-8")
+    return [], ""
+
+
 def add_vorbis_comments(data, comments):
     metadata, audio_offset = blocks(data)
     for index, (kind, payload) in enumerate(metadata):
@@ -3985,6 +4001,86 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("--flac-set requires FLAC output", result.stdout + result.stderr)
 
         self.assertEqual(self.config.read_text(encoding="utf-8"), config_text)
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
+    def test_flac_sources_tags_and_existing_files_follow_the_run_settings(self):
+        album = self.source / "Legacy"
+        album.mkdir()
+        tone = ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=997:sample_rate=44100:duration=1", "-ac", "2"]
+        legacy = album / "legacy.flac"
+        checked(ARGS.ffmpeg, *tone, "-sample_fmt", "s16", "-compression_level", "0", "-c:a", "flac",
+                "-metadata", "ALBUM ARTIST=Band", "-metadata", "YEAR=1999",
+                "-metadata", "TITLE=Legacy", "-metadata", "REPLAYGAIN_TRACK_GAIN=+9.99 dB", legacy)
+        legacy.write_bytes(add_vorbis_comments(legacy.read_bytes(), ["TRACK=3"]))
+        checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=997:sample_rate=48000:duration=1",
+                "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", "-compression_level", "0", album / "other.flac")
+        checked(ARGS.ffmpeg, *tone, "-c:a", "pcm_s16be", album / "tone.aif")
+        checked(ARGS.ffmpeg, *tone, "-c:a", "libmp3lame", album / "lossy.mp3")
+        self.make_aac_m4a(album / "lossy.m4a", 44100)
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+        destination = self.destination("flac") / "Legacy"
+
+        def converted(*flac_set):
+            if self.output.exists():
+                shutil.rmtree(self.output)
+            arguments = [item for setting in flac_set for item in ("--flac-set", setting)]
+            self.convert(*arguments, target="flac")
+            return sorted(p.name for p in destination.iterdir() if not p.name.endswith("flac-metadata"))
+
+        def tags(path):
+            return dict(vorbis_comments(path)[0])
+
+        def audio_frames(path):
+            data = path.read_bytes()
+            return data[blocks(data)[1]:]
+
+        self.assertEqual(tags(legacy)["TRACK"], "3")
+        self.assertEqual(converted(), ["legacy.flac", "lossy.flac", "lossy.mp3", "other.flac", "tone.aif"])
+        original = tags(destination / "legacy.flac")
+        self.assertEqual((original["ALBUM ARTIST"], original["YEAR"]), ("Band", "1999"))
+        self.assertEqual(original["REPLAYGAIN_TRACK_GAIN"], "+9.99 dB")
+
+        self.assertEqual(converted("Sources.ExtraFormats=.aif", "Sources.LossySources=skip"),
+                         ["legacy.flac", "other.flac", "tone.flac"])
+        report = self.audit(self.destination("flac"))
+        self.assertEqual(sorted(report["skippedAudio"]),
+                         sorted(f"Legacy\\{name}" if os.name == "nt" else f"Legacy/{name}"
+                                for name in ("lossy.m4a", "lossy.mp3")))
+        self.assertEqual(self.flac_format(destination / "tone.flac"), (44100, 16, 2))
+
+        converted("Tags.NormalizeKeys=true", "Tags.ReplayGain=strip", "Tags.EncoderTag=remove")
+        normalized = tags(destination / "legacy.flac")
+        self.assertEqual((normalized["TRACKNUMBER"], normalized["ALBUMARTIST"], normalized["DATE"],
+                          normalized["TITLE"]), ("3", "Band", "1999", "Legacy"))
+        self.assertFalse({"TRACK", "ALBUM ARTIST", "YEAR"} & normalized.keys())
+        self.assertFalse([key for key in normalized if "REPLAYGAIN" in key.upper()])
+        self.assertFalse([key for key in normalized if key.upper() == "ENCODER"])
+        self.assertNotRegex(vorbis_comments(destination / "legacy.flac")[1], r"\d")
+
+        converted("Tags.ReplayGain=track")
+        measured = tags(destination / "legacy.flac")
+        self.assertNotEqual(measured["REPLAYGAIN_TRACK_GAIN"], "+9.99 dB")
+        self.assertIn("REPLAYGAIN_TRACK_PEAK", measured)
+        self.assertEqual(self.audit(self.destination("flac"))["replayGain"], "track")
+
+        converted()
+        reencoded = audio_frames(destination / "legacy.flac")
+        self.assertNotEqual(reencoded, audio_frames(legacy))
+
+        converted("ExistingFlac=copy-matching")
+        self.assertEqual((destination / "legacy.flac").read_bytes(), legacy.read_bytes())
+        self.assertEqual(self.flac_format(destination / "other.flac"), (44100, 16, 2))
+
+        converted("ExistingFlac=copy-matching", "Tags.NormalizeKeys=true", "Tags.ReplayGain=strip")
+        edited = destination / "legacy.flac"
+        self.assertEqual(audio_frames(edited), audio_frames(legacy))
+        copied = tags(edited)
+        self.assertEqual((copied["TRACKNUMBER"], copied["DATE"]), ("3", "1999"))
+        self.assertFalse([key for key in copied if "REPLAYGAIN" in key])
+
+        shutil.rmtree(self.output)
+        result = self.convert("--flac-set", "Sources.ExtraFormats=.mp3", target="flac", success=False)
+        self.assertIn("ExtraFormats", result.stdout + result.stderr)
         self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
 
     def picture_payloads(self, path):

@@ -266,6 +266,9 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
             overrides.Accept(writer);
         }
     }
+    if (plan.options.target == AudioTarget::Flac && plan.replayGain != ReplayGainMode::Off) {
+        text("replayGain", ReplayGainModeName(plan.replayGain));
+    }
     if (IsLossyTarget(plan.options.target)) {
         text("lossySources", LossySourcePolicyName(plan.lossySources));
         text("replayGain", ReplayGainModeName(plan.replayGain));
@@ -662,6 +665,12 @@ int FolderConvert::PrepareConversion(
         options.replayGain = configured;
     }
     plan.replayGain = IsLossyTarget(options.target) ? *options.replayGain : ReplayGainMode::Off;
+    if (options.target == AudioTarget::Flac) {
+        // FLAC recomputes ReplayGain only through the FLAC Tags settings; keep and strip need no measurement.
+        const auto& tags = options.ffmpeg.Flac.Tags;
+        if (tags.ReplayGain == "track") plan.replayGain = ReplayGainMode::Track;
+        else if (tags.ReplayGain == "album") plan.replayGain = ReplayGainMode::Album;
+    }
     plan.splitCueSheets = IsLossyTarget(options.target) &&
         options.splitCueSheets.value_or(AppSettingsJson::AppSetting()->SplitCueSheets);
     if (options.bitrate != -1 && options.target != AudioTarget::Opus && options.target != AudioTarget::Aac) {
@@ -792,6 +801,15 @@ int FolderConvert::PrepareConversion(
     std::vector<fs::directory_entry> companions;
     std::set<fs::path> lossyCopySources;
     const bool completeTree = options.target == AudioTarget::Flac;
+    // FLAC runs also convert the configured extra lossless extensions (confirmed by a probe) and may drop lossy audio.
+    std::set<std::u8string> flacExtraExtensions;
+    bool skipLossyAudio = false;
+    if (completeTree) {
+        for (const auto& extension : options.ffmpeg.Flac.Sources.ExtraFormats) {
+            flacExtraExtensions.insert(std::u8string(extension.begin(), extension.end()));
+        }
+        skipLossyAudio = options.ffmpeg.Flac.Sources.LossySources == "skip";
+    }
     // Subtree classification; relative source directories, with the library root as the empty path.
     struct SubtreeCounts { std::size_t files{ 0 }, audioFiles{ 0 }, conversions{ 0 }; };
     std::vector<fs::path> directories;
@@ -864,14 +882,25 @@ int FolderConvert::PrepareConversion(
                 const bool convertible = MediaTrack::IsFileConvertable(entry.path());
                 const bool otherAudio = !convertible && audioExtensions.contains(extension);
                 if (completeTree) {
-                    if (convertible) {
+                    const bool extraFormat = !convertible && flacExtraExtensions.contains(extension);
+                    // Probing costs a process per file, so it is done only when the answer can change the outcome.
+                    const bool probe = extraFormat ||
+                        (skipLossyAudio && (otherAudio || (convertible && extension == u8".m4a")));
+                    const auto codec = probe ? sourceAudioCodec(entry.path()) : std::nullopt;
+                    const bool lossy = codec && !IsLosslessAudioCodec(*codec);
+                    if (lossy && skipLossyAudio) {
+                        plan.skippedAudio.push_back(entry.path());
+                        count(entry.path(), true, false);
+                    }
+                    else if (convertible || (extraFormat && codec && !lossy)) {
                         audio.push_back(entry);
                         discovery.AdvanceSecondary();
+                        count(entry.path(), true, true);
                     }
                     else {
                         companions.push_back(entry);
+                        count(entry.path(), otherAudio || extraFormat, false);
                     }
-                    count(entry.path(), convertible || otherAudio, convertible);
                 }
                 else if (convertible || otherAudio) {
                     // Lossy target: convert FLAC and probed lossless audio; lossy audio follows the policy.

@@ -42,6 +42,7 @@ add_library(AudioLibraryToolkitCore STATIC
     src/media/MediaAlbum.cpp
     src/media/MediaTrack.cpp
     src/metadata/FlacMetadata.cpp
+    src/metadata/FlacTagEditor.cpp
     src/metadata/Mp3TagIssues.cpp
     src/metadata/Mp3TagMetadata.cpp
     src/metadata/PreservationAudit.cpp

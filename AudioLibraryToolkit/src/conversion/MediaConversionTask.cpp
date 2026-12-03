@@ -34,6 +34,7 @@
 #include "FFmpegRuntime.h"
 #include "PlatformUtils.h"
 #include "FlacMetadata.h"
+#include "FlacTagEditor.h"
 #include "JsonUtils.h"
 #include "MediaTrack.h"
 #include "Mp3TagMetadata.h"
@@ -435,6 +436,17 @@ std::optional<FlacTarget> planFlacTarget(const FlacFormatSettings& settings, con
     return target;
 }
 
+// copy-matching: a FLAC source that already has the target format, needs no filter and has no artwork work is copied
+// as it is instead of being re-encoded.
+bool canCopyFlac(const FlacFormatSettings& settings, const Stream& audio, const FlacTarget& target)
+{
+    return settings.ExistingFlac == "copy-matching" && audio.codec_name && *audio.codec_name == "flac" &&
+        parseInteger(audio.sample_rate) == target.sampleRate && audio.bits_per_sample == target.bits &&
+        audio.channels == target.channels && target.relabelLayout.empty() && !target.downmix && !target.hdcd &&
+        !target.deemphasis && settings.Artwork.MaxSize == 0 && !settings.Artwork.FrontCoverOnly &&
+        !settings.Artwork.EmbedFolderArt;
+}
+
 std::string flacFilter(const FlacFormatSettings& settings, const FlacTarget& target)
 {
     std::vector<std::string> chain;
@@ -515,6 +527,9 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
         if (profile.Encoder.FrameSize > 0)
             arguments.insert(arguments.end(), { "-frame_size:a:0", std::to_string(profile.Encoder.FrameSize) });
         appendEncoderOptions(arguments, profile.ExtraEncoderOptions);
+        // bitexact drops the FFmpeg version from the vendor string; the encoder field is removed explicitly.
+        if (profile.Tags.EncoderTag == "remove")
+            arguments.insert(arguments.end(), { "-fflags", "+bitexact", "-metadata", "encoder=" });
         return arguments;
     }
     const auto audio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
@@ -955,6 +970,7 @@ int MediaConversionTask::ConvertFile()
         return arguments;
     };
     std::optional<FlacTarget> flacTarget;
+    bool copyExisting = false;
     if (!lossyTarget) {
         const auto sourceAudio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
@@ -969,6 +985,7 @@ int MediaConversionTask::ConvertFile()
         }
         spdlog::info("FLAC target for '{}': {} Hz, {}-bit, {} channel(s).", CommonUtils::path_to_utf8(_sourcePath),
             flacTarget->sampleRate, flacTarget->bits, flacTarget->channels);
+        copyExisting = !_segment && canCopyFlac(_options.ffmpeg.Flac, *sourceAudio, *flacTarget);
     }
     const auto arguments = segmentArguments(conversionArguments(_options, metadata, flacTarget ? &*flacTarget : nullptr));
     // A cue track lasts until the next track's start, the last one until the end of the image.
@@ -983,9 +1000,23 @@ int MediaConversionTask::ConvertFile()
             return _status;
         }
     }
-    if (_progressCallback) _progressCallback(std::nullopt, "Starting encoder");
-    const int result = runFFmpeg(executable, preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath,
-        _targetTMPPath, false, arguments, _sourcePath, expectedDuration, _progressCallback);
+    if (_progressCallback) _progressCallback(std::nullopt, copyExisting ? "Copying FLAC" : "Starting encoder");
+    int result = 0;
+    if (copyExisting) {
+        std::error_code copyError;
+        fs::copy_file(preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath, _targetTMPPath,
+            fs::copy_options::none, copyError);
+        if (copyError) {
+            spdlog::error("Cannot copy '{}': {}", CommonUtils::path_to_utf8(_sourcePath), copyError.message());
+            result = -1;
+        }
+        else spdlog::info("'{}' already has the target FLAC format and is copied without re-encoding.",
+            CommonUtils::path_to_utf8(_sourcePath));
+    }
+    else {
+        result = runFFmpeg(executable, preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath,
+            _targetTMPPath, false, arguments, _sourcePath, expectedDuration, _progressCallback);
+    }
     if (preparedInput) {
         removeTemporary(temporaryInputPath(_targetTMPPath));
     }
@@ -1074,6 +1105,32 @@ int MediaConversionTask::ConvertFile()
             return _status;
         }
     }
+    if (!lossyTarget) {
+        const auto& tags = _options.ffmpeg.Flac.Tags;
+        FlacTagEditor::Edits edits;
+        edits.normalizeKeys = tags.NormalizeKeys;
+        // A copied file keeps its source encoder field unless it is removed here.
+        edits.removeEncoder = copyExisting && tags.EncoderTag == "remove";
+        edits.replaceReplayGain = _computedReplayGain || tags.ReplayGain == "strip";
+        if (_computedReplayGain) edits.replayGain = _replayGainTags;
+        std::vector<std::string> tagWarnings;
+        std::string tagError;
+        if (!FlacTagEditor::Apply(_targetTMPPath, edits, tagWarnings, tagError)) {
+            spdlog::error("Cannot edit FLAC tags for '{}': {}", CommonUtils::path_to_utf8(_sourcePath), tagError);
+            _audit = {};
+            _audit.ok = false;
+            _audit.entries.push_back({ PreservationAudit::Status::NotVerified, "tags", "tag editing", tagError, true });
+            removeTemporary(_targetTMPPath);
+            if (_preserveOriginalMetadata) {
+                removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+            }
+            _status = -1;
+            return _status;
+        }
+        for (const auto& warning : tagWarnings) {
+            spdlog::warn("FLAC tags of '{}': {}.", CommonUtils::path_to_utf8(_sourcePath), warning);
+        }
+    }
     if (_segment) {
         // A cue track has its own tags by design, so the whole-image comparison does not apply;
         // the written track tags are read back instead.
@@ -1113,9 +1170,11 @@ int MediaConversionTask::ConvertFile()
         _status = -1;
         return _status;
     }
+    const bool replayGainReplaced = _computedReplayGain ||
+        (!lossyTarget && _options.ffmpeg.Flac.Tags.ReplayGain == "strip");
     _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, verifiedArchive,
         lossyTarget ? _options.tagIssues : Mp3TagIssues::Resolutions{},
-        _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0, _computedReplayGain);
+        _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0, replayGainReplaced);
     if (!_audit.ok) {
         removeTemporary(_targetTMPPath);
         if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));

@@ -162,7 +162,7 @@ std::string canonicalKey(const std::string& key)
     if (lowered == "date" || lowered == "year") {
         return "date";
     }
-    if (lowered == "albumartist" || lowered == "album_artist") {
+    if (lowered == "albumartist" || lowered == "album_artist" || lowered == "album artist") {
         return "albumartist";
     }
     if (lowered == "comment" || lowered == "description") {
@@ -922,10 +922,12 @@ void compareTags(PreservationAudit::Result& result, const Media& source, const M
         }
 
         if (recomputedReplayGain && isAudioDerivedTag(key)) {
+            const bool r128 = key.compare(0, 5, "r128_") == 0;
             addEntry(result, PreservationAudit::Status::Normalized, "tags", key,
-                key.compare(0, 5, "r128_") == 0
-                    ? "Opus R128 gain recomputed from the source audio (RFC 7845, -23 LUFS reference)."
-                    : "ReplayGain recomputed from the source audio (ReplayGain 2.0, -18 LUFS reference).");
+                outputValues.empty()
+                    ? "Source gain tag removed; no gain value was written to the output."
+                    : r128 ? "Opus R128 gain recomputed from the source audio (RFC 7845, -23 LUFS reference)."
+                           : "ReplayGain recomputed from the source audio (ReplayGain 2.0, -18 LUFS reference).");
             continue;
         }
         if ((key == "tracknumber" || key == "discnumber") && sameNumbering(sourceValues, outputValues)) {

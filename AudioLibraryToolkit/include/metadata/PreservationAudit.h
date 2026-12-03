@@ -43,6 +43,8 @@ struct Result
 // Differences caused by the selected tag-issue resolutions are reported as non-fatal.
 // maxArtworkSize > 0 accepts a supported source picture larger than the limit when an unused output
 // picture fits within it (re-encoded by the configured artwork resize); it is reported as Normalized.
+// recomputedReplayGain means ReplayGain/R128 tags were deliberately replaced or stripped, so a changed
+// or absent gain tag is reported as Normalized instead of lost.
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,
     const Mp3TagIssues::Resolutions& resolutions = {}, int maxArtworkSize = 0,
