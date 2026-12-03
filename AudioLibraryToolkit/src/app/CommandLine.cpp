@@ -444,6 +444,41 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "  AudioLibraryToolkit db import \"E:\\Catalog\\catalog-json\\Music\" --output-dir \"E:\\Databases\""));
     databaseImport->callback([&options] { options.action = CommandAction::DatabaseImport; });
 
+    auto* resume = app.add_subcommand("resume",
+        "Resume a paused or interrupted convert, repair or scan job from where it stopped.");
+    resume->add_option("job-id", options.jobId, "Job id shown by 'jobs list' or the startup notice.")->required();
+    resume->add_option("--jobs", options.resumeJobs, "Override parallel workers for this session (convert 0-16, repair 1-16).")
+        ->check(CLI::Range(0, 16));
+    resume->add_flag("--skip-suspect", options.skipSuspect,
+        "Leave out items that were in progress during two consecutive interruptions (possible crash causes).");
+    resume->add_flag("--accept-changes", options.acceptJobChanges,
+        "Resume even though the configuration that shapes the output changed since the job started.");
+    resume->footer(command_footer(
+        "Completed items are verified against the job journal and kept; the item that was in progress when the job stopped is redone. Sources are never modified. Exit code 3 means the job paused again; 1 means it needs review or failed.",
+        "  AudioLibraryToolkit jobs list\n"
+        "  AudioLibraryToolkit resume convert-20250101-120000-1a2b"));
+    resume->callback([&options] { options.action = CommandAction::Resume; });
+
+    auto* jobs = app.add_subcommand("jobs", "List, dismiss or retry paused, interrupted and failed jobs.");
+    jobs->require_subcommand(1, 1);
+    auto* jobsList = jobs->add_subcommand("list", "List unfinished jobs.");
+    jobsList->add_flag("--all", options.jobsAll, "Include jobs whose output no longer carries an in-progress marker.");
+    jobsList->add_flag("--json", options.jobsJson, "Print one JSON record per line.");
+    jobsList->callback([&options] { options.action = CommandAction::Jobs; options.jobsCommand = "list"; });
+    auto* jobsDismiss = jobs->add_subcommand("dismiss",
+        "Forget a job's resume state. Its partial output and in-progress marker are left untouched.");
+    jobsDismiss->add_option("job-id", options.jobId, "Job id.")->required();
+    jobsDismiss->callback([&options] { options.action = CommandAction::Jobs; options.jobsCommand = "dismiss"; });
+    auto* jobsRetry = jobs->add_subcommand("retry",
+        "Rerun only the failed items of a job that finished with failed items (update mode keeps finished outputs).");
+    jobsRetry->add_option("job-id", options.jobId, "Job id.")->required();
+    jobsRetry->callback([&options] { options.action = CommandAction::Jobs; options.jobsCommand = "retry"; });
+    jobs->footer(command_footer(
+        "Job state is kept per user, outside the source and output folders. Pause a running convert or repair with Ctrl+C: the first press finishes the current album, the second the current item, the third stops immediately (still resumable).",
+        "  AudioLibraryToolkit jobs list\n"
+        "  AudioLibraryToolkit jobs dismiss convert-20250101-120000-1a2b\n"
+        "  AudioLibraryToolkit jobs retry convert-20250101-120000-1a2b"));
+
     try
     {
         app.parse(argc, argv);

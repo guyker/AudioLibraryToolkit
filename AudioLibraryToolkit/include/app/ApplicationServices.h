@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CommandLine.h"
+#include "JobJournal.h"
 
 #include <filesystem>
 #include <vector>
@@ -11,12 +12,19 @@ struct MediaDirectoryElement;
 namespace ApplicationServices
 {
 int Run(const CommandLineOptions& options);
+// Persistent jobs (F-014) for the interactive menu.
+std::string DescribeJob(const Jobs::JobRecord& record);
+std::string NextJobStep(const Jobs::JobRecord& record);
+// New job binding for an executed menu convert/repair request, replayable by "resume".
+// Uses the loaded default configuration; an empty id means journaling is unavailable.
+Jobs::JobBinding NewJob(const CommandLineOptions& options, const std::filesystem::path& outputRoot);
 }
 
 namespace ApplicationServiceOperations
 {
 int Scan(const std::filesystem::path& input, const std::filesystem::path& outputRoot,
-    bool archiveFlacMetadata, bool fullRescan);
+    bool archiveFlacMetadata, bool fullRescan, const Jobs::JobBinding& job = {},
+    const std::string& outputName = {});
 int FindDuplicates(const std::filesystem::path& jsonDirectory, bool openFolders,
     const std::filesystem::path& reportPath,
     const std::vector<std::filesystem::path>& quarantinePaths,

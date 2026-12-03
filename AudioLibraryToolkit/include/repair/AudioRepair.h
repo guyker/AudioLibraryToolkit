@@ -1,4 +1,5 @@
 #pragma once
+#include "JobJournal.h"
 #include "RepairRules.h"
 
 #include <cstddef>
@@ -55,6 +56,8 @@ struct PlannedFile
     std::uint64_t frameSamples{}, declaredSamples{};
     RepairRules::Proof proof;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> editRanges;
+    // Resume: an existing destination this job wrote but did not journal (the item active when it stopped).
+    bool replace{ false };
 };
 
 struct Plan
@@ -75,11 +78,19 @@ struct Plan
     std::vector<std::filesystem::path> conflicts;
     RepairIntegrity::Categories categories;
     std::map<std::filesystem::path, RepairPcmProof> decoded;
+    // Persistent pause/resume binding (F-014); empty id disables journaling.
+    Jobs::JobBinding job;
+    // Files verified as installed by an earlier session of the job (status "installed" before Execute).
+    std::size_t resumedFiles{ 0 };
 };
+
+// Execute result when a pause request stopped the run at a batch/album boundary (the job is resumable).
+inline constexpr int PausedResult = 2;
 
 int Prepare(const std::filesystem::path& input, const std::filesystem::path& output,
     bool overwrite, const std::set<std::string>& rules, Plan& plan,
-    std::size_t workers = 4, bool dryRun = false, const RepairIntegrity::Categories& categories = {});
+    std::size_t workers = 4, bool dryRun = false, const RepairIntegrity::Categories& categories = {},
+    const Jobs::JobBinding& job = {});
 bool ReportDestinationConflicts(const Plan& plan);
 int Execute(Plan& plan, std::size_t* repaired = nullptr, std::size_t* copied = nullptr);
 int PrintDryRunReport(const Plan& plan);

@@ -88,7 +88,7 @@ namespace fs = std::filesystem;
 
 enum class ConvertActionEnum {
     NullEnum, ConverEnum, CreateJSONEnum, ProcessJSONEnum, PopulateJsonToDBEnum,
-    ConvertMp3Enum = 6, RepairEnum, ExitEnum
+    ConvertMp3Enum = 6, RepairEnum, UnfinishedWorkEnum, ExitEnum
 };
 
 
@@ -1179,6 +1179,90 @@ std::map<std::string, MediaRecord> loadCatalogCache(
     return cache;
 }
 
+// Merges the staged batches checkpointed by earlier sessions of a scan job (F-014) into cache.
+// Checkpoint files are named s<session>-b<batch>-p<part>.json; parts of one batch may hold album fragments.
+// Unreadable or inconsistent batches are skipped: they are simply scanned again.
+std::size_t loadScanCheckpoint(const std::string& jobId, const fs::path& libraryRoot,
+    std::map<std::string, MediaRecord>& cache)
+{
+    std::error_code ec;
+    const auto directory = Jobs::ScanCheckpointDirectory(jobId);
+    std::map<std::string, std::vector<fs::path>> batches;
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = pathToUtf8(it->path().filename());
+        const auto part = name.rfind("-p");
+        if (!name.ends_with(".json") || part == std::string::npos) continue;
+        batches[name.substr(0, part)].push_back(it->path());
+    }
+    const auto normalizedRoot = fs::absolute(libraryRoot).lexically_normal();
+    std::size_t records = 0;
+    for (auto& [batch, files] : batches) {
+        std::sort(files.begin(), files.end());
+        AlbumCollection collection;
+        auto albums = std::make_shared<DirectoryContentEntryList>();
+        bool usable = true;
+        for (const auto& file : files) {
+            const auto loaded = collection.LoadAlbumsFromJSON(file);
+            if (!loaded) {
+                usable = false;
+                break;
+            }
+            albums->insert(albums->end(), loaded->begin(), loaded->end());
+        }
+        if (!usable || !collection.ReassembleAlbums(albums)) {
+            spdlog::warn("Ignoring unreadable scan checkpoint batch '{}'.", batch);
+            continue;
+        }
+        std::vector<std::pair<std::string, MediaRecord>> batchRecords;
+        for (const auto& album : *albums) {
+            for (const auto& track : album.trackList) {
+                if (!track.catalogRecord || !track.libraryRoot ||
+                    fs::absolute(*track.libraryRoot).lexically_normal() != normalizedRoot) {
+                    usable = false;
+                    break;
+                }
+                batchRecords.emplace_back(pathToUtf8(fs::absolute(album.path.path() / track.trackPath)
+                    .lexically_normal()), *track.catalogRecord);
+            }
+        }
+        if (!usable) {
+            spdlog::warn("Ignoring scan checkpoint batch '{}' of a different library.", batch);
+            continue;
+        }
+        for (auto& [key, record] : batchRecords) {
+            cache.insert_or_assign(std::move(key), std::move(record));
+            ++records;
+        }
+    }
+    return records;
+}
+
+// Copies the staged JSON parts of one completed batch into the job checkpoint (temporary + rename).
+bool saveScanCheckpoint(const std::string& jobId, std::size_t session, std::size_t batch,
+    const std::vector<fs::path>& parts)
+{
+    std::error_code ec;
+    const auto directory = Jobs::ScanCheckpointDirectory(jobId);
+    fs::create_directories(directory, ec);
+    if (ec) return false;
+    const auto padded = [](std::size_t value, std::size_t width) {
+        auto text = std::to_string(value);
+        return text.size() < width ? std::string(width - text.size(), '0') + text : text;
+    };
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const auto name = "s" + padded(session, 4) + "-b" + padded(batch, 6) +
+            "-p" + padded(index + 1, 4) + ".json";
+        const auto temporary = directory / (name + ".tmp");
+        fs::copy_file(parts[index], temporary, fs::copy_options::overwrite_existing, ec);
+        if (!ec) fs::rename(temporary, directory / name, ec);
+        if (ec) {
+            fs::remove(temporary, ec);
+            return false;
+        }
+    }
+    return true;
+}
+
 fs::path configuredCatalogDirectory(const fs::path& outputRoot, const fs::path& name)
 {
     const auto directory = scanOutputIoPath(OutputLayout::Catalog(outputRoot, name));
@@ -1233,6 +1317,9 @@ struct ManualOperationSummary {
     std::string outputDescription;
     bool started{ false };
     bool reviewStopped{ false };
+    // Set when a pause request stopped the run; the job stays resumable.
+    std::string pausedJob;
+    std::vector<fs::path> notStarted;
     std::size_t movedAlbums{ 0 };
     std::size_t skippedDuplicatePairs{ 0 };
     std::chrono::steady_clock::time_point startTime;
@@ -1246,7 +1333,7 @@ struct ManualOperationSummary {
     void Print(int result) const
     {
         const auto totalCompleted = completed + conversion.converted;
-        const char* status = result == 0 ? (reviewStopped ? "Stopped by user" : "Completed") :
+        const char* status = !pausedJob.empty() ? "Paused" : result == 0 ? (reviewStopped ? "Stopped by user" : "Completed") :
             totalCompleted != 0 || conversion.copied != 0 ? "Partially completed" : "Failed";
         const auto elapsed = started ? std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - startTime).count() : 0;
@@ -1271,6 +1358,14 @@ struct ManualOperationSummary {
         }
         if (!started) {
             std::cout << "  No action was started.\n";
+        }
+        else if (!pausedJob.empty()) {
+            std::cout << "  Paused job " << pausedJob << ". Completed outputs are verified and kept.\n"
+                "  Continue with menu option 8 (Unfinished work) or: AudioLibraryToolkit resume " << pausedJob << '\n';
+            for (const auto& library : notStarted) {
+                std::cout << "  Not started: " << pathToUtf8(library)
+                          << " (run the option again afterwards; update mode keeps finished libraries)\n";
+            }
         }
         else if (result != 0 && conversion.failed != 0) {
             std::cout << "  Failed files were recorded in each library's conversion-audit.json; "
@@ -1596,6 +1691,42 @@ MenuConfirmation ResolveMenuTagIssues(std::vector<FolderConversionPlan>& plans)
 }
 }
 
+// Persistent job for one executed menu conversion, replayable by "resume" and menu option 8 (F-014).
+Jobs::JobBinding MenuConversionJob(const fs::path& source, const fs::path& target, const fs::path& outputRoot,
+    const ConversionOptions& requested, const ConversionOptions& planned, bool overwrite)
+{
+    CommandLineOptions request;
+    request.action = CommandAction::Convert;
+    request.inputPath = pathToUtf8(source);
+    request.overwrite = overwrite;
+    request.outputName = pathToUtf8(target.filename());
+    request.conversion = requested;
+    request.conversion.job = {};
+    request.conversion.targetSpecified = true;
+    request.conversion.updateExisting = planned.updateExisting;
+    request.conversion.tagIssues = planned.tagIssues;
+    const auto settings = AppSettingsJson::AppSetting();
+    request.noMetadataSidecar = requested.sidecarFormat == MetadataSidecarFormat::None && settings &&
+        settings->MetadataSidecars.PolicyFor(requested.target) == MetadataSidecarPolicy::Optional;
+    return ApplicationServices::NewJob(request, outputRoot);
+}
+
+Jobs::JobBinding MenuRepairJob(const AudioRepair::Plan& plan, const fs::path& outputRoot,
+    const RepairIntegrity::Categories& categories, bool removeId3v1, bool overwrite)
+{
+    CommandLineOptions request;
+    request.action = CommandAction::Repair;
+    request.inputPath = pathToUtf8(plan.input);
+    request.overwrite = overwrite;
+    request.outputName = pathToUtf8(plan.output.filename());
+    request.repairRemoveId3v1 = removeId3v1;
+    request.repairJobs = plan.workers;
+    for (std::size_t i = 0; i < RepairCategoryOptions::Fields.size(); ++i) {
+        request.repairCategories.modes[i] = categories.*RepairCategoryOptions::Fields[i].member;
+    }
+    return ApplicationServices::NewJob(request, outputRoot);
+}
+
 int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDirectoryList,
     const fs::path& outputRoot, ManualOperationSummary& summary, ConversionOptions options, bool overwrite)
 {
@@ -1735,9 +1866,17 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
     bool partial = false;
     for (std::size_t index = 0; index < plans.size(); ++index) {
         spdlog::info("Conversion source folder: '{}'.", pathToUtf8(plans[index].input));
+        plans[index].options.job = MenuConversionJob(conversions[index].source, conversions[index].target,
+            outputRoot, options, plans[index].options, overwrite);
         const int result = FolderConvert::ExecuteConversion(plans[index], &summary.conversion, &overallProgress);
         if (!summary.conversion.actualOutput.empty())
             summary.outputs[index] = summary.conversion.actualOutput;
+        if (result == FolderConvert::PausedResult) {
+            summary.pausedJob = plans[index].options.job.id;
+            for (std::size_t rest = index + 1; rest < plans.size(); ++rest) summary.notStarted.push_back(plans[rest].input);
+            overallProgress.Finish(false);
+            return 0;
+        }
         // ContinueOnError: a library completed with recorded failures (1) does not stop the others.
         if (result > 0 && plans[index].continueOnError) {
             partial = true;
@@ -1938,18 +2077,121 @@ int RepairConfiguredLibraries(const std::vector<MediaDirectoryElement>& librarie
     bool needsReview = false;
     for (std::size_t index = 0; index < plans.size(); ++index) {
         std::size_t repaired = 0, copied = 0;
+        plans[index].job = MenuRepairJob(plans[index], outputRoot, categories, removeId3v1, overwrite);
         const int result = AudioRepair::Execute(plans[index], &repaired, &copied);
         summary.completed += repaired;
         summary.conversion.copied += copied;
+        if (result == AudioRepair::PausedResult) {
+            summary.pausedJob = plans[index].job.id;
+            for (std::size_t rest = index + 1; rest < plans.size(); ++rest) summary.notStarted.push_back(plans[rest].input);
+            return 0;
+        }
         if (result < 0) return 1;
         needsReview = needsReview || result > 0;
     }
     return needsReview ? 1 : 0;
 }
 
+std::vector<Jobs::JobRecord> unfinishedJobs()
+{
+    std::vector<Jobs::JobRecord> records;
+    for (auto& record : Jobs::ListRecords()) {
+        if (record.status != "stale") records.push_back(std::move(record));
+    }
+    return records;
+}
+
+// Shown at menu start: paused runs and runs that stopped abnormally (crash, kill, power loss).
+void ShowUnfinishedWorkBanner()
+{
+    const auto records = unfinishedJobs();
+    if (records.empty()) return;
+    std::cout << "\nUnfinished work found (" << records.size() << "):\n";
+    for (const auto& record : records) {
+        const char* what = record.status == "paused" ? "paused"
+            : record.status == "interrupted" ? "stopped abnormally"
+            : record.status == "running" ? "running in another process"
+            : record.status == "failed-items" ? "finished with failed files" : "stopped after an error";
+        std::cout << "  " << record.id << ": " << record.operation << ' ' << what << ", "
+                  << record.completed << '/' << record.total << " done\n    Output: " << record.output << '\n';
+        if (!record.lastItem.empty()) std::cout << "    Last item: " << record.lastItem << '\n';
+    }
+    std::cout << "Choose 8 (Unfinished work) to resume without losing completed files.\n";
+}
+
+int ManageUnfinishedWork()
+{
+    const auto records = Jobs::ListRecords();
+    if (records.empty()) {
+        std::cout << "No unfinished work.\n";
+        return ReturnToMenu;
+    }
+    std::cout << '\n';
+    for (std::size_t index = 0; index < records.size(); ++index) {
+        std::cout << "  " << index + 1 << " - " << ApplicationServices::DescribeJob(records[index])
+                  << "\n    Next: " << ApplicationServices::NextJobStep(records[index]) << '\n';
+    }
+    std::size_t selected = 0;
+    for (;;) {
+        std::string response;
+        const auto choice = ReadManualSetting("Enter a job number, BACK for the menu or EXIT to quit: ", response);
+        if (choice != MenuConfirmation::Run) return cancelledMenuResult(choice);
+        if (!response.empty() && std::all_of(response.begin(), response.end(),
+                [](unsigned char c) { return std::isdigit(c) != 0; }) && response.size() < 4) {
+            selected = static_cast<std::size_t>(std::stoul(response));
+            if (selected >= 1 && selected <= records.size()) break;
+        }
+        std::cout << "Invalid selection. Enter a listed job number.\n";
+    }
+    const auto& record = records[selected - 1];
+    if (record.status == "running") {
+        std::cout << "Job " << record.id << " is running in process " << record.pid << "; wait for it to finish.\n";
+        return ReturnToMenu;
+    }
+    const bool resumable = record.status != "stale" && record.status != "failed-items";
+    std::string prompt = "Action: ";
+    if (resumable) {
+        prompt += "RESUME";
+        if (!record.suspects.empty()) prompt += ", SKIP (resume, setting aside files that stopped earlier runs)";
+        prompt += ", ";
+    }
+    if (record.status == "failed-items") prompt += "RETRY (failed files only), ";
+    prompt += "DISMISS (forget; output unchanged), BACK: ";
+    for (;;) {
+        std::string response;
+        const auto choice = ReadManualSetting(prompt.c_str(), response);
+        if (choice != MenuConfirmation::Run) return cancelledMenuResult(choice);
+        CommandLineOptions request;
+        request.jobId = record.id;
+        if (resumable && (response == "RESUME" || (response == "SKIP" && !record.suspects.empty()))) {
+            request.action = CommandAction::Resume;
+            request.skipSuspect = response == "SKIP";
+        }
+        else if (response == "RETRY" && record.status == "failed-items") {
+            request.action = CommandAction::Jobs;
+            request.jobsCommand = "retry";
+        }
+        else if (response == "DISMISS") {
+            request.action = CommandAction::Jobs;
+            request.jobsCommand = "dismiss";
+        }
+        else {
+            std::cout << "Invalid selection.\n";
+            continue;
+        }
+        const int result = ApplicationServices::Run(request);
+        if (result == 3) std::cout << "Paused again; choose 8 later to continue.\n";
+        return result == 3 ? 0 : result;
+    }
+}
+
+// ScanFolderAndCreateJSON result when a scan job paused at a batch boundary (nothing was published).
+constexpr int ScanPausedResult = 2;
+using ScanJobFactory = std::function<Jobs::JobBinding(const MediaDirectoryElement&)>;
+
 int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryList, bool bIncludeMetadata,
     const fs::path& outputRoot, bool archiveFlacMetadata, bool preview = false,
-    ManualOperationSummary* summary = nullptr, bool fullRescan = false)
+    ManualOperationSummary* summary = nullptr, bool fullRescan = false, const ScanJobFactory& jobFor = {})
 {
     if (summary) {
         summary->unit = "JSON batch files";
@@ -2200,14 +2442,27 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         const bool useIncrementalCache = settings->Incremental && !fullRescan;
         RunLogging::PhaseProgress cacheProgress("Scan cache preparation", std::nullopt,
             "records", "Reading previous catalog", "scan.preparation");
-        const auto cachedRecords = useIncrementalCache
+        auto cachedRecords = useIncrementalCache
             ? loadCatalogCache(targetDirectory, libraryIoPath)
             : std::map<std::string, MediaRecord>{};
-        cacheProgress.Finish();
         if (useIncrementalCache) {
             spdlog::info("Incremental scan cache contains {} catalog record(s).",
                 cachedRecords.size());
         }
+        // Persistent scan job (F-014): pauses only at batch boundaries; nothing is published until it completes.
+        const Jobs::JobBinding job = jobFor ? jobFor(mediaEntry) : Jobs::JobBinding{};
+        std::size_t checkpointRecords = 0;
+        if (!job.id.empty() && job.resume) {
+            checkpointRecords = loadScanCheckpoint(job.id, libraryIoPath, cachedRecords);
+            spdlog::info("Resuming scan job {}: reusing {} checkpointed track record(s).",
+                job.id, checkpointRecords);
+        }
+        cacheProgress.Finish();
+        const auto* metadataCache = useIncrementalCache || checkpointRecords != 0 ? &cachedRecords : nullptr;
+        Jobs::JobRun jobRun;
+        std::optional<Jobs::ScopedJobActivity> jobActivity;
+        std::size_t checkpointBatches = 0;
+        bool paused = false;
         fs::path stagingRoot;
         try {
             stagingRoot = makeScanStagingDirectory(libraryIoPath);
@@ -2266,6 +2521,16 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         try {
             const auto writeBatch = [&](const MediaAlbumListPtr& albumListPtr) {
                 spdlog::debug("Received batch with {} albums", albumListPtr->size());
+                if (!job.id.empty() && !jobRun.Active()) {
+                    // Discovery has counted every album before the first batch arrives.
+                    std::string jobError;
+                    if (!jobRun.Begin(job, "scan", libraryIoPath, targetDirectory,
+                            static_cast<std::size_t>(scanReport.discovery.albums), 0, jobError)) {
+                        throw std::runtime_error("Cannot start job " + job.id + ": " + jobError);
+                    }
+                    jobActivity.emplace();
+                }
+                const int countBefore = count;
                 if (bIncludeMetadata) {
                     if (!metadataProgress) {
                         metadataProgress = std::make_unique<RunLogging::PhaseProgress>(
@@ -2279,7 +2544,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                         processedAlbums + albumListPtr->size());
                     ac.ImportMetadata(albumListPtr, processedAlbums, totalAlbums,
                         settings->UseAsyncMetadataReads,
-                        useIncrementalCache ? &cachedRecords : nullptr, metadataProgress.get(), libraryIoPath);
+                        metadataCache, metadataProgress.get(), libraryIoPath);
                 }
                 processedAlbums += albumListPtr->size();
                 for (auto& album : *albumListPtr) {
@@ -2398,6 +2663,26 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                         scanManifest, scanReport.diagnostics)) {
                     throw std::runtime_error("Failed to create a verified native FLAC metadata archive.");
                 }
+                if (jobRun.Active()) {
+                    std::vector<fs::path> parts;
+                    for (int part = countBefore + 1; part <= count; ++part) {
+                        parts.push_back(mediaEntry.getMediaJsonPath(stagingRoot, part));
+                    }
+                    if (!saveScanCheckpoint(job.id, jobRun.Record().sessions, ++checkpointBatches, parts)) {
+                        // The scan itself is unaffected; only resume would rescan this batch.
+                        spdlog::warn("Cannot checkpoint scan batch {} of job {}.", checkpointBatches, job.id);
+                    }
+                    for (const auto& album : *albumListPtr) {
+                        jobRun.Progress(Jobs::ItemKey(libraryIoPath, album.path.path()), false);
+                    }
+                }
+            };
+            const auto pauseRequested = [&] {
+                if (!jobRun.Active()) return false;
+                if (Jobs::PauseController::Requested() == Jobs::PauseScope::None) {
+                    Jobs::CheckOutputResources(Jobs::ScanCheckpointDirectory(job.id));
+                }
+                return Jobs::PauseController::Requested() != Jobs::PauseScope::None;
             };
             if (preview) {
                 scanReport.discovery.skippedDepthFolders =
@@ -2409,6 +2694,11 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     }
                 }
                 for (const auto& albums : preparedAlbums[libraryIndex]) {
+                    // Pause only when another batch remains, so a paused job always has work left.
+                    if (pauseRequested()) {
+                        paused = true;
+                        break;
+                    }
                     writeBatch(albums);
                 }
                 preparedAlbums[libraryIndex].clear();
@@ -2416,10 +2706,15 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             else {
                 for (auto albums : ac.LoadAlbumsCo(
                     libraryIoPath, false, settings->AlbumsSplitThreshold, &scanReport.discovery)) {
+                    // Pause only when another batch remains, so a paused job always has work left.
+                    if (pauseRequested()) {
+                        paused = true;
+                        break;
+                    }
                     writeBatch(albums);
                 }
             }
-            if (metadataProgress) metadataProgress->Finish();
+            if (metadataProgress) metadataProgress->Finish(!paused);
         }
         catch (const std::filesystem::filesystem_error& e) {
             spdlog::error("Filesystem error: {}", e.what());
@@ -2450,6 +2745,26 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             writeFailureReport(nullptr);
             cleanupStaging();
             return 1;
+        }
+        if (paused) {
+            // Nothing is published: the previous catalog stays in place and checkpointed batches are reused.
+            cleanupStaging();
+            const auto reason = Jobs::PauseController::Reason();
+            jobRun.Paused(reason);
+            spdlog::warn("Scan paused ({}) after {} of {} album(s); the existing catalog in '{}' is unchanged.",
+                reason.empty() ? "user" : reason, processedAlbums, scanReport.discovery.albums,
+                pathToUtf8(targetDirectory));
+            if (reason == "low-disk-space") {
+                spdlog::warn("Free space on the job state drive is below {} MiB.", Jobs::MinimumFreeBytes / (1024 * 1024));
+            }
+            spdlog::info("Resume with: AudioLibraryToolkit resume {}", job.id);
+            if (summary) {
+                summary->pausedJob = job.id;
+                for (std::size_t rest = libraryIndex + 1; rest < mediaDirectoryList.size(); ++rest) {
+                    summary->notStarted.push_back(pathFromUtf8(mediaDirectoryList[rest].mediaPath));
+                }
+            }
+            return ScanPausedResult;
         }
         for (const auto& folder : scanReport.discovery.skippedDepthFolders) {
             scanReport.diagnostics.push_back({
@@ -2553,6 +2868,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             spdlog::error("Cannot restore the working directory after scan installation.");
         }
         cleanupStaging();
+        jobRun.Finished("completed");
         publication.Finish();
         spdlog::info("Wrote {} JSON part(s) to '{}'; scan took {} ms.",
             count,
@@ -3490,7 +3806,7 @@ int ImportJsonDirectoryToDatabase(const fs::path& jsonDirectory, const fs::path&
 }
 
 int ApplicationServiceOperations::Scan(const fs::path& input, const fs::path& outputRoot,
-    bool archiveFlacMetadata, bool fullRescan)
+    bool archiveFlacMetadata, bool fullRescan, const Jobs::JobBinding& job, const std::string& outputName)
 {
     fs::path scanRoot = absoluteDisplayPath(input);
     if (scanRoot.filename().empty() && scanRoot.has_relative_path()) {
@@ -3498,9 +3814,10 @@ int ApplicationServiceOperations::Scan(const fs::path& input, const fs::path& ou
     }
     MediaDirectoryElement library{};
     library.mediaPath = pathToUtf8(scanRoot);
-    library.mediaName = directoryNameUtf8(scanRoot);
+    library.mediaName = outputName.empty() ? directoryNameUtf8(scanRoot) : outputName;
     return ScanFolderAndCreateJSON(
-        { library }, true, outputRoot, archiveFlacMetadata, false, nullptr, fullRescan);
+        { library }, true, outputRoot, archiveFlacMetadata, false, nullptr, fullRescan,
+        [&](const MediaDirectoryElement&) { return job; });
 }
 
 int ApplicationServiceOperations::FindDuplicates(const fs::path& jsonDirectory, bool openFolders,
@@ -3576,7 +3893,7 @@ struct MenuEntry {
     const char* details;
 };
 
-constexpr std::array<MenuEntry, 6> MenuEntries{ {
+constexpr std::array<MenuEntry, 7> MenuEntries{ {
     { '1', ConvertActionEnum::ConverEnum,
         "Convert to FLAC [sources unchanged]",
         "      Input: all regular files and directories in the active source libraries, recursively.\n"
@@ -3644,7 +3961,14 @@ constexpr std::array<MenuEntry, 6> MenuEntries{ {
         "      repair-report.json records findings, applied rules and installation states.\n"
         "      Redundant MP3 ID3v1 removal is opt-in; four workers process files in parallel.\n"
         "      Sources are never modified. Existing destinations fail unless overwrite is enabled.\n"
-        "      RUN confirms execution; read/write/verification failures retain the marker and report.\n" }
+        "      RUN confirms execution; read/write/verification failures retain the marker and report.\n" },
+    { '8', ConvertActionEnum::UnfinishedWorkEnum, "Unfinished work: resume paused or interrupted runs",
+        "      Lists conversion and repair runs that were paused (Ctrl+C) or stopped abnormally\n"
+        "      (crash, power loss, closed window), with progress and the last file processed.\n"
+        "      Resume continues where the run stopped: verified outputs are kept and the file that was\n"
+        "      active is redone. Dismiss forgets a run without changing its output folder.\n"
+        "      Retry redoes only the files that failed in a finished conversion (update mode).\n"
+        "      Resume refuses changed output settings; sources are never modified.\n" }
 } };
 
 void ShowActionDetails(const MenuEntry& entry, const RepairIntegrity::Categories& categories)
@@ -3754,6 +4078,7 @@ int RunLegacyMenu()
 	}
 
     spdlog::info("Loaded {} active media libraries.", mediaList.size());
+    ShowUnfinishedWorkBanner();
 
 
     const auto executeAction = [&](ConvertActionEnum action, ManualOperationSummary& summary) {
@@ -3775,9 +4100,19 @@ int RunLegacyMenu()
             if (choice != MenuConfirmation::Run) {
                 return cancelledMenuResult(choice);
             }
-            return ScanFolderAndCreateJSON(
-                mediaList, true, pathFromUtf8(appSettingPtr->OutDirectory),
-                archiveFlacMetadata, true, &summary);
+            const auto outputRoot = pathFromUtf8(appSettingPtr->OutDirectory);
+            const int result = ScanFolderAndCreateJSON(
+                mediaList, true, outputRoot, archiveFlacMetadata, true, &summary, false,
+                [&](const MediaDirectoryElement& library) {
+                    CommandLineOptions request;
+                    request.action = CommandAction::Scan;
+                    request.inputPath = library.mediaPath;
+                    request.outputName = library.mediaName.value_or("");
+                    request.archiveFlacMetadata = archiveFlacMetadata;
+                    request.noArchiveFlacMetadata = !archiveFlacMetadata;
+                    return ApplicationServices::NewJob(request, outputRoot);
+                });
+            return result == ScanPausedResult ? 0 : result;
         }
 
         case ConvertActionEnum::ProcessJSONEnum: //3
@@ -3837,6 +4172,9 @@ int RunLegacyMenu()
         case ConvertActionEnum::RepairEnum: //7
             return RepairConfiguredLibraries(mediaList, pathFromUtf8(appSettingPtr->OutDirectory),
                 appSettingPtr->RepairCategories, summary);
+
+        case ConvertActionEnum::UnfinishedWorkEnum: //8
+            return ManageUnfinishedWork();
 
         default:
             spdlog::error("Action not found: {}", static_cast<int>(action));
@@ -3906,6 +4244,8 @@ const char* workerOperationName(CommandAction action)
     case CommandAction::MigrateConfiguration: return "migrate configuration";
     case CommandAction::ValidateConfiguration: return "validate configuration";
     case CommandAction::SaveConfiguration: return "save configuration";
+    case CommandAction::Resume: return "resume";
+    case CommandAction::Jobs: return "jobs";
     default: return "unknown";
     }
 }

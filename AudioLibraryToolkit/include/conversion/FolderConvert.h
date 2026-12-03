@@ -92,6 +92,10 @@ struct FolderConversionPlan {
     std::vector<fs::path> collisions;
     std::vector<TagIssueFile> tagIssueFiles;
     std::vector<fs::path> tagIssueSkipped;
+    // Resume with skipSuspects: audio sources left out because earlier sessions died while converting them.
+    std::vector<fs::path> skippedSuspects;
+    // Resume: destinations confirmed by the job journal (also counted in the up-to-date lists).
+    std::size_t resumedInstalled{ 0 };
 };
 
 struct ConversionProgress {
@@ -105,6 +109,9 @@ struct ConversionProgress {
 class FolderConvert
 {
 public:
+    // ExecuteConversion / ConvertAudioFolderToOutput result when the run paused (F-014): the output keeps
+    // its in-progress marker and the job can be resumed. 0 = completed, 1 = completed with errors, -1 = failed.
+    static constexpr int PausedResult = 2;
 
     static int ScanAudioFiles(ScanInfo& scanInfo, const std::filesystem::path& directory, bool bAsync = false);
     static int ConvertAudioFolderToOutput(

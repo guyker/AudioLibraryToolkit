@@ -29,6 +29,9 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   openAlbumFolder: (albumPath) => ipcRenderer.invoke("duplicates:open-album-folder", albumPath),
   startOperation: (request) => ipcRenderer.invoke("operation:start", request),
   cancelOperation: (requestId) => ipcRenderer.invoke("operation:cancel", requestId),
+  pauseOperation: (requestId, scope) => ipcRenderer.invoke("operation:pause", requestId, scope),
+  listUnfinishedWork: () => ipcRenderer.invoke("jobs:list"),
+  dismissUnfinishedWork: (jobId) => ipcRenderer.invoke("jobs:dismiss", jobId),
   getLogs: () => ipcRenderer.invoke("logs:get"),
   openLogWindow: () => ipcRenderer.invoke("logs:open-window"),
   onLogUpdate: (handler) => {

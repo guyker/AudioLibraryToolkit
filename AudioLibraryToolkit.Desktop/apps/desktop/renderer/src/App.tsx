@@ -4,6 +4,8 @@ import type {
   TagIssueKind,
   DuplicateReport,
   DuplicateReviewGroup,
+  PauseScope,
+  UnfinishedWork,
   WorkerEvent,
   WorkerOperation,
   WorkerOperationParameters,
@@ -51,7 +53,31 @@ import { mapInSlices } from "./mapInSlices.mjs";
 import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
 
 type Screen = WorkerOperation | "settings";
-type RunState = "idle" | "running" | "succeeded" | "failed" | "cancelled";
+type RunState = "idle" | "running" | "succeeded" | "failed" | "cancelled" | "paused";
+type ActiveOperation = WorkerOperation | "initializeConfig" | "resume" | "retryFailedItems";
+
+const unfinishedStatusText: Record<string, string> = {
+  paused: "Paused",
+  interrupted: "Stopped unexpectedly",
+  "failed-items": "Finished with failed files",
+  failed: "Stopped after a failure",
+  stale: "Output changed since the run",
+  running: "Running in another window",
+};
+
+const pauseReasonText: Record<string, string> = {
+  user: "paused by you",
+  "low-disk-space": "paused automatically: the output drive is almost full",
+  "output-unavailable": "paused automatically: the output folder became unavailable",
+};
+
+function describeUnfinishedWork(work: UnfinishedWork): string {
+  const progress = work.total > 0 ? `${work.completed}/${work.total} items` : `${work.completed} items`;
+  const failed = work.failed > 0 ? `, ${work.failed} failed` : "";
+  const reason = work.status === "paused" && work.pauseReason
+    ? ` (${pauseReasonText[work.pauseReason] ?? work.pauseReason})` : "";
+  return `${unfinishedStatusText[work.status] ?? work.status}${reason}: ${progress}${failed}.`;
+}
 
 interface Settings {
   backendPath: string;
@@ -253,7 +279,15 @@ function eventText(event: WorkerEvent): string {
     case "output":
       return event.text;
     case "completed":
-      return `Operation ${event.status} (exit code ${event.exitCode}).`;
+      return event.status === "paused"
+        ? "Paused. Progress is saved; resume it from Unfinished work."
+        : `Operation ${event.status} (exit code ${event.exitCode}).`;
+    case "job":
+      return event.resumed ? "Resuming saved work…" : "Progress is being saved; this run can be paused and resumed.";
+    case "pauseRequested":
+      return event.scope === "item"
+        ? "Pausing after the current file…"
+        : "Pausing after the current album…";
     case "error":
       return event.message;
     case "ready":
@@ -350,7 +384,7 @@ export function App() {
   const activeSourceRef = useRef(0);
   const previewVersionRef = useRef(0);
   const activePreviewVersionRef = useRef(0);
-  const activeOperationRef = useRef<WorkerOperation | "initializeConfig" | null>(null);
+  const activeOperationRef = useRef<ActiveOperation | null>(null);
   const activeReportPathRef = useRef("");
   const pendingFind = useRef<{ profile: DuplicateSelectionProfile | null } | null>(null);
   const activeMovePathsRef = useRef<string[]>([]);
@@ -359,6 +393,21 @@ export function App() {
   const [previewReady, setPreviewReady] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [operationFailure, setOperationFailure] = useState<OperationFailureDetails | null>(null);
+  const [pauseAvailable, setPauseAvailable] = useState(false);
+  const [pauseRequested, setPauseRequested] = useState<PauseScope | null>(null);
+  const [unfinishedWork, setUnfinishedWork] = useState<UnfinishedWork[]>([]);
+  const [unfinishedMessage, setUnfinishedMessage] = useState("");
+
+  async function refreshUnfinishedWork() {
+    try {
+      setUnfinishedWork(await window.audioLibrary.listUnfinishedWork());
+      setUnfinishedMessage("");
+    } catch (error) {
+      setUnfinishedMessage(`Could not read unfinished work: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const refreshUnfinishedWorkRef = useRef(refreshUnfinishedWork);
+  refreshUnfinishedWorkRef.current = refreshUnfinishedWork;
 
   const selectedOperation = screen === "settings" ? null : screen;
   const usesCatalogInput = selectedOperation === "duplicates" || selectedOperation === "databaseImport";
@@ -422,6 +471,7 @@ export function App() {
       setAudioInputPath(value.libraryPath);
       if (value.backendPath) {
         void loadBackendConfiguration(value.backendPath, value.configPath, false);
+        void refreshUnfinishedWorkRef.current();
       } else {
         setScreen("settings");
         setConfigurationMessage("Choose or discover the backend, then use an existing configuration or create one from defaults.");
@@ -478,14 +528,17 @@ export function App() {
         setStructuredAvailable(null);
         const operation = activeOperationRef.current;
         const label = activeModeRef.current === "preview" ? "Preview" :
-          operation && operation !== "initializeConfig" ? operationInfo[operation].title : "Operation";
+          operation && operation in operationInfo ? operationInfo[operation as WorkerOperation].title : "Operation";
         setRunOperationLabel(`${label} (${source.index}/${source.total})`);
         setRunMessage(`Source ${source.index}/${source.total}: ${source.inputPath}`);
       }
       if (event.type === "ready") {
         activeFeaturesRef.current = event.features ?? [];
         setStructuredAvailable(event.features?.includes("progress.structured.v1") ?? false);
+        setPauseAvailable(activeModeRef.current === "run" &&
+          (event.features?.includes("operation.pause.v1") ?? false));
       }
+      if (event.type === "pauseRequested") setPauseRequested(event.scope);
       if (event.type === "progress" && event.progress) {
         const progress = source ? { ...event.progress,
           overallFraction: (source.index - 1 + event.progress.overallFraction) / source.total,
@@ -551,7 +604,11 @@ export function App() {
         });
       }
       setRunState(result.status);
-      setRunMessage(result.status === "cancelled"
+      setRunMessage(result.status === "paused"
+        ? `Paused; nothing is lost. ${result.sourceBatch
+          ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed; later sources were not started. ` : ""}` +
+          "Resume it from Unfinished work to continue where it stopped."
+        : result.status === "cancelled"
         ? `Stopped. ${result.sourceBatch ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed. ` : ""}` +
           "Completed outputs are retained; inspect the destination for partial work."
         : result.status === "failed" ? result.diagnostics?.[0]?.message || "Operation failed. See the failure details below."
@@ -569,6 +626,9 @@ export function App() {
       activeReportPathRef.current = "";
       activeMovePathsRef.current = [];
       setActiveRequest("");
+      setPauseAvailable(false);
+      setPauseRequested(null);
+      void refreshUnfinishedWorkRef.current();
     });
     const unsubscribeError = window.audioLibrary.onOperationError((failure) => {
       if (failure.requestId !== activeRequestRef.current) return;
@@ -587,6 +647,9 @@ export function App() {
       activeReportPathRef.current = "";
       activeMovePathsRef.current = [];
       setActiveRequest("");
+      setPauseAvailable(false);
+      setPauseRequested(null);
+      void refreshUnfinishedWorkRef.current();
     });
     return () => {
       unsubscribeEvent();
@@ -975,6 +1038,8 @@ export function App() {
     setRunState("running");
     setRunProgress(null);
     setStructuredAvailable(null);
+    setPauseAvailable(false);
+    setPauseRequested(null);
     setElapsedMs(0);
     runStartedAtRef.current = performance.now();
     setRunOperationLabel(mode === "preview" ? "Preview" : operationInfo[selectedOperation].title);
@@ -1256,6 +1321,77 @@ export function App() {
     }
   }
 
+  async function pauseOperation(scope: PauseScope) {
+    if (!activeRequest) return;
+    setPauseRequested(scope);
+    setRunMessage(scope === "item" ? "Pausing after the current file…" : "Pausing after the current album…");
+    try {
+      await window.audioLibrary.pauseOperation(activeRequest, scope);
+    } catch (error) {
+      setPauseRequested(null);
+      setErrorMessage(`Could not pause: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function continueUnfinishedWork(work: UnfinishedWork, operation: "resume" | "retryFailedItems",
+    skipSuspect = false) {
+    if (activeRequest) {
+      setErrorMessage("Wait for the current operation to finish, or pause it, before resuming other work.");
+      return;
+    }
+    const requestId = crypto.randomUUID();
+    setErrorMessage("");
+    setOperationFailure(null);
+    setPreviewReady(false);
+    setRunState("running");
+    setRunProgress(null);
+    setStructuredAvailable(null);
+    setPauseAvailable(false);
+    setPauseRequested(null);
+    setElapsedMs(0);
+    runStartedAtRef.current = performance.now();
+    const title = operationInfo[work.operation as WorkerOperation]?.title ?? work.operation;
+    setRunOperationLabel(`${operation === "resume" ? "Resume" : "Retry failed files"}: ${title}`);
+    setRunMessage(operation === "resume" ? "Resuming saved work…" : "Retrying the files that failed…");
+    cancelDuplicatePreparation();
+    activeRequestRef.current = requestId;
+    activeSourceRef.current = 0;
+    activeModeRef.current = "run";
+    activeOperationRef.current = operation;
+    pendingFind.current = null;
+    activeReportPathRef.current = "";
+    activeMovePathsRef.current = [];
+    setActiveRequest(requestId);
+    try {
+      await window.audioLibrary.startOperation({
+        requestId, operation, mode: "run",
+        parameters: { jobId: work.jobId, ...(skipSuspect ? { skipSuspect: true } : {}) },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      activeRequestRef.current = "";
+      activeOperationRef.current = null;
+      setActiveRequest("");
+      setRunState("failed");
+      setRunMessage(message);
+      setOperationFailure({ message, diagnostics: [], rawDiagnostics: "", canChooseOutput: false });
+    }
+  }
+
+  async function dismissUnfinishedWork(work: UnfinishedWork) {
+    if (!window.confirm(
+      `Forget this unfinished ${work.operation}?\n\n${work.input}\n\n` +
+      "Completed outputs stay where they are, but this run can no longer be resumed.")) {
+      return;
+    }
+    try {
+      await window.audioLibrary.dismissUnfinishedWork(work.jobId);
+    } catch (error) {
+      setUnfinishedMessage(`Could not dismiss: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    await refreshUnfinishedWork();
+  }
+
   return (
     <div className="shell">
       <aside className="rail">
@@ -1297,10 +1433,25 @@ export function App() {
       <main className="workbench">
         <section className="run-status" aria-label="Operation status">
           <span className={`status-mark mark-${runState}`} aria-hidden="true">
-            {runState === "succeeded" ? "✓" : runState === "failed" ? "!" : runState === "cancelled" ? "–" : runState === "running" ? "…" : "·"}
+            {runState === "succeeded" ? "✓" : runState === "failed" ? "!" : runState === "cancelled" ? "–" :
+              runState === "paused" ? "‖" : runState === "running" ? "…" : "·"}
           </span>
           <RunProgress progress={runProgress} state={runState} message={runMessage}
             operation={runOperationLabel} elapsedMs={elapsedMs} structuredAvailable={structuredAvailable} />
+          {isRunning && pauseAvailable && (
+            <>
+              <button className="quiet-button" onClick={() => void pauseOperation("album")} type="button"
+                disabled={pauseRequested !== null}
+                title="Finish the album in progress, then stop and save progress so the run can be resumed later.">
+                {pauseRequested ? "Pausing…" : "Pause after album"}
+              </button>
+              <button className="quiet-button" onClick={() => void pauseOperation("item")} type="button"
+                disabled={pauseRequested === "item"}
+                title="Finish only the file in progress, then stop and save progress.">
+                Pause after file
+              </button>
+            </>
+          )}
           {isRunning && (
             <button className="quiet-button danger-text" onClick={() => void cancelOperation()} type="button">
               Stop worker
@@ -1325,9 +1476,68 @@ export function App() {
           <div className={`run-chip run-${runState}`}>
             <span className="state-dot" />
             {runState === "running" ? "Working" : runState === "succeeded" ? "Complete" :
-              runState === "failed" ? "Needs attention" : runState === "cancelled" ? "Stopped" : "Ready"}
+              runState === "failed" ? "Needs attention" : runState === "cancelled" ? "Stopped" :
+              runState === "paused" ? "Paused" : "Ready"}
           </div>
         </header>
+
+        {(unfinishedWork.length > 0 || unfinishedMessage) && (
+          <section className="unfinished-work" aria-label="Unfinished work">
+            <div className="unfinished-head">
+              <strong>Unfinished work</strong>
+              <span>Paused or interrupted runs keep their progress. Resume continues from the last unfinished item.</span>
+            </div>
+            {unfinishedMessage && <p className="unfinished-error">{unfinishedMessage}</p>}
+            <ul>
+              {unfinishedWork.map((work) => (
+                <li key={work.jobId} className={`unfinished-${work.status}`}>
+                  <div className="unfinished-text">
+                    <strong>{operationInfo[work.operation as WorkerOperation]?.title ?? work.operation}</strong>
+                    <span title={work.input}>{work.input}</span>
+                    <span>{describeUnfinishedWork(work)}{work.updated ? ` Last saved ${work.updated}.` : ""}</span>
+                    {work.lastItem && work.status !== "failed-items" && (
+                      <span title={work.lastItem}>Will restart at: {work.lastItem}</span>
+                    )}
+                    {work.suspects.length > 0 && (
+                      <span className="unfinished-warning" title={work.suspects.join("\n")}>
+                        Stopped repeatedly on: {work.suspects[0]}
+                        {work.suspects.length > 1 ? ` (+${work.suspects.length - 1} more)` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <div className="unfinished-actions">
+                    {work.status === "failed-items" ? (
+                      <button className="quiet-button compact-button" type="button" disabled={!!activeRequest}
+                        onClick={() => void continueUnfinishedWork(work, "retryFailedItems")}>
+                        Retry failed files
+                      </button>
+                    ) : work.status !== "stale" && work.status !== "running" && (
+                      <>
+                        <button className="quiet-button compact-button" type="button" disabled={!!activeRequest}
+                          onClick={() => void continueUnfinishedWork(work, "resume")}>
+                          Resume
+                        </button>
+                        {work.suspects.length > 0 && (
+                          <button className="quiet-button compact-button" type="button" disabled={!!activeRequest}
+                            title="Resume, recording the files the run kept stopping on as failed instead of trying them again."
+                            onClick={() => void continueUnfinishedWork(work, "resume", true)}>
+                            Resume, skip problem files
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {work.status !== "running" && (
+                      <button className="quiet-button compact-button danger-text" type="button"
+                        disabled={!!activeRequest} onClick={() => void dismissUnfinishedWork(work)}>
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {errorMessage && (
           <div className="alert" role="alert">

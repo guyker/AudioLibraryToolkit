@@ -29,6 +29,7 @@ add_library(AudioLibraryToolkitCore STATIC
     src/catalog/CatalogDatabase.cpp
     src/catalog/MediaRecordJson.cpp
     src/common/CommonUtils.cpp
+    src/common/JobJournal.cpp
     src/common/JsonUtils.cpp
     src/conversion/CueSheet.cpp
     src/conversion/FolderConvert.cpp
@@ -90,6 +91,7 @@ endif()
 add_executable(AudioLibraryToolkit
     src/app/AudioLibraryToolkitMain.cpp
     src/app/ApplicationServices.cpp
+    src/app/JobInvocation.cpp
     src/app/WorkerProtocol.cpp)
 target_link_libraries(AudioLibraryToolkit PRIVATE AudioLibraryToolkitCore)
 # Stage the first-run configuration template beside the built executable.

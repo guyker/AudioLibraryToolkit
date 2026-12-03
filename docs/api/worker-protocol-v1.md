@@ -28,6 +28,12 @@ checks, collision handling, and output safety rules remain authoritative.
 | `migrateConfiguration` | `configRevision` from the check | `configPath` |
 | `validateConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
 | `saveConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
+| `listUnfinishedWork` | none | `includeStale`, `configPath` |
+| `resume` | `jobId` | `skipSuspect`, `acceptChanges`, `configPath` |
+| `dismissUnfinishedWork` | `jobId` | `configPath` |
+| `retryFailedItems` | `jobId` | `configPath` |
+
+The last four operations are advertised by feature `jobs.resume.v1`; see [Pause and unfinished work](#pause-and-unfinished-work).
 
 Example:
 
@@ -145,11 +151,14 @@ filenames or transitive group membership. Older reports without `recursive: true
 The worker first emits a `ready` event with `protocolVersion` and the supported operation names in `capabilities`:
 `convert`, `scan`, `duplicates`, `databaseImport`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
 `readConfiguration`, `validateConfiguration`, `saveConfiguration`, `checkConfigurationUpgrade`, and
-`migrateConfiguration`. Clients must check that the requested operation
+`migrateConfiguration`, plus `listUnfinishedWork`, `resume`, `dismissUnfinishedWork` and `retryFailedItems` on
+workers with `jobs.resume.v1`. Clients must check that the requested operation
 is advertised before writing its request; a v1 worker may support only a subset. For each accepted request
 it emits `started`, zero or more `progress` and `output` events, then `completed`. Invalid or unsupported requests
 emit `error` with a message and do not start an operation. Every subsequent event carries the request's `requestId`.
-`completed.status` is `succeeded` or `failed`, with the command's `exitCode`.
+`completed.status` is `succeeded` or `failed`, with the command's `exitCode`. Workers advertising
+`operation.pause.v1` may also report `paused` (exit code 3) and add the run's `jobId`; see
+[Pause and unfinished work](#pause-and-unfinished-work).
 Failed completions may additionally carry `diagnostics`, an array of
 `{code, message, path?, actions: string[], recovery?}`. These are request-local backend error details,
 not text parsed from logs. `path` identifies the affected location; it grants no filesystem access.
@@ -216,6 +225,46 @@ counts span all batches of one library. Database record counts describe staged t
 published rows. Quarantine counts copy and verification file steps; successful receipts and source revalidation remain
 required before stage completion. These events do not replace audit/scan/repair reports or change filesystem policy.
 
+## Pause and unfinished work
+
+Executed (non-preview) `convert`, `repair` and `scan` runs are persistent jobs. When a run gets a job, the worker emits
+`{type:"job", jobId, operation, resumed}` before its work starts; `completed` then carries the same `jobId` whatever
+the status. Job ids contain only letters, digits, `-` and `_` (at most 96 characters). Job state is never written
+inside a source library: a per-user registry lists jobs, and a convert or repair run keeps its journal inside its
+output's in-progress marker.
+
+**Pause** (feature `operation.pause.v1`). While a request is running, a client may write a control line on stdin
+without waiting for completion:
+
+```json
+{"protocolVersion":1,"requestId":"c7f7","type":"control","action":"pause","scope":"album"}
+```
+
+`scope` is `album` (default: finish the album or folder in progress, then stop) or `item` (finish only the files
+already being processed). Accepted requests emit `pauseRequested {scope}`; a second request can narrow `album` to
+`item`. Control lines for unknown or non-pausable requests emit `error` and do not affect the run; a control line
+for a request that has already completed is ignored. Only `convert`, `repair`, `scan`, `resume` and
+`retryFailedItems` runs can be paused. The run then ends with `completed.status: "paused"`, exit code 3 and its
+`jobId`; completed outputs and the conversion in-progress marker are kept, and nothing is renamed or rolled back.
+A scan publishes nothing until it completes; its finished batches are checkpointed in the job state. Paused runs
+carry no `diagnostics`. The backend also pauses on its own (same completion) when the output folder becomes
+unreachable or its drive has less than 1 GiB free; the job's `pauseReason` is then `output-unavailable` or
+`low-disk-space` instead of `user`.
+
+**Unfinished work** (feature `jobs.resume.v1`). `listUnfinishedWork` completes with `output` text containing one JSON
+record per line; ignore other lines. Each record has `jobId`, `operation` (`convert`, `repair`, `scan`), `status`,
+`input`, `output`, `created`, `updated` (UTC), `pauseReason`, `lastItem` (the item to redo first), `sessions`, `total`,
+`completed`, `failed`, `suspects` (items active when two consecutive sessions stopped abnormally) and the replayed
+`invocation`. `status` is `paused`, `interrupted` (the process stopped without pausing: crash, kill or power loss),
+`failed`, `failed-items` (finished with failed files), `running` (owned by a live process) or, only with
+`includeStale`, `stale` (the output no longer carries its in-progress marker, so the job cannot resume).
+
+`resume` replays the job's original request with `resumed: true`: verified completed items are kept, and the item
+that was active when the job stopped is processed again. `skipSuspect` leaves out the recorded suspects;
+`acceptChanges` allows resuming after the output-shaping configuration changed (otherwise it fails). `retryFailedItems`
+reruns only failed items of a `failed-items` job in update mode. `dismissUnfinishedWork` forgets the job state only; it
+does not touch partial output or its marker. A `running` job cannot be resumed or dismissed.
+
 ## Cancellation and safety
 
 On POSIX, the worker creates a process group containing its FFmpeg child; clients must signal the process group
@@ -223,10 +272,15 @@ On POSIX, the worker creates a process group containing its FFmpeg child; client
 a kill-on-close Job Object, so terminating the worker stops its child. Cancellation may leave already-installed,
 verified outputs and crash-marker/temporary artifacts for inspection; it does not roll back completed work. The
 backend remains responsible for source protection, validation, destination conflicts, and install-after-verification.
-Clients must treat termination without a `completed` event as cancelled/indeterminate, never as success.
+Clients must treat termination without a `completed` event as cancelled/indeterminate, never as success. A terminated
+job run becomes `interrupted` unfinished work that can be resumed; prefer a pause control when the user wants to stop.
 
 ## Compatibility
 
 Clients must check `protocolVersion` and capabilities at worker startup. Unsupported versions, malformed messages,
 launch failures, stale configuration revisions, and exits without a completion event are errors. Protocol v1 is not a C++ ABI and exposes no
 backend implementation headers.
+
+Workers advertising `jobs.resume.v1` emit a `job` event and a completion `jobId` for every executed convert, repair
+or scan run, and workers advertising `operation.pause.v1` may complete with `status: "paused"`. A client that
+rejects unknown event types or completion statuses must be updated before it uses such a worker.

@@ -6,9 +6,70 @@ import { PassThrough, Writable } from "node:stream";
 import {
   WorkerClient,
   WorkerClientError,
+  WorkerRunControl,
   WORKER_PROTOCOL_VERSION,
+  parseUnfinishedWork,
   parseWorkerEvent,
 } from "../dist/index.js";
+
+test("parses job, pause-request and paused completion events", () => {
+  const parse = (value) => parseWorkerEvent(JSON.stringify({ protocolVersion: 1, requestId: "x", ...value }));
+  assert.deepEqual(parse({ type: "job", jobId: "j-1", operation: "convert", resumed: true }),
+    { protocolVersion: 1, requestId: "x", type: "job", jobId: "j-1", operation: "convert", resumed: true });
+  assert.equal(parse({ type: "pauseRequested", scope: "item" }).scope, "item");
+  assert.equal(parse({ type: "completed", exitCode: 3, status: "paused", jobId: "j-1" }).jobId, "j-1");
+  assert.throws(() => parse({ type: "completed", exitCode: 3, status: "paused" }), /Invalid completion event/);
+  assert.throws(() => parse({ type: "pauseRequested", scope: "forever" }));
+  assert.throws(() => parse({ type: "job", jobId: 1, operation: "convert", resumed: false }));
+});
+
+test("parses unfinished-work records and ignores other output", () => {
+  const record = { jobId: "j-1", operation: "repair", status: "interrupted", total: 4, completed: 2 };
+  const work = parseUnfinishedWork(`No header\n${JSON.stringify(record)}\n{not json\n{"jobId":1}\n`);
+  assert.equal(work.length, 1);
+  assert.equal(work[0].status, "interrupted");
+  assert.deepEqual(work[0].suspects, []);
+});
+
+test("sends a pause control line for the running request and keeps the paused job id", async () => {
+  const lines = [];
+  const control = new WorkerRunControl();
+  assert.equal(control.pause(), false);
+  const spawnWorker = () => {
+    const child = new EventEmitter();
+    child.pid = undefined;
+    child.kill = () => true;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const send = (value) => child.stdout.write(JSON.stringify({ protocolVersion: 1, requestId: "p", ...value }) + "\n");
+    child.stdin = new Writable({ write(chunk, _encoding, callback) {
+      for (const line of chunk.toString().split("\n").filter(Boolean)) {
+        const message = JSON.parse(line);
+        lines.push(message);
+        if (message.type === "run") setImmediate(() => send({ type: "started" }));
+        if (message.type === "control") {
+          setImmediate(() => send({ type: "completed", exitCode: 3, status: "paused", jobId: "j-9" }));
+        }
+      }
+      callback();
+    } });
+    child.stdin.on("finish", () => setImmediate(() => {
+      child.stdout.end();
+      child.stderr.end();
+      child.emit("close", 3, null);
+    }));
+    setImmediate(() => child.stdout.write(JSON.stringify({ protocolVersion: 1, requestId: "", type: "ready",
+      capabilities: ["convert"], features: ["operation.pause.v1"] }) + "\n"));
+    return child;
+  };
+  const result = await new WorkerClient("fixture-worker", process.env, spawnWorker).run(
+    { operation: "convert", parameters: { inputPath: "fixture" } },
+    { requestId: "p", control, onEvent: (event) => { if (event.type === "started") control.pause("item"); } });
+  assert.deepEqual(lines[1], { protocolVersion: 1, requestId: "p", type: "control", action: "pause", scope: "item" });
+  assert.equal(result.status, "paused");
+  assert.equal(result.jobId, "j-9");
+  assert.equal(control.pause(), false);
+});
 
 test("parses a compatible ready event and its advertised operations", () => {
   const event = parseWorkerEvent(JSON.stringify({

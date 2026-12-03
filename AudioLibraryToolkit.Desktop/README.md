@@ -33,6 +33,9 @@ Add and name source folders in **Settings > Library & paths**. Convert audio and
 list rather than a second manual source field. Check one or more **Sources for this run**; initial checks follow
 Settings, but changes (including temporarily checking a disabled source) stay private to this session.
 Selected sources run sequentially, stopping on failure or cancellation. Conversion previews them all before confirmation.
+Convert, repair and scan can be paused after the current album or file. Paused or interrupted (crashed or killed) runs
+are listed under **Unfinished work**, where you can resume, retry failed items or dismiss them; the desktop and
+toolkit must be updated together for this feature.
 Same-path entries can be selected independently; selecting both warns about repeated work and processes both.
 Each selected source shows an approximate album-folder count, calculated in the background without reading audio.
 Conversion and repair show non-mutating

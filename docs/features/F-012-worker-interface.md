@@ -42,7 +42,8 @@ output root followed by a fresh preview, never deleting or moving source/output 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Headless worker boundary; Threading and process lifetime
 - Protocol: `docs/api/worker-protocol-v1.md`; duplicate reports: `docs/schemas/duplicate-report-v1.schema.json`
-- Configuration: F-007; conversion and tag decisions: F-002; duplicate review: F-005
+- Configuration: F-007; conversion and tag decisions: F-002; duplicate review: F-005; pause, resume and unfinished
+  work (control line, `job` event, `paused` status): F-014
 
 ## Acceptance checks
 - [x] The worker announces protocol version 1 and supported operations; clients reject unadvertised operations before

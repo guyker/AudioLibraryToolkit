@@ -1629,7 +1629,7 @@ FindingImpact DescribeFindingImpact(const Finding& finding)
 
 int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     const std::set<std::string>& rules, Plan& plan, std::size_t workers, bool dryRun,
-    const RepairIntegrity::Categories& categories)
+    const RepairIntegrity::Categories& categories, const Jobs::JobBinding& job)
 {
     spdlog::info("Repair source folder: '{}'.", utf8(input));
     plan = {};
@@ -1637,6 +1637,10 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     plan.categories = categories;
     plan.workers = workers;
     plan.dryRun = dryRun;
+    if (!dryRun) plan.job = job;
+    const bool resuming = plan.job.resume && !plan.job.id.empty();
+    std::optional<Jobs::JournalState> journal;
+    if (resuming) journal = Jobs::LoadJournal(plan.job.id);
     if (workers == 0 || workers > 16) {
         spdlog::error("Repair workers must be between 1 and 16.");
         return -1;
@@ -1865,7 +1869,21 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
                     return -1;
                 }
                 const bool targetExists = fs::exists(targetStatus);
-                if (targetExists) {
+                bool resumedInstalled = false;
+                bool replace = false;
+                if (targetExists && resuming && fs::is_regular_file(targetStatus)) {
+                    // Kept only when this job installed it and neither it nor its source changed since.
+                    const auto found = journal->installed.find(Jobs::ItemKey(plan.output, target));
+                    std::error_code evidenceError;
+                    resumedInstalled = found != journal->installed.end() &&
+                        found->second.source == Jobs::ItemKey(plan.input, entry.path()) &&
+                        found->second.sourceModified == Jobs::FileTimeValue(modified) &&
+                        fs::file_size(target, evidenceError) == found->second.size && !evidenceError &&
+                        Jobs::FileTimeValue(fs::last_write_time(target, evidenceError)) == found->second.modified &&
+                        !evidenceError;
+                    replace = !resumedInstalled;
+                }
+                if (targetExists && !resumedInstalled && !replace) {
                     if (!overwrite) {
                         plan.conflicts.push_back(target);
                     }
@@ -1877,8 +1895,10 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
                 const auto fixes = repairSources.find(entry.path());
                 const bool repair = fixes != repairSources.end();
                 plan.files.push_back({ entry.path(), target, {}, size, modified, repair,
-                    repair ? fixes->second : FixList{}, "not-attempted" });
+                    repair ? fixes->second : FixList{}, resumedInstalled ? "installed" : "not-attempted" });
                 plan.files.back().temporary = temporaryPath(target);
+                plan.files.back().replace = replace;
+                if (resumedInstalled) ++plan.resumedFiles;
                 if (repair && !categories.Legacy()) {
                     const auto idx = std::lower_bound(candidates.begin(), candidates.end(), entry.path()) - candidates.begin();
                     plan.files.back().sourceDigest = inspections[idx].sourceDigest;
@@ -1904,7 +1924,8 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     for (const auto& directory : directories) {
         const auto target = plan.output / directory;
         if (!validateOutputDirectoryChain(plan.output, directory, canonicalInput, false)) return -1;
-        if (fs::exists(target, ec) && (!overwrite || !fs::is_directory(target, ec) || ec)) {
+        if (fs::exists(target, ec) && (!overwrite || !fs::is_directory(target, ec) || ec) &&
+            !(resuming && fs::is_directory(target, ec) && !ec)) {
             plan.conflicts.push_back(target);
         }
         if (ec) {
@@ -1930,7 +1951,8 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
             spdlog::error("Cannot inspect repair report destination '{}': {}", utf8(report), ec.message());
             return -1;
         }
-        if (fs::exists(destination) && (!overwrite || !fs::is_regular_file(destination))) {
+        if (fs::exists(destination) && (!overwrite || !fs::is_regular_file(destination)) &&
+            !(resuming && fs::is_regular_file(destination))) {
             plan.conflicts.push_back(report);
         }
     }
@@ -1942,12 +1964,25 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
             spdlog::error("Cannot inspect repair in-progress marker '{}': {}", utf8(marker), ec.message());
             return -1;
         }
-        if (fs::exists(markerStatus)) {
+        if (resuming && !fs::is_directory(markerStatus)) {
+            spdlog::error("Repair output '{}' no longer carries the in-progress marker of job {}; it cannot be "
+                "resumed. Dismiss the job and start a new repair.", utf8(plan.output), plan.job.id);
+            return -1;
+        }
+        if (!resuming && fs::exists(markerStatus)) {
             spdlog::error("Repair output '{}' contains in-progress marker '{}' from an earlier unfinished or failed "
                 "run. Inspect that output and its repair-report.json, then move the output folder away or remove "
                 "the marker before running again; overwrite does not clear it.", utf8(plan.output), utf8(marker));
+            if (const auto unfinished = Jobs::FindByOutput(plan.output, "repair")) {
+                spdlog::info("This output belongs to unfinished job {} ({}); continue it with: "
+                    "AudioLibraryToolkit resume {}", unfinished->id, unfinished->status, unfinished->id);
+            }
             return -1;
         }
+    }
+    if (resuming && plan.resumedFiles > 0) {
+        spdlog::info("Resuming job {}: {} of {} file(s) already installed and verified unchanged.",
+            plan.job.id, plan.resumedFiles, plan.files.size());
     }
     planning.Finish();
     return 0;
@@ -2062,18 +2097,94 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
         spdlog::error("Cannot validate repair source before execution: {}", ec.message());
         return -1;
     }
+    // Persistent job state (pause/resume, crash recovery); inactive when the plan has no job id.
+    const bool resuming = plan.job.resume && !plan.job.id.empty();
+    Jobs::JobRun jobRun;
+    std::optional<Jobs::ScopedJobActivity> activity;
     std::unique_ptr<SafeOutputTree> safeOutput;
+    bool adoptingMarker = false;
     try {
         safeOutput = std::make_unique<SafeOutputTree>(plan.output, canonicalSource);
-        safeOutput->CreateDirectoryExclusive(markerName);
+        std::error_code markerError;
+        adoptingMarker = resuming && fs::is_directory(plan.output / markerName, markerError) && !markerError;
+        if (!adoptingMarker) safeOutput->CreateDirectoryExclusive(markerName);
+    }
+    catch (const std::exception& exception) {
+        spdlog::error("Cannot safely prepare repair output: {}", exception.what());
+        return -1;
+    }
+    {
+        // The journal and lock live inside the marker; the lock is held before an adopted marker's
+        // temporaries are touched.
+        std::string jobError;
+        if (!jobRun.Begin(plan.job, "repair", plan.input, plan.output, plan.files.size(), plan.resumedFiles, jobError)) {
+            spdlog::error("Cannot start job {}: {}", plan.job.id, jobError);
+            if (!adoptingMarker) {
+                Jobs::RemoveMarkerJobFiles(plan.output / markerName);
+                try {
+                    safeOutput->RemoveDirectory(markerName);
+                }
+                catch (const std::exception& exception) {
+                    spdlog::warn("Cannot remove the unused repair marker: {}", exception.what());
+                }
+            }
+            return -1;
+        }
+        if (jobRun.Active()) activity.emplace();
+    }
+    try {
+        std::error_code markerError;
+        if (adoptingMarker) {
+            // Resume adopts the marker of the interrupted session and discards its abandoned temporaries.
+            std::size_t removedTemporaries = 0;
+            for (auto it = fs::recursive_directory_iterator(plan.output,
+                     fs::directory_options::skip_permission_denied, markerError);
+                 !markerError && it != fs::recursive_directory_iterator(); it.increment(markerError)) {
+                std::error_code entryError;
+                const auto name = it->path().filename().string();
+                if (it->is_regular_file(entryError) && !entryError && name.starts_with(".afc-repair-") &&
+                    name.ends_with(".tmp") && fs::remove(it->path(), entryError) && !entryError) {
+                    ++removedTemporaries;
+                }
+            }
+            if (removedTemporaries > 0) {
+                spdlog::info("Removed {} temporary file(s) left by the interrupted session.", removedTemporaries);
+            }
+        }
         for (const auto& file : plan.files) {
             safeOutput->EnsureDirectory(file.target.lexically_relative(plan.output).parent_path());
         }
     }
     catch (const std::exception& exception) {
         spdlog::error("Cannot safely prepare repair output: {}", exception.what());
+        jobRun.Abort();
         return -1;
     }
+    for (const auto& file : plan.files) {
+        if (!file.repair || file.status != "installed") continue;
+        for (auto& finding : plan.findings) {
+            if (finding.source == file.source && finding.status == "repairable") finding.status = "repaired";
+        }
+    }
+    const auto journalItem = [&](const PlannedFile& file, bool failed) {
+        if (!jobRun.Active()) return;
+        const auto key = Jobs::ItemKey(plan.output, file.target);
+        if (failed) {
+            jobRun.Log().Failed(key);
+        }
+        else {
+            Jobs::InstalledEntry entry;
+            entry.source = Jobs::ItemKey(plan.input, file.source);
+            entry.sourceModified = Jobs::FileTimeValue(file.modified);
+            std::error_code statError;
+            entry.size = fs::file_size(file.target, statError);
+            if (!statError) entry.modified = Jobs::FileTimeValue(fs::last_write_time(file.target, statError));
+            // Without full evidence the file is simply repaired again on resume.
+            if (statError) return;
+            jobRun.Log().Installed(key, entry);
+        }
+        jobRun.Progress(key, failed);
+    };
 
     spdlog::info("Repair source folder: '{}'.", utf8(plan.input));
     std::string error;
@@ -2083,12 +2194,45 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
         std::unique_ptr<SafeOutputFile> output;
     };
     fs::path currentAlbum;
-    RepairProgress execution("installation", plan.files.size(), "verified files installed");
-    for (std::size_t first = 0; first < plan.files.size() && error.empty(); first += plan.workers) {
-        const auto count = (std::min)(plan.workers, plan.files.size() - first);
+    std::vector<std::size_t> pending;
+    for (std::size_t index = 0; index < plan.files.size(); ++index) {
+        if (plan.files[index].status != "installed") pending.push_back(index);
+    }
+    // Albums (source folders) with a file claimed in this session: an album-scope pause lets them finish.
+    std::set<fs::path> startedAlbums;
+    bool paused = false;
+    RepairProgress execution("installation", pending.size(), "verified files installed");
+    for (std::size_t next = 0; next < pending.size() && error.empty();) {
+        std::vector<std::size_t> batch;
+        if (jobRun.Active()) {
+            if (Jobs::PauseController::Requested() == Jobs::PauseScope::None) {
+                Jobs::CheckOutputResources(plan.output);
+            }
+            const auto scope = Jobs::PauseController::Requested();
+            if (scope != Jobs::PauseScope::None) {
+                // Album scope completes the albums already started; any other scope stops at this batch boundary.
+                while (scope == Jobs::PauseScope::Album && batch.size() < plan.workers &&
+                       next + batch.size() < pending.size() &&
+                       startedAlbums.contains(plan.files[pending[next + batch.size()]].source.parent_path())) {
+                    batch.push_back(pending[next + batch.size()]);
+                }
+                if (batch.empty()) {
+                    paused = true;
+                    break;
+                }
+            }
+        }
+        while (batch.empty() || (Jobs::PauseController::Requested() == Jobs::PauseScope::None &&
+               batch.size() < plan.workers && next + batch.size() < pending.size())) {
+            batch.push_back(pending[next + batch.size()]);
+        }
+        next += batch.size();
+        const auto count = batch.size();
         std::vector<StagedFile> staged(count);
         for (std::size_t index = 0; index < count; ++index) {
-            const auto& file = plan.files[first + index];
+            const auto& file = plan.files[batch[index]];
+            startedAlbums.insert(file.source.parent_path());
+            if (jobRun.Active()) jobRun.Log().Started(Jobs::ItemKey(plan.output, file.target));
             if (file.repair && file.source.parent_path() != currentAlbum) {
                 currentAlbum = file.source.parent_path();
                 spdlog::info("Repairing album folder: {}", utf8(currentAlbum));
@@ -2096,7 +2240,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
         }
         try {
             BoundedTaskRunner::ForEach(count, plan.workers, [&](std::size_t index) {
-                auto& file = plan.files[first + index];
+                auto& file = plan.files[batch[index]];
                 execution.SetDetail("Staging with up to " + std::to_string(plan.workers) + " workers");
                 const auto itemPath = utf8(file.source.lexically_relative(plan.input));
                 std::string decodeStage = "Strict source decode";
@@ -2213,7 +2357,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
             error = "cannot run repair workers: " + std::string(exception.what());
         }
         for (std::size_t index = 0; index < count && error.empty(); ++index) {
-            auto& file = plan.files[first + index];
+            auto& file = plan.files[batch[index]];
             auto& result = staged[index];
             if (!result.error.empty()) {
                 file.status = "failed";
@@ -2252,7 +2396,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
                     error = file.proof.error = "Source changed before verified output installation.";
                     break;
                 }
-                if (!result.output->Install(file.target.filename(), plan.overwrite)) {
+                if (!result.output->Install(file.target.filename(), plan.overwrite || file.replace)) {
                     file.status = "failed";
                     error = "cannot install verified repair output: " + utf8(file.target);
                     break;
@@ -2302,15 +2446,43 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
                 if (copied) ++*copied;
             }
             file.status = "installed";
+            journalItem(file, false);
             execution.Advance();
         }
         for (std::size_t index = 0; index < count; ++index) {
-            auto& file = plan.files[first + index];
+            auto& file = plan.files[batch[index]];
             staged[index].output.reset();
             if (file.status == "processing") file.status = "not-attempted";
+            if (file.status == "failed") journalItem(file, true);
         }
     }
-    execution.Finish(error.empty());
+    execution.Finish(error.empty() && !paused);
+    if (paused && error.empty()) {
+        const auto reason = Jobs::PauseController::Reason();
+        bool reportOk = false;
+        try {
+            reportOk = outputDirectory.IsAnchored(plan.output) && safeOutput->Validate() &&
+                writeSafeReport(*safeOutput, reportName, reportJson(plan, "paused", ""), true) &&
+                writeSafeReport(*safeOutput, summaryName, summaryHtml(plan, "paused", ""), true);
+        }
+        catch (const std::exception& exception) {
+            spdlog::error("Cannot write the paused repair report: {}", exception.what());
+        }
+        if (!reportOk) spdlog::warn("The paused repair report could not be written or verified.");
+        jobRun.Paused(reason);
+        const auto done = std::count_if(plan.files.begin(), plan.files.end(),
+            [](const PlannedFile& file) { return file.status == "installed"; });
+        spdlog::warn("Repair paused ({}): {} of {} files installed; output '{}' keeps its in-progress marker.",
+            reason, done, plan.files.size(), utf8(plan.output));
+        if (reason == "low-disk-space") {
+            spdlog::warn("Free space on the output drive is below {} MiB.", Jobs::MinimumFreeBytes / (1024 * 1024));
+        }
+        else if (reason == "output-unavailable") {
+            spdlog::warn("The output folder is no longer reachable; reconnect the drive before resuming.");
+        }
+        spdlog::info("Resume with: AudioLibraryToolkit resume {}", plan.job.id);
+        return PausedResult;
+    }
     RepairProgress finalization("finalization");
 
     const bool attention = std::any_of(plan.findings.begin(), plan.findings.end(),
@@ -2333,11 +2505,11 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
     if (!outputAnchored) {
         if (error.empty()) error = "repair output directory changed during execution";
     }
-    else if (!writeSafeReport(*safeOutput, reportName, reportJson(plan, reportStatus, error), plan.overwrite)) {
+    else if (!writeSafeReport(*safeOutput, reportName, reportJson(plan, reportStatus, error), plan.overwrite || resuming)) {
         spdlog::error("Cannot write or verify repair report '{}'.", utf8(plan.output / reportName));
         if (error.empty()) error = "cannot write or verify repair report";
     }
-    else if (!writeSafeReport(*safeOutput, summaryName, summaryHtml(plan, reportStatus, error), plan.overwrite)) {
+    else if (!writeSafeReport(*safeOutput, summaryName, summaryHtml(plan, reportStatus, error), plan.overwrite || resuming)) {
         spdlog::error("Cannot write or verify repair summary '{}'; JSON report: '{}'.",
             utf8(plan.output / summaryName), utf8(plan.output / reportName));
         if (error.empty()) error = "cannot write or verify repair summary";
@@ -2349,6 +2521,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
     if (error.empty() && outputDirectory.IsAnchored(plan.output)) {
         try {
             safeOutput->Validate();
+            jobRun.ReleaseMarker();
             safeOutput->RemoveDirectory(markerName);
             markerRemoved = true;
         }
@@ -2357,6 +2530,7 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
         }
     }
     if (error.empty() && outputDirectory.IsAnchored(plan.output) && markerRemoved) {
+        jobRun.Finished("completed");
         if (attention) {
             spdlog::warn("Repair completed with findings requiring review; report '{}'.", utf8(plan.output / reportName));
             return 1;
@@ -2371,6 +2545,10 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
     }
     spdlog::error("Repair failed: {}; output and in-progress marker retained at '{}'.",
         error, utf8(plan.output));
+    jobRun.Abort();
+    if (!plan.job.id.empty()) {
+        spdlog::info("After fixing the cause, continue with: AudioLibraryToolkit resume {}", plan.job.id);
+    }
     return -1;
 }
 }

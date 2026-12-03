@@ -1,0 +1,74 @@
+# F-014: Pause, resume and recovery of library work
+
+Status: experimental
+
+## Behaviour
+Every executed (non-preview) convert, repair and scan run is a persistent **job**. A job id is printed at start
+(`Job <id>: if this run is paused or interrupted, continue with: AudioLibraryToolkit resume <id>`). Nothing is
+written to source libraries. Job state has two parts:
+
+- A per-user **registry** lists jobs for discovery: `%LOCALAPPDATA%\AudioLibraryToolkit\jobs\<id>\job.json` on
+  Windows, `$XDG_STATE_HOME/AudioLibraryToolkit/jobs/<id>` (default `~/.local/state/...`) elsewhere, or under
+  `AUDIOLIBRARYTOOLKIT_STATE_DIR` when set.
+- The **crash-safe journal** of a convert or repair run lives in its output's in-progress marker
+  (`.conversion-in-progress` / `.repair-in-progress`): `run.json` (job identity), the append-only `journal.jsonl` of
+  installed and failed items (CRC per line) and the `lock`. They are removed with the marker when the run completes.
+  A scan has no output marker, so its journal and batch checkpoint stay in the registry directory.
+
+- **Pause.** In the CLI and menu, Ctrl+C during a job pauses instead of exiting: the first press finishes the album or
+  folder in progress, the second only the files already being processed, the third exits immediately (the job remains
+  resumable). The desktop client offers *Pause after album* and *Pause after file*. A paused run ends with exit code
+  3 (worker status `paused`); its completed outputs and the conversion in-progress marker remain, and nothing is
+  renamed. A paused scan publishes nothing; finished batches are checkpointed and reused.
+- **Automatic pause.** Before claiming each item the run pauses when the output folder is unreachable (drive removed)
+  or its drive has less than 1 GiB free (`output-unavailable` / `low-disk-space`).
+- **Abnormal stop.** A crash, kill or power loss leaves the job `interrupted`, detected by the job's lock not being held.
+- **Indication.** The interactive menu lists unfinished work at start and offers option 8 *Unfinished work*.
+  `AudioLibraryToolkit jobs list [--all] [--json]` lists it in the CLI, and the desktop client shows an
+  *Unfinished work* panel. Each entry shows its status (`paused`, `interrupted`, `failed`, `failed-items`, `running`,
+  `stale`), progress, output, last update and the item that will be redone first.
+- **Resume.** `AudioLibraryToolkit resume <id>` (menu option 8, desktop *Resume*) replays the original request. Items
+  whose installation is journaled and whose output still matches are kept. The item that was active when the job
+  stopped is processed again, so at most one item per active worker is redone. Resume refuses a changed
+  output-shaping configuration unless `--accept-changes` is given, refuses a marker whose `run.json` names another
+  job, and refuses a job whose output lost its in-progress marker (`stale`). `--jobs` overrides parallelism for the
+  resumed session.
+- **Poison items.** Items that were active when two consecutive sessions stopped abnormally are listed as suspects.
+  `--skip-suspect` (menu `SKIP`, desktop *Resume, skip problem files*) sets them aside.
+- **Retry failed only.** `jobs retry <id>` (menu `RETRY`, desktop *Retry failed files*) reruns only the failed items of
+  a job that finished with failed files, in update mode.
+- **Dismiss.** `jobs dismiss <id>` forgets the registry entry only; partial output and its marker (with the job files
+  inside it) are left untouched.
+- **Sleep prevention.** On Windows the system is kept awake while a job runs; the desktop client also blocks app
+  suspension while any operation runs.
+
+## Entry points
+- CLI `resume`, `jobs list|dismiss|retry` → `AudioLibraryToolkit/src/app/CommandLine.cpp#ParseCommandLine`,
+  `AudioLibraryToolkit/src/app/ApplicationServices.cpp#resumeJob`
+- Menu start banner and option 8 → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#ShowUnfinishedWorkBanner`,
+  `#ManageUnfinishedWork`
+- Worker control line, `job`/`pauseRequested` events and unfinished-work operations →
+  `AudioLibraryToolkit/src/app/WorkerProtocol.cpp`; [worker protocol](../api/worker-protocol-v1.md#pause-and-unfinished-work)
+- Job state, journal, pause controller → `AudioLibraryToolkit/src/common/JobJournal.cpp`
+- Item skipping and pause points → `conversion/FolderConvert.cpp#ExecuteConversion`, `repair/AudioRepair.cpp`,
+  the scan batch loop in `app/AudioLibraryToolkitMain.cpp`
+
+## Design and knowledge
+- DESIGN: `AudioLibraryToolkit/DESIGN.md` → Persistent jobs (pause/resume)
+- K-097 (pause keeps output and marker; resume adopts it), supersedes K-030; K-083 (source libraries read-only)
+
+## Acceptance checks
+- [ ] `ctest --preset windows-debug` passes, including `test_job_*` in `tests/audio_library_integration.py`.
+- [ ] A conversion paused by a worker control line completes with `status: "paused"`, exit code 3 and a `jobId`;
+      `jobs list --json` shows it `paused`; `resume` finishes it with outputs identical to an uninterrupted run and the
+      source tree hashes unchanged.
+- [ ] A killed conversion is listed as `interrupted`; resume redoes only the item that was active and keeps the rest.
+- [ ] Resume after changing an output-shaping setting fails unless `--accept-changes` is given.
+- [ ] A paused scan leaves the previous catalog JSON byte-for-byte unchanged until the resumed scan completes.
+
+## Known limitations
+- Duplicate detection and database import are not jobs; they are short or transactional and are rerun instead.
+- When a desktop multi-source batch is paused, later sources are not started and are not part of the job; rerun them
+  after resuming.
+- An item is redone rather than resumed mid-file; long single files restart from the beginning.
+- If a failed conversion renamed its output folder (`ERROR_*`/`INCOMPLETE_`), the job becomes `stale` and cannot resume.

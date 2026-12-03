@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -25,6 +25,10 @@ const duplicateReports = createDuplicateReportReader(albumFolders);
 const runningOperations = new Map();
 let operationStarting = false;
 let WorkerClient;
+let WorkerRunControl;
+let parseUnfinishedWork;
+const runControls = new Map();
+let powerSaveBlockerId = null;
 const logLimit = 200_000;
 let operationLog = "";
 let operationLogRevision = 0;
@@ -82,7 +86,7 @@ async function loadWorkerClient() {
   const moduleUrl = app.isPackaged
     ? pathToFileURL(path.join(process.resourcesPath, "worker-client", "index.js")).href
     : new URL("../../../packages/worker-client/dist/index.js", import.meta.url).href;
-  ({ WorkerClient } = await import(moduleUrl));
+  ({ WorkerClient, WorkerRunControl, parseUnfinishedWork } = await import(moduleUrl));
 }
 
 function settingsFile() {
@@ -235,6 +239,44 @@ async function createDefaultBackendConfiguration() {
   return runConfigurationOperation("readConfiguration");
 }
 
+// Unfinished work (paused or abnormally stopped jobs) lives in the backend's per-user job state.
+async function runUnfinishedWorkOperation(operation, jobId) {
+  const settings = await getSettings();
+  if (!settings.backendPath) return operation === "listUnfinishedWork" ? [] : null;
+  if (operation !== "listUnfinishedWork" && (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{1,96}$/.test(jobId))) {
+    throw new TypeError("A job id is required.");
+  }
+  const client = new WorkerClient(settings.backendPath);
+  const result = await client.run({
+    operation,
+    parameters: {
+      ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
+      ...(operation === "listUnfinishedWork" ? {} : { jobId }),
+    },
+  }).catch((error) => {
+    // A toolkit without unfinished-work support has nothing to list.
+    if (operation === "listUnfinishedWork" && String(error?.message).includes("does not advertise support")) {
+      return null;
+    }
+    throw error;
+  });
+  if (result === null) return [];
+  if (result.status !== "succeeded") {
+    throw new Error(result.stderr.trim() || result.stdout.trim() || `Backend ${operation} failed.`);
+  }
+  return operation === "listUnfinishedWork" ? parseUnfinishedWork(result.stdout) : result.stdout.trim();
+}
+
+function updatePowerSaveBlocker() {
+  // Long library runs must not be interrupted by system sleep; display sleep stays allowed.
+  if (runningOperations.size > 0 && powerSaveBlockerId === null) {
+    powerSaveBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+  } else if (runningOperations.size === 0 && powerSaveBlockerId !== null) {
+    powerSaveBlocker.stop(powerSaveBlockerId);
+    powerSaveBlockerId = null;
+  }
+}
+
 async function saveSettings(value) {
   if (typeof value !== "object" || value === null ||
       typeof value.backendPath !== "string" ||
@@ -277,7 +319,8 @@ async function openAlbumFolder(albumPath) {
 }
 
 function isOperationRequest(value) {
-  const operations = ["convert", "scan", "duplicates", "databaseImport", "repair", "initializeConfig"];
+  const operations = ["convert", "scan", "duplicates", "databaseImport", "repair", "initializeConfig",
+    "resume", "retryFailedItems"];
   return typeof value === "object" && value !== null &&
     operations.includes(value.operation) &&
     typeof value.parameters === "object" && value.parameters !== null &&
@@ -384,7 +427,10 @@ ipcMain.handle("operation:start", async (event, request) => {
     }
 
     const controller = new AbortController();
+    const control = new WorkerRunControl();
     runningOperations.set(requestId, controller);
+    runControls.set(requestId, { control, pendingScope: null });
+    updatePowerSaveBlocker();
     void (async () => {
       try {
         const client = new WorkerClient(settings.backendPath);
@@ -395,7 +441,15 @@ ipcMain.handle("operation:start", async (event, request) => {
         const run = (workerRequest, onEvent) => client.run(workerRequest, {
           requestId,
           signal: controller.signal,
-          onEvent,
+          control,
+          onEvent: (workerEvent) => {
+            // A pause requested before this run started (or between batch sources) applies now.
+            const state = runControls.get(requestId);
+            if (workerEvent.type === "started" && state?.pendingScope && control.pause(state.pendingScope)) {
+              state.pendingScope = null;
+            }
+            onEvent(workerEvent);
+          },
         });
         const forwardEvent = (workerEvent, source) => {
           if (workerEvent.type === "output") publishLog(workerEvent.text);
@@ -428,6 +482,8 @@ ipcMain.handle("operation:start", async (event, request) => {
         if (!event.sender.isDestroyed()) event.sender.send("operation:error", failure);
       } finally {
         runningOperations.delete(requestId);
+        runControls.delete(requestId);
+        updatePowerSaveBlocker();
       }
     })();
     return requestId;
@@ -441,6 +497,15 @@ ipcMain.handle("operation:cancel", (_event, requestId) => {
   controller.abort();
   return true;
 });
+ipcMain.handle("operation:pause", (_event, requestId, scope) => {
+  const state = runControls.get(requestId);
+  if (!state) return false;
+  const pauseScope = scope === "item" ? "item" : "album";
+  if (!state.control.pause(pauseScope)) state.pendingScope = pauseScope;
+  return true;
+});
+ipcMain.handle("jobs:list", () => runUnfinishedWorkOperation("listUnfinishedWork"));
+ipcMain.handle("jobs:dismiss", (_event, jobId) => runUnfinishedWorkOperation("dismissUnfinishedWork", jobId));
 
 app.whenReady()
   .then(async () => {

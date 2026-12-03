@@ -3,7 +3,8 @@ id: K-030
 kind: decision
 title: "Mark failed newly created library outputs and retain crash markers"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-097
 created: 2026-10-11
 reviewed: 2026-12-03
 cites:

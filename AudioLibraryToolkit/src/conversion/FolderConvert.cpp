@@ -223,6 +223,9 @@ struct FileAudit {
     PreservationAudit::Result resources;
 };
 
+// Pseudo error type for an audit written when a job pauses: status "paused", no error.
+constexpr std::string_view pausedAuditType = "PAUSED";
+
 bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirectory,
     const fs::path& displayOutput, const std::vector<FileAudit>& files,
     const std::string& errorType)
@@ -252,8 +255,23 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     text("target", AudioTargetName(plan.options.target));
     text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
         plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
-    text("status", !errorType.empty() ? "failed" : failed > 0 ? "completed-with-errors" : "completed");
-    text("errorType", errorType);
+    text("status", errorType == pausedAuditType ? "paused" :
+        !errorType.empty() ? "failed" : failed > 0 ? "completed-with-errors" : "completed");
+    text("errorType", errorType == pausedAuditType ? std::string{} : errorType);
+    if (!plan.options.job.id.empty()) {
+        text("jobId", plan.options.job.id);
+        writer.Key("resumed"); writer.Bool(plan.options.job.resume);
+        writer.Key("resumedInstalled"); writer.Uint64(plan.resumedInstalled);
+        if (!plan.skippedSuspects.empty()) {
+            writer.Key("skippedSuspects");
+            writer.StartArray();
+            for (const auto& source : plan.skippedSuspects) {
+                const auto relative = CommonUtils::path_to_utf8(source.lexically_relative(plan.input));
+                writer.String(relative.data(), static_cast<rapidjson::SizeType>(relative.size()));
+            }
+            writer.EndArray();
+        }
+    }
     writer.Key("updateMode"); writer.Bool(plan.update);
     writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
     writer.Key("parallelJobs"); writer.Uint64(plan.workers);
@@ -747,6 +765,15 @@ int FolderConvert::PrepareConversion(
     }
     plan.input = inputRoot;
     plan.output = outputRoot;
+    const bool resuming = !options.job.id.empty() && options.job.resume;
+    std::optional<Jobs::JournalState> journal;
+    if (resuming) {
+        journal = Jobs::LoadJournal(options.job.id);
+        if (journal->tornTail) {
+            spdlog::info("Resume: the last journal entry of job {} was incomplete and is ignored; "
+                "its item is converted again.", options.job.id);
+        }
+    }
     const auto sourceState = [](const fs::path& path) {
         RunLogging::ReportDiagnostic({ "conversion-source-state",
             "Conversion state files were found in the source library. This may be an earlier output selected as input.",
@@ -775,14 +802,39 @@ int FolderConvert::PrepareConversion(
                     CommonUtils::path_to_utf8(marker), ec.message());
                 return -1;
             }
+            if (markerExists && resuming) {
+                if (!fs::is_directory(marker, ec) || ec) {
+                    spdlog::error("Cannot resume: the conversion output marker is not a directory: '{}'.",
+                        CommonUtils::path_to_utf8(marker));
+                    return -1;
+                }
+                const auto canonicalMarker = fs::weakly_canonical(marker, ec);
+                if (ec || !isSameOrChildPath(canonicalMarker, output) || isSameOrChildPath(canonicalMarker, input)) {
+                    spdlog::error("Unsafe conversion state destination: {}", CommonUtils::path_to_utf8(marker));
+                    return -1;
+                }
+                continue;
+            }
+            if (!markerExists && resuming) {
+                spdlog::error("Cannot resume job {}: the output '{}' is no longer marked in progress "
+                    "(it was completed, renamed or cleaned up). Dismiss the job and start a new conversion, "
+                    "for example with --update.", options.job.id, CommonUtils::path_to_utf8(outputRoot));
+                return -1;
+            }
             if (markerExists) {
+                std::vector<std::string> steps;
+                if (const auto unfinished = Jobs::FindByOutput(outputRoot, "convert")) {
+                    steps.push_back("This output belongs to unfinished job " + unfinished->id + " (" +
+                        unfinished->status + "). Continue it without losing completed files: AudioLibraryToolkit resume " +
+                        unfinished->id + " (menu: Unfinished work).");
+                }
+                steps.insert(steps.end(), {
+                    "If another conversion is running, wait for it to finish. Do not remove its marker.",
+                    "Choose a different output root and run a new preview (CLI: --output-dir <new-root>; menu: OutDirectory in the configuration). Existing output will be preserved.",
+                    "To reuse this destination after all conversions have stopped, inspect its partial files and audit. Manually archive the affected library folder outside all source libraries, or delete that folder only if its contents are no longer needed. Do not delete the entire output root or only the marker." });
                 RunLogging::ReportDiagnostic({ "conversion-output-incomplete",
                     "The conversion output is marked incomplete. A previous run may have stopped or another conversion may still be using it.",
-                    CommonUtils::path_to_utf8(marker),
-                    { "If another conversion is running, wait for it to finish. Do not remove its marker.",
-                      "Choose a different output root and run a new preview (CLI: --output-dir <new-root>; menu: OutDirectory in the configuration). Existing output will be preserved.",
-                      "To reuse this destination after all conversions have stopped, inspect its partial files and audit. Manually archive the affected library folder outside all source libraries, or delete that folder only if its contents are no longer needed. Do not delete the entire output root or only the marker." },
-                    true });
+                    CommonUtils::path_to_utf8(marker), std::move(steps), true });
                 return -1;
             }
         }
@@ -798,7 +850,8 @@ int FolderConvert::PrepareConversion(
                 return -1;
             }
             // Update mode rewrites the report of the earlier run; the marker check above already passed.
-            if (!plan.update) plan.existingTargets.push_back(destination);
+            // A resumed run rewrites the report of its own earlier session.
+            if (!plan.update && !resuming) plan.existingTargets.push_back(destination);
         }
         if (ec) {
             spdlog::error("Cannot inspect conversion state destination: {}", ec.message());
@@ -1066,7 +1119,7 @@ int FolderConvert::PrepareConversion(
             return false;
         }
         existed = exists;
-        if (exists && !plan.update) {
+        if (exists && !plan.update && !resuming) {
             plan.existingTargets.push_back(target);
         }
         if (exists && fs::equivalent(source, target, ec)) {
@@ -1079,6 +1132,25 @@ int FolderConvert::PrepareConversion(
             return false;
         }
         return true;
+    };
+    // Resume: a destination this job installed and that is unchanged since (and whose source is unchanged).
+    // Anything else that exists is replaced: it may be the item that was active when the job stopped.
+    const auto journaled = [&](const fs::path& source, const fs::path& target) -> bool {
+        if (!journal) return false;
+        const auto found = journal->installed.find(Jobs::ItemKey(outputRoot, target));
+        if (found == journal->installed.end()) return false;
+        std::error_code journalError;
+        const auto size = fs::file_size(target, journalError);
+        if (journalError || size != found->second.size) return false;
+        const auto modified = fs::last_write_time(target, journalError);
+        if (journalError || Jobs::FileTimeValue(modified) != found->second.modified) return false;
+        const auto sourceModified = fs::last_write_time(source, journalError);
+        return !journalError && Jobs::FileTimeValue(sourceModified) == found->second.sourceModified &&
+            found->second.source == Jobs::ItemKey(inputRoot, source);
+    };
+    // Poison-item guard: items in flight when two consecutive sessions died, left out on request.
+    const auto isSuspect = [&](const fs::path& target) -> bool {
+        return journal && options.job.skipSuspects && journal->suspects.contains(Jobs::ItemKey(outputRoot, target));
     };
 
     ScopedPhaseProgress planning("Conversion planning",
@@ -1136,12 +1208,22 @@ int FolderConvert::PrepareConversion(
                 if (!preflight(trackTarget, source, existed)) return -1;
                 if (plan.playlists) playlistTracks[trackTarget.parent_path()].push_back({ source, trackTarget });
                 bool replace = false;
+                if (resuming && existed && journaled(source, trackTarget) && isUpToDate(cuePath, trackTarget, false)) {
+                    ++plan.resumedInstalled;
+                    plan.upToDateAudio.push_back(source);
+                    continue;
+                }
                 if (plan.update && existed) {
                     if (isUpToDate(source, trackTarget, false) && isUpToDate(cuePath, trackTarget, false)) {
                         plan.upToDateAudio.push_back(source);
                         continue;
                     }
                     replace = true;
+                }
+                if (resuming && existed) replace = true;
+                if (isSuspect(trackTarget)) {
+                    plan.skippedSuspects.push_back(source);
+                    continue;
                 }
                 plan.audio.push_back({ source, trackTarget,
                     makeTemporaryOutputPath(trackTarget, ++nextTemporaryId), replace, segments[index] });
@@ -1159,6 +1241,13 @@ int FolderConvert::PrepareConversion(
         const auto embedded = embeddedCues.find(source);
         const fs::path embeddedCue = embedded == embeddedCues.end() ? fs::path{} : embedded->second;
         bool replace = false;
+        if (resuming && targetExisted && journaled(source, target) &&
+            (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
+            (!wantsSidecar || sidecarExisted)) {
+            ++plan.resumedInstalled;
+            plan.upToDateAudio.push_back(source);
+            continue;
+        }
         if (plan.update && (targetExisted || sidecarExisted)) {
             const bool current = targetExisted && isUpToDate(source, target, false) &&
                 (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
@@ -1169,6 +1258,11 @@ int FolderConvert::PrepareConversion(
                 continue;
             }
             replace = true;
+        }
+        if (resuming && (targetExisted || sidecarExisted)) replace = true;
+        if (isSuspect(target)) {
+            plan.skippedSuspects.push_back(source);
+            continue;
         }
 
         plan.audio.push_back({ source, target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace,
@@ -1208,6 +1302,11 @@ int FolderConvert::PrepareConversion(
         const bool lossyCopy = lossyCopySources.contains(entry.path());
         if (lossyCopy && plan.playlists) playlistTracks[target.parent_path()].push_back({ entry.path(), target });
         bool replace = false;
+        if (resuming && targetExisted && journaled(entry.path(), target)) {
+            ++plan.resumedInstalled;
+            plan.upToDateCompanions.push_back(entry.path());
+            continue;
+        }
         if (plan.update && targetExisted) {
             if (isUpToDate(entry.path(), target, true)) {
                 plan.upToDateCompanions.push_back(entry.path());
@@ -1215,6 +1314,7 @@ int FolderConvert::PrepareConversion(
             }
             replace = true;
         }
+        if (resuming && targetExisted) replace = true;
         plan.companions.push_back({ entry.path(), target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
         if (lossyCopy) plan.lossyCopies.push_back(entry.path());
     }
@@ -1242,7 +1342,7 @@ int FolderConvert::PrepareConversion(
         bool existed = false;
         if (!preflight(target, sourceFolder, existed)) return -1;
         bool replace = false;
-        if (plan.update && existed) {
+        if ((plan.update || resuming) && existed) {
             std::ifstream current(target, std::ios::binary);
             const std::string contents{ std::istreambuf_iterator<char>(current), std::istreambuf_iterator<char>() };
             if (current.is_open() && contents == playlistText(tracks, {})) {
@@ -1301,7 +1401,9 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         return -1;
     }
     if (progress) progress->actualOutput = plan.output;
-    if (plan.audio.empty() && plan.directories.empty() && plan.companions.empty() && plan.playlistFiles.empty()) {
+    const bool resuming = !plan.options.job.id.empty() && plan.options.job.resume;
+    if (plan.audio.empty() && plan.directories.empty() && plan.companions.empty() && plan.playlistFiles.empty() &&
+        !resuming) {
         if (plan.update) {
             spdlog::info("Update: all {} destinations are up to date; nothing to convert.",
                 plan.upToDateAudio.size() + plan.upToDateCompanions.size() + plan.upToDatePlaylists.size());
@@ -1342,6 +1444,9 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     std::error_code ec;
     fs::path actualOutput = plan.output;
     std::size_t failedFiles = 0; // ContinueOnError: files recorded as failed while the run continued
+    // Persistent job state (pause/resume, crash recovery); inactive when the run has no job id.
+    Jobs::JobRun jobRun;
+    std::optional<Jobs::ScopedJobActivity> activity;
     const auto finish = [&](std::string errorType) {
         bool reportOk = writeAudit(plan, outputPath("."), actualOutput, files, errorType);
         bool markerPresent = fs::exists(outputPath(markerFilename), ec) && !ec;
@@ -1355,19 +1460,31 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 markerPresent = fs::exists(outputPath(markerFilename), ec) && !ec;
             }
             else {
+                jobRun.ReleaseMarker();
                 if (fs::remove(outputPath(markerFilename), ec) && !ec) {
                     overallProgress->SetDetail({});
-                    if (progress) progress->failed += failedFiles;
-                    if (failedFiles > 0) {
+                    if (progress) progress->failed += failedFiles + plan.skippedSuspects.size();
+                    if (failedFiles > 0 || !plan.skippedSuspects.empty()) {
+                        jobRun.Finished("failed-items");
                         // The output is consistent: every installed file is verified and failures are
                         // listed in the audit. An update run can retry them, so the folder keeps its name.
                         if (localProgress) localProgress->Finish(false);
+                        if (!plan.skippedSuspects.empty()) {
+                            spdlog::error("{} file(s) suspected of stopping earlier sessions were skipped and are "
+                                "listed in the audit (skippedSuspects).", plan.skippedSuspects.size());
+                        }
                         spdlog::error("Conversion completed with errors: {} of {} files failed; output '{}'; audit '{}'.",
-                            failedFiles, plan.audio.size() + plan.companions.size(),
+                            failedFiles + plan.skippedSuspects.size(),
+                            plan.audio.size() + plan.companions.size() + plan.skippedSuspects.size(),
                             CommonUtils::path_to_utf8(actualOutput),
                             CommonUtils::path_to_utf8(actualOutput / auditFilename));
+                        if (!plan.options.job.id.empty()) {
+                            spdlog::info("Retry only the failed files later with: AudioLibraryToolkit jobs retry {}",
+                                plan.options.job.id);
+                        }
                         return 1;
                     }
+                    jobRun.Finished("completed");
                     if (localProgress) localProgress->Finish();
                     spdlog::info("Conversion completed: {} audio files converted, {} companion files copied; output '{}'; audit '{}'.",
                         plan.audio.size(), plan.companions.size(),
@@ -1382,6 +1499,8 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             }
         }
         if (!errorType.empty() && owned) {
+            // Close the job's journal and lock inside the marker first: open handles block the rename on Windows.
+            jobRun.Abort();
             if (!outputDirectory.IsAnchored(actualOutput)) {
                 spdlog::error("Cannot safely rename failed output '{}'; its path changed during execution.",
                     CommonUtils::path_to_utf8(actualOutput));
@@ -1423,19 +1542,86 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         }
         if (progress) progress->actualOutput = actualOutput;
         if (localProgress) localProgress->Finish(false);
+        jobRun.Abort();
         spdlog::error("Conversion failed ({}); output '{}'; in-progress marker {}.",
             errorType, CommonUtils::path_to_utf8(actualOutput),
             markerPresent ? "retained" : "could not be confirmed");
+        if (markerPresent && !plan.options.job.id.empty() && actualOutput == plan.output) {
+            spdlog::info("After fixing the cause, continue with: AudioLibraryToolkit resume {}", plan.options.job.id);
+        }
         return -1;
     };
-    if (!fs::create_directory(outputPath(markerFilename), ec)) {
+    // Manual or automatic pause: the audit records the partial state, the marker stays, the job is resumable.
+    const auto pause = [&]() {
+        const auto reason = Jobs::PauseController::Reason();
+        writeAudit(plan, outputPath("."), actualOutput, files, std::string(pausedAuditType));
+        jobRun.Paused(reason);
+        if (progress) progress->failed += failedFiles;
+        overallProgress->SetDetail({});
+        if (localProgress) localProgress->Finish(false);
+        std::size_t installed = 0;
+        for (const auto& record : files) installed += record.status == "installed";
+        spdlog::warn("Conversion paused ({}): {} of {} files done in this session; output '{}' keeps its "
+            "in-progress marker.", reason, installed, files.size(), CommonUtils::path_to_utf8(actualOutput));
+        if (reason == "low-disk-space") {
+            spdlog::warn("Free space on the output drive is below {} MiB.", Jobs::MinimumFreeBytes / (1024 * 1024));
+        }
+        else if (reason == "output-unavailable") {
+            spdlog::warn("The output folder is no longer reachable; reconnect the drive before resuming.");
+        }
+        spdlog::info("Resume with: AudioLibraryToolkit resume {}", plan.options.job.id);
+        return PausedResult;
+    };
+    const auto pauseRequested = [&]() {
+        return jobRun.Active() && Jobs::PauseController::Requested() != Jobs::PauseScope::None;
+    };
+    const bool createdMarker = fs::create_directory(outputPath(markerFilename), ec);
+    if (!createdMarker) {
         if (ec) {
             spdlog::error("Cannot reserve in-progress marker: {}", ec.message());
             return finish("IO");
         }
-        spdlog::error("Cannot reserve in-progress marker: it already exists "
-            "(another active run or an incomplete previous conversion).");
-        return -1;
+        if (!resuming || !fs::is_directory(outputPath(markerFilename), ec) || ec) {
+            spdlog::error("Cannot reserve in-progress marker: it already exists "
+                "(another active run or an incomplete previous conversion).");
+            return -1;
+        }
+    }
+    {
+        // The journal and lock live inside the marker, so the job begins once the marker is reserved or
+        // adopted; the lock is held before an adopted marker's temporaries are touched.
+        std::string jobError;
+        const std::size_t upToDate = plan.upToDateAudio.size() + plan.upToDateCompanions.size();
+        if (!jobRun.Begin(plan.options.job, "convert", plan.input, plan.output,
+                plan.audio.size() + plan.companions.size() + upToDate, upToDate, jobError)) {
+            spdlog::error("Cannot start job {}: {}", plan.options.job.id, jobError);
+            if (createdMarker) {
+                Jobs::RemoveMarkerJobFiles(plan.output / markerFilename);
+                fs::remove(outputPath(markerFilename), ec);
+            }
+            return -1;
+        }
+        if (jobRun.Active()) activity.emplace();
+    }
+    if (!createdMarker) {
+        // Resume adopts the marker of the interrupted session and discards its abandoned temporaries.
+        std::size_t removedTemporaries = 0;
+        for (auto it = fs::recursive_directory_iterator(outputPath("."),
+                 fs::directory_options::skip_permission_denied, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code entryError;
+            if (it->is_regular_file(entryError) && !entryError && isConversionTemporaryFile(it->path()) &&
+                fs::remove(it->path(), entryError) && !entryError) {
+                ++removedTemporaries;
+            }
+        }
+        ec.clear();
+        if (removedTemporaries > 0) {
+            spdlog::info("Resume: removed {} incomplete temporary file(s) left by the interrupted session.",
+                removedTemporaries);
+        }
+        spdlog::info("Resuming job {}: {} destination(s) already completed and verified, {} remaining.",
+            plan.options.job.id, plan.resumedInstalled, plan.audio.size() + plan.companions.size());
     }
     std::size_t current = 0;
     for (const auto& skipped : plan.skippedDirectories) {
@@ -1534,7 +1720,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         std::atomic_size_t measuredFolders{ 0 };
         const std::size_t measureWorkers = std::max<std::size_t>(1, std::min(plan.workers, folderList.size()));
         BoundedTaskRunner::ForEach(folderList.size(), measureWorkers, [&](std::size_t folderIndex) {
-            if (stopRequested) return;
+            if (stopRequested || pauseRequested()) return;
             const auto& [folder, measurement] = *folderList[folderIndex];
             // Each source is decoded once: a split album image serves all its tracks.
             std::map<fs::path, LoudnessMeasurement> measured;
@@ -1616,8 +1802,45 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             overallProgress->SetDetail(fmt::format("Measuring loudness {}/{} folders", done, folderList.size()));
         });
         if (!firstFailure.empty()) return finish(firstFailure);
+        if (pauseRequested()) return pause();
     }
     fs::path currentAlbumFolder;
+    // Albums (source folders) with an item claimed in this session: an album-scope pause lets them finish.
+    std::set<fs::path> startedAlbums;
+    // Before claiming an item: false when a pause leaves it for the resumed session.
+    const auto mayStart = [&](const fs::path& album) {
+        if (!jobRun.Active()) return true;
+        if (Jobs::PauseController::Requested() == Jobs::PauseScope::None) {
+            Jobs::CheckOutputResources(outputPath("."));
+        }
+        std::lock_guard lock(sharedMutex);
+        const auto scope = Jobs::PauseController::Requested();
+        if (scope == Jobs::PauseScope::None) {
+            startedAlbums.insert(album);
+            return true;
+        }
+        return scope == Jobs::PauseScope::Album && startedAlbums.contains(album);
+    };
+    const auto journalItem = [&](const PlannedFileConversion& file, bool failed) {
+        if (!jobRun.Active()) return;
+        const auto key = Jobs::ItemKey(plan.output, file.target);
+        if (failed) {
+            jobRun.Log().Failed(key);
+        }
+        else {
+            Jobs::InstalledEntry entry;
+            entry.source = Jobs::ItemKey(plan.input, file.source);
+            std::error_code statError;
+            const auto target = anchoredOutputPath(file.target.lexically_relative(plan.output), plan.output);
+            entry.size = fs::file_size(target, statError);
+            if (!statError) entry.modified = Jobs::FileTimeValue(fs::last_write_time(target, statError));
+            if (!statError) entry.sourceModified = Jobs::FileTimeValue(fs::last_write_time(file.source, statError));
+            // Without full evidence the item is simply converted again on resume.
+            if (statError) return;
+            jobRun.Log().Installed(key, entry);
+        }
+        jobRun.Progress(key, failed);
+    };
     // Split tracks carry no metadata sidecar: the image's archive describes the whole album.
     const auto segmentOptions = [&](const PlannedFileConversion& conversion) {
         auto options = plan.options;
@@ -1627,9 +1850,11 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     BoundedTaskRunner::ForEach(plan.audio.size(), workers, [&](std::size_t index) {
         if (stopRequested) return;
         if (files[index].status == "failed") return;
+        if (!mayStart(plan.audio[index].source.parent_path())) return;
         try {
             const auto& conversion = plan.audio[index];
             auto& record = files[index];
+            if (jobRun.Active()) jobRun.Log().Started(Jobs::ItemKey(plan.output, conversion.target));
             // Sequential runs announce the folder before encoding; parallel runs announce it with
             // each installation so the log never attributes a file to another worker's folder.
             const auto announceAlbum = [&]() {
@@ -1677,6 +1902,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             record.resources = task->GetPreservationAudit();
             if (run != 0) {
                 recordFailure(record, task->GetFailureType());
+                journalItem(conversion, true);
                 if (plan.continueOnError) overallProgress->Advance();
                 return;
             }
@@ -1685,10 +1911,12 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             report({ trackName, "Installing", trackNumber, plan.audio.size(), std::nullopt });
             if (task->PostRun() != 0) {
                 recordFailure(record, task->GetFailureType());
+                journalItem(conversion, true);
                 if (plan.continueOnError) overallProgress->Advance();
                 return;
             }
             record.status = "installed";
+            journalItem(conversion, false);
             PlannedFileConversion relativeConversion = conversion;
             relativeConversion.target = relativeTarget;
             {
@@ -1711,10 +1939,13 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         spdlog::info("Audio conversion finished; copying {} unchanged files.", plan.companions.size());
     }
     for (const auto& copy : plan.companions) {
+        auto& record = files[current++];
+        // Companions of albums started in this session still complete under an album-scope pause.
+        if (!mayStart(copy.source.parent_path())) continue;
         const auto companionName = CommonUtils::path_to_utf8(copy.source.lexically_relative(plan.input));
         overallProgress->SetDetail("Copying companions - " + companionName);
         overallProgress->SetItem({ companionName, "Copying companion", std::nullopt, std::nullopt, std::nullopt });
-        auto& record = files[current++];
+        if (jobRun.Active()) jobRun.Log().Started(Jobs::ItemKey(plan.output, copy.target));
         record.status = "failed";
         ec.clear();
         const auto relativeTarget = copy.target.lexically_relative(plan.output);
@@ -1739,6 +1970,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         // Per-file copy failures honour ContinueOnError; structural failures above always stop.
         const auto failCopy = [&](const std::string& type) {
             recordFailure(record, type);
+            journalItem(copy, true);
             if (plan.continueOnError) overallProgress->Advance();
             return !firstFailure.empty();
         };
@@ -1771,6 +2003,7 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             continue;
         }
         record.status = "installed";
+        journalItem(copy, false);
         record.resources.entries.push_back({ PreservationAudit::Status::Preserved,
             "companion", "bytes", "Source and temporary copy matched byte-for-byte before installation.", false });
         if (progress) {
@@ -1780,6 +2013,13 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             IsLossyTarget(plan.options.target) ? "companion " : "",
             CommonUtils::path_to_utf8(relativeTarget));
         overallProgress->Advance();
+    }
+
+    if (pauseRequested()) {
+        const auto unfinished = std::any_of(files.begin(), files.begin() + current,
+            [](const FileAudit& record) { return record.status == "not-attempted"; });
+        // When everything already finished, the run completes instead of pausing.
+        if (unfinished) return pause();
     }
 
     // Playlists list the destinations that exist after this run; failed audio is omitted.

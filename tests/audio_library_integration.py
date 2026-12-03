@@ -516,6 +516,310 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(Path(report["output"]), directory)
         return report
 
+    def job_environment(self, **hooks):
+        env = os.environ.copy()
+        env["LOCALAPPDATA"] = str(self.work / "local-app-data")
+        env["AUDIOLIBRARYTOOLKIT_STATE_DIR"] = str(self.work / "job-state")
+        for key in ("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_ITEMS", "AUDIOLIBRARYTOOLKIT_TEST_EXIT_AFTER_ITEMS"):
+            env.pop(key, None)
+        env.update({f"AUDIOLIBRARYTOOLKIT_TEST_{name}": str(value) for name, value in hooks.items()})
+        return env
+
+    def job_records(self, env, *extra):
+        result = run(ARGS.converter, "jobs", "list", "--json", *extra, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+
+    def job_library(self, albums=3, tracks=2):
+        library = self.work / "job library \u97f3"
+        for album in range(albums):
+            folder = library / f"album {album}"
+            folder.mkdir(parents=True)
+            for track in range(tracks):
+                (folder / f"{track + 1:02d} track.flac").write_bytes(self.plain)
+            (folder / "notes.txt").write_text(f"album {album}", encoding="utf-8")
+        return library, {p: p.read_bytes() for p in library.rglob("*") if p.is_file()}
+
+    def job_convert(self, library, env, *extra, config=None):
+        return run(ARGS.converter, "convert", library, "--output-dir", self.output, "--config",
+                   config or self.config, "--to", "mp3", "--jobs", "1", *extra, env=env)
+
+    def assert_converted_library(self, library, sources):
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        destination = self.output / "converted-mp3" / library.name
+        mp3s = sorted(destination.rglob("*.mp3"))
+        self.assertEqual(len(mp3s), sum(1 for p in sources if p.suffix == ".flac"))
+        for mp3 in mp3s:
+            self.assertEqual(self.probe(mp3)["streams"][0]["codec_name"], "mp3")
+        self.assertEqual(len(list(destination.rglob("notes.txt"))), len(list(library.glob("*"))))
+        self.assertEqual(list(destination.rglob(".conversion-in-progress")), [])
+        self.assertEqual(list(destination.rglob("*.tmp")), [])
+        return destination
+
+    def test_job_menu_banner_and_resume_after_abnormal_termination(self):
+        library, sources = self.job_library(albums=2, tracks=1)
+        libraries = [{"isActive": True, "mediaPath": str(library), "mediaName": "Renamed"}]
+        stopped = self.legacy(libraries, env=self.job_environment(EXIT_AFTER_ITEMS=1))
+        self.assertEqual(stopped.returncode, 70, stopped.stdout + stopped.stderr)
+        env = self.job_environment()
+        records = self.job_records(env)
+        self.assertEqual([r["status"] for r in records], ["interrupted"])
+        result = self.legacy(libraries, "8\n1\nRESUME\n0\n", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Unfinished work found (1)", result.stdout)
+        self.assertIn("stopped abnormally", result.stdout)
+        self.assertIn("Resuming job " + records[0]["jobId"], result.stdout)
+        destination = self.output / "converted-mp3" / "Renamed"
+        self.assertEqual(len(list(destination.rglob("*.mp3"))), 2)
+        self.assertEqual(list(destination.rglob(".conversion-in-progress")), [])
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        self.assertEqual(self.job_records(env), [])
+
+    def test_job_resume_after_abnormal_termination_skips_verified_outputs(self):
+        library, sources = self.job_library()
+        crashed = self.job_convert(library, self.job_environment(EXIT_AFTER_ITEMS=3))
+        self.assertEqual(crashed.returncode, 70, crashed.stdout + crashed.stderr)
+        env = self.job_environment()
+        records = self.job_records(env)
+        self.assertEqual(len(records), 1, records)
+        record = records[0]
+        self.assertEqual((record["operation"], record["status"]), ("convert", "interrupted"))
+        self.assertIn(f"resume {record['jobId']}", crashed.stdout)
+        destination = self.output / "converted-mp3" / library.name
+        finished = {p: p.stat().st_mtime_ns for p in destination.rglob("*.mp3")}
+        self.assertGreaterEqual(len(finished), 3)
+        # A fresh run over the interrupted output is refused and points at the resumable job.
+        fresh = self.job_convert(library, env)
+        self.assertNotEqual(fresh.returncode, 0)
+        self.assertIn(record["jobId"], fresh.stdout + fresh.stderr)
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("Resuming job", resumed.stdout)
+        self.assert_converted_library(library, sources)
+        for path, mtime in finished.items():
+            self.assertEqual(path.stat().st_mtime_ns, mtime, f"{path} was converted again")
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_manual_pause_exit_code_and_resume(self):
+        library, sources = self.job_library()
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=2))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual(record["status"], "paused")
+        self.assertIn(f"Resume with: AudioLibraryToolkit resume {record['jobId']}", paused.stdout)
+        self.assertLess(record["completed"], record["total"])
+        listed = run(ARGS.converter, "jobs", "list", env=env)
+        self.assertIn(record["jobId"], listed.stdout)
+        self.assertIn("Next: continue: AudioLibraryToolkit resume", listed.stdout)
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assert_converted_library(library, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_resume_refuses_changed_output_settings_unless_accepted(self):
+        library, sources = self.job_library(albums=2)
+        config = self.work / "job-config.json"
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1), config=config)
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        settings["MetadataSidecars"]["Format"] = "json"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        refused = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--accept-changes", refused.stdout + refused.stderr)
+        self.assertEqual(self.job_records(env)[0]["status"], "paused")
+        settings["MetadataSidecars"]["Format"] = "binary"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assert_converted_library(library, sources)
+
+    def test_job_resume_ignores_torn_journal_line(self):
+        library, sources = self.job_library(albums=2)
+        crashed = self.job_convert(library, self.job_environment(EXIT_AFTER_ITEMS=2))
+        self.assertEqual(crashed.returncode, 70, crashed.stdout + crashed.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        # The crash-safe journal and run identity live in the output marker; the per-user registry only
+        # records the job.
+        marker = self.output / "converted-mp3" / library.name / ".conversion-in-progress"
+        journal = marker / "journal.jsonl"
+        self.assertTrue(journal.is_file())
+        self.assertEqual(json.loads((marker / "run.json").read_text(encoding="utf-8"))["jobId"], record["jobId"])
+        registry = self.work / "job-state" / "jobs" / record["jobId"]
+        self.assertEqual(sorted(p.name for p in registry.iterdir()), ["job.json"])
+        with journal.open("ab") as stream:
+            stream.write(b'0badc0de {"type":"item","key":"tor')
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assert_converted_library(library, sources)
+
+    def test_job_resume_refuses_marker_owned_by_another_job(self):
+        library, _ = self.job_library(albums=2)
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        identity = self.output / "converted-mp3" / library.name / ".conversion-in-progress" / "run.json"
+        original = identity.read_text(encoding="utf-8")
+        identity.write_text(original.replace(record["jobId"], "job-owned-elsewhere"), encoding="utf-8")
+        refused = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("job-owned-elsewhere", refused.stdout + refused.stderr)
+        self.assertEqual(identity.read_text(encoding="utf-8"),
+                         original.replace(record["jobId"], "job-owned-elsewhere"))
+
+    def test_job_dismiss_keeps_partial_output_and_marker(self):
+        library, _ = self.job_library(albums=2)
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        destination = self.output / "converted-mp3" / library.name
+        before = sorted(p.relative_to(destination) for p in destination.rglob("*"))
+        dismissed = run(ARGS.converter, "jobs", "dismiss", record["jobId"], env=env)
+        self.assertEqual(dismissed.returncode, 0, dismissed.stdout + dismissed.stderr)
+        self.assertIn("in-progress marker", dismissed.stdout)
+        self.assertEqual(sorted(p.relative_to(destination) for p in destination.rglob("*")), before)
+        self.assertEqual(self.job_records(env, "--all"), [])
+        missing = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertNotEqual(missing.returncode, 0)
+
+    def test_job_repair_pause_and_resume(self):
+        library = self.work / "repair job library"
+        library.mkdir()
+        data = add_vorbis_comments(self.repair_fixture.read_bytes(), ["CDTOC=A+96+1234", "CDTOC=A+96+1234"])
+        for index in range(4):
+            (library / f"repair-{index}.flac").write_bytes(data)
+        sources = {p: p.read_bytes() for p in library.rglob("*")}
+        repaired_root = self.work / "repair job output"
+        common = ("--output-dir", repaired_root, "--config", self.config, "--rules", "flac.duplicate-comments",
+                  "--jobs", "1")
+        paused = run(ARGS.converter, "repair", library, *common, env=self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        self.assertIn("Repair result: paused", paused.stdout)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["operation"], record["status"]), ("repair", "paused"))
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*")}, sources)
+        repaired = sorted(repaired_root.rglob("repair-*.flac"))
+        self.assertEqual(len(repaired), 4)
+        for path in repaired:
+            self.assertEqual(vorbis_comments(path)[0].count(("CDTOC", "A+96+1234")), 1)
+        self.assertEqual(list(repaired_root.rglob(".repair-in-progress")), [])
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_scan_pause_and_resume_publishes_complete_catalog(self):
+        library, sources = self.job_library(albums=3, tracks=1)
+        config = self.work / "scan-job-config.json"
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(AlbumsSplitThreshold=1, Incremental=True)
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        catalog = self.output / "catalog-json" / library.name
+        common = ("--output-dir", self.output, "--config", config)
+        paused = run(ARGS.converter, "scan", library, *common, env=self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["operation"], record["status"]), ("scan", "paused"))
+        self.assertIn(f"resume {record['jobId']}", paused.stdout)
+        self.assertFalse(catalog.exists() and any(catalog.glob("media_out_*.json")))
+        checkpoint = self.work / "job-state" / "jobs" / record["jobId"] / "scan-checkpoint"
+        self.assertTrue(any(checkpoint.glob("*.json")), list(checkpoint.parent.rglob("*")))
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        batches = sorted(catalog.glob("media_out_*.json"))
+        self.assertEqual(len(batches), 3, batches)
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_menu_scan_pause_resume_from_unfinished_work(self):
+        library, sources = self.job_library(albums=3, tracks=1)
+        libraries = [{"isActive": True, "mediaPath": str(library), "mediaName": "Scanned"}]
+        paused = self.legacy(libraries, "2\n\nRUN\n", env=self.job_environment(PAUSE_AFTER_ITEMS=1),
+                             AlbumsSplitThreshold=1)
+        self.assertEqual(paused.returncode, 0, paused.stdout + paused.stderr)
+        self.assertIn("Paused", paused.stdout)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["operation"], record["status"]), ("scan", "paused"))
+        catalog = self.output / "catalog-json" / "Scanned"
+        self.assertEqual(list(catalog.glob("media_out_*.json")) if catalog.exists() else [], [])
+        result = self.legacy(libraries, "8\n1\nRESUME\n0\n", env=env, AlbumsSplitThreshold=1)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Unfinished work found (1)", result.stdout)
+        self.assertEqual(len(list(catalog.glob("media_out_*.json"))), 3)
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_worker_pause_control_list_and_resume(self):
+        library, sources = self.job_library(albums=4, tracks=3)
+        env = self.job_environment()
+        events = queue.Queue()
+        process = subprocess.Popen([str(ARGS.converter), "--worker"], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                   encoding="utf-8", env=env)
+        def read_events():
+            for line in process.stdout:
+                events.put(json.loads(line))
+            events.put(None)
+        threading.Thread(target=read_events, daemon=True).start()
+        def send(message):
+            process.stdin.write(json.dumps({"protocolVersion": 1, **message}) + "\n")
+            process.stdin.flush()
+        def until(request_id, kind="completed"):
+            seen = []
+            while True:
+                event = events.get(timeout=120)
+                self.assertIsNotNone(event, seen)
+                seen.append(event)
+                if event.get("requestId") == request_id and event["type"] == kind:
+                    return event, seen
+        try:
+            ready = events.get(timeout=30)
+            self.assertIn("jobs.resume.v1", ready["features"])
+            self.assertIn("operation.pause.v1", ready["features"])
+            send({"requestId": "idle-pause", "type": "control", "action": "pause"})
+            refused, _ = until("idle-pause", "error")
+            self.assertIn("No running request", refused["message"])
+            send({"requestId": "convert", "type": "run", "operation": "convert",
+                  "parameters": {"inputPath": str(library), "outputDirectory": str(self.output),
+                                 "configPath": str(self.config), "target": "mp3", "jobs": 1}})
+            job, _ = until("convert", "job")
+            self.assertEqual((job["operation"], job["resumed"]), ("convert", False))
+            send({"requestId": "convert", "type": "control", "action": "pause", "scope": "item"})
+            completed, seen = until("convert")
+            self.assertIn("pauseRequested", [e["type"] for e in seen if e.get("requestId") == "convert"])
+            self.assertEqual((completed["status"], completed["exitCode"], completed["jobId"]),
+                             ("paused", 3, job["jobId"]))
+            self.assertNotIn("diagnostics", completed)
+            send({"requestId": "list", "type": "run", "operation": "listUnfinishedWork", "parameters": {}})
+            listed, seen = until("list")
+            text = "".join(e.get("text", "") for e in seen if e.get("requestId") == "list" and e["type"] == "output")
+            records = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+            self.assertEqual([(r["jobId"], r["status"]) for r in records], [(job["jobId"], "paused")])
+            send({"requestId": "resume", "type": "run", "operation": "resume",
+                  "parameters": {"jobId": job["jobId"]}})
+            resumed_job, _ = until("resume", "job")
+            self.assertEqual((resumed_job["jobId"], resumed_job["resumed"]), (job["jobId"], True))
+            resumed, _ = until("resume")
+            self.assertEqual(resumed["status"], "succeeded", resumed)
+            send({"requestId": "dismiss-missing", "type": "run", "operation": "dismissUnfinishedWork",
+                  "parameters": {"jobId": job["jobId"]}})
+            self.assertEqual(until("dismiss-missing")[0]["status"], "failed")
+        finally:
+            process.stdin.close()
+            process.wait(timeout=60)
+            process.stdout.close()
+        self.assert_converted_library(library, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
     def test_audit_success_descriptors_and_companion_bytes(self):
         (self.source / "cover.png").write_bytes(self.image)
         self.convert()

@@ -47,6 +47,7 @@ It runs as explicit CLI commands, a versioned headless worker, or, with no argum
 | Output layout | `include/common/OutputLayout.h` | Shared operation/library path mapping for menu and CLI output |
 | Platform adapters | `src/platform/PlatformUtils.cpp`, `include/platform/PlatformUtils.h` | Per-user config location, UTF-16/UTF-8, `PlatformUtils::WindowsLongPath`, `PlatformUtils::OpenDirectory` |
 | Utilities | `src/common/CommonUtils.cpp`, `include/common/CommonUtils.h`, `include/common/BoundedTaskRunner.h`, `src/common/JsonUtils.cpp`, `include/common/JsonUtils.h` | UTF-8 path helpers, coroutine `Generator`, bounded task runner, JSON helpers |
+| Persistent jobs | `src/common/JobJournal.cpp`, `include/common/JobJournal.h`, `src/app/JobInvocation.cpp`, `include/app/JobInvocation.h` | `Jobs::JobRun` record/journal per executed convert/repair/scan run, `Jobs::PauseController` (Ctrl+C, worker control, resource checks), `ScopedJobActivity` (sleep prevention); `JobInvocation` serializes the request replayed by resume |
 | Legacy (unused) | `FolderConvert::ConverAudioFolder`, `FolderConvert::ConverAudioFolder2`, `MediaConversionAsyncTask` | In-place conversion paths with no caller outside themselves; not part of any current flow |
 
 ## Data flow
@@ -99,10 +100,12 @@ flowchart LR
 | `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
 | `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
 | `repair <input> [--output-dir] [--overwrite] [--rules <ids>] [--metadata-mode/--integrity-mode/--container-mode/--decode-mode]` | `ApplicationServices::Run` → `AudioRepair::Prepare` → `AudioRepair::Execute` | `<output root>/repaired-metadata/<input folder name>`; output root is `--output-dir`, else `OutDirectory` |
-| No arguments | `RunLegacyMenu` | Options 1 FLAC, 2 scan, 3 duplicates, 4 DB import, 6 MP3, 7 repair; option 5 is unassigned; library options use active `MediaDirectoryList` entries |
+| `resume <job-id> [--jobs N] [--skip-suspect] [--accept-changes]`; `jobs list [--all] [--json]\|dismiss <id>\|retry <id>` | `ApplicationServices::Run` → `resumeJob` → replayed request; `jobs` → record list/removal or update-mode rerun of failed items | Persistent jobs (F-014); per-user registry, journal inside the output marker |
+| No arguments | `RunLegacyMenu` | Options 1 FLAC, 2 scan, 3 duplicates, 4 DB import, 6 MP3, 7 repair, 8 unfinished work (`ManageUnfinishedWork`); option 5 is unassigned; library options use active `MediaDirectoryList` entries; unfinished jobs are listed at start (`ShowUnfinishedWorkBanner`) |
 | `--worker` | `WorkerProtocol::Run` → `ApplicationServices::Run` | Version-1 JSON Lines process boundary for external clients; typed worker requests and CLI commands share operation dispatch |
 
-All commands accept `--config <file>` and `--log-level info\|debug\|trace`. Exit code is 0 on success, non-zero on any failure.
+All commands accept `--config <file>` and `--log-level info\|debug\|trace`. Exit code is 0 on success, 3 when a
+convert/repair/scan job paused (resumable), and another non-zero value on any failure.
 
 ### Headless worker boundary
 
@@ -256,7 +259,7 @@ and actionable preservation warnings and errors remain visible.
 4. **Finish** – re-checks every installed file, directory and sidecar (`FlacMetadata::Verify`). The report uses a
    verified temporary and the same output installer. Writes `conversion-audit.json`,
    removes the marker. On failure the report is written, an owned folder is renamed with an error prefix, and the
-   marker is retained (K-030).
+   marker is retained. A pause writes a `paused` report, keeps the marker and does not rename (K-097).
 
 Preparation distinguishes reserved state in the source from an incomplete-output marker, and reports the full
 artifact path. Source-state guidance asks the user to check the selected input and handle artifacts manually;
@@ -458,7 +461,8 @@ CLI `--jobs` accepts 1–16); installation and report updates are ordered, and a
 staged files are cleaned up. Existing destinations fail unless overwrite is enabled. CLI `--dry-run` prints a complete
 schema-2 JSON report with `status: dry-run` and `plannedRules`, without creating repair output; usual session logs
 still apply. A retained `.repair-in-progress` marker from an unfinished or failed run blocks preparation even with
-overwrite; the error names the marker and the user must inspect, move or remove it (K-030). An in-progress marker and
+overwrite; the error names the marker and the user must inspect, move or remove it, unless the run resumes the job
+that owns that output (K-097). An in-progress marker and
 ``repair-report.json` (schema 2) records execution state, enabled rules, findings with rule/count/status and separate
 risk label, unchanged-risk and fix-risk descriptions. Per-file rules are named `plannedRules` until successfully
 installed, then `appliedRules`; installation status and audio/metadata impact are also recorded. After the JSON report is installed, `AudioRepair::Execute`
@@ -702,7 +706,7 @@ Conversion, repair, scan installation, and catalog publication use these resolve
 paths and check `IsAnchored` before finalizing. Windows working-directory changes and restoration use ordinary
 drive/UNC paths, not the extended prefix: legacy FFmpeg launchers such as Chocolatey's .NET shim reject an inherited
 `\\?\` working directory. File I/O retains extended-path support. `Restore` releases the directory locks before an
-owned failed conversion folder is renamed, preserving the ownership and marker behavior in K-030.
+owned failed conversion folder is renamed, preserving the ownership and marker behavior in K-097.
 `tests/scoped_current_directory.cpp` checks long-path anchoring and rename denial; generated conversion, scan, and
 database integration fixtures cover the corresponding output paths.
 
@@ -732,7 +736,8 @@ database integration fixtures cover the corresponding output paths.
   per output folder with audio (`<folder>.m3u8`, entries relative and sorted). Planned after companions so a copied
   source playlist of the same name wins; written last from the destinations that did not fail
   (`playlistText`), through `writeTextOutput` verify-then-install; tag-issue skips prune its tracks.
-- **Ownership:** only library folders created by the current execution are renamed on failure (K-030).
+- **Ownership:** only library folders created by the current execution are renamed on failure; a pause renames
+  nothing (K-097).
 - **Reserved names:** `conversion-audit.json` and `.conversion-in-progress` at a library root; a source containing
   either name in any letter case blocks the run on every platform; an existing in-progress marker in the output
   blocks reuse.
@@ -838,6 +843,7 @@ into the existing group. Removed legacy argument strings are not runtime overrid
 | Audit report | `<library output>/conversion-audit.json` | `writeAudit` in `FolderConvert.cpp` |
 | Session log | `%LOCALAPPDATA%\AudioLibraryToolkit\logs\afc-<timestamp>_<pid>_<sequence>.log` (Windows); XDG/HOME state directory elsewhere | `RunLogging::Start` / `RunLogging::Finish` |
 | In-progress marker | `<library output>/.conversion-in-progress/` (directory) | `FolderConvert::ExecuteConversion` |
+| Job state | Registry: `%LOCALAPPDATA%\AudioLibraryToolkit\jobs\<id>\job.json` (Windows), `$XDG_STATE_HOME/AudioLibraryToolkit/jobs/<id>/` (else `~/.local/state/...`), or `AUDIOLIBRARYTOOLKIT_STATE_DIR`. Convert/repair: `run.json` (job identity), CRC-protected append-only `journal.jsonl` and `lock` inside the output's `.conversion-in-progress` / `.repair-in-progress` marker, removed before the marker on completion. Scan: journal, lock and batch checkpoints in the registry directory | `Jobs::JobRun`, `Jobs::Journal`, `Jobs::JournalDirectory` |
 | Repair reports | `repaired-metadata/<library>/repair-report.json` (default schema 2; non-default categories schema 3) and `repair-summary.html` alongside it | `AudioRepair::Execute` |
 | Album JSON | `OutDirectory/catalog-json/<name>/media_out_<name>[_<n>].json` (schema v2; see `docs/schemas/media-catalog-v2.schema.json`) | `AlbumCollection::SaveAlbumsToJSON` |
 | Scan manifest | `OutDirectory/catalog-json/<name>/scan-manifest.json` (schema v1; batch inventory, SHA-256 integrity and archive references) | `writeScanManifest` |
@@ -906,7 +912,19 @@ as usable audio metadata.
 - `FFmpeg::ffmpeg_log_callback` is process-wide and appends to a mutex-protected buffer.
 - `AppSettingsJson::AppSetting` is a lazily created process-wide instance read from worker threads; initialise it
   before starting tasks.
-- No daemon or background process outlives the command; a crash leaves the marker and temporaries for inspection.
+- No daemon or background process outlives the command; a crash leaves the marker and temporaries for inspection,
+  and its job becomes `interrupted` (lock not held) and resumable.
+- Persistent jobs (F-014, K-097): workers poll `Jobs::PauseController` before claiming the next item (album scope
+  also waits for the current album/folder), so active items finish and are journaled before the run returns exit
+  code 3. While a job is active, Ctrl+C escalates album → item → immediate exit; worker control lines are read by the
+  worker's stdin thread and request the same pause. `CheckOutputResources` requests an item pause when the output
+  is unreachable or has less than 1 GiB free. Journal appends are serialized; `job.json` and `run.json` are replaced
+  atomically. A new convert/repair run reserves its marker exclusively before taking the job lock inside it; a resume
+  checks the marker's `run.json` identity, takes the lock, and only then discards abandoned temporaries. A failed
+  conversion closes the journal and lock before renaming its owned folder (open handles block the rename on Windows).
+  Resume keeps journaled installs whose output still matches and redoes the item active at the stop; items active
+  during two consecutive abnormal stops become `suspects` that `--skip-suspect` sets aside. On Windows
+  `ScopedJobActivity` keeps the system awake.
 - Worker mode reserves stdout for protocol events and redirects application console logs to stderr. On Windows the
   worker uses a Job Object with kill-on-close; on POSIX it runs in a process group so client cancellation can terminate
   the worker and its FFmpeg descendants. Completed verified outputs are not rolled back.
@@ -1000,5 +1018,5 @@ rows above. Other CLI options use their owning command's options, not the conver
 
 ## Knowledge links
 
-Conversion safety: K-041, K-048, K-056, K-029, K-030, K-032, K-038. Format tuning: K-084. Output layout and compatibility: K-065. Manual menu: K-024, K-072. Catalog/DB: K-051, K-042, K-040, K-050. Platform/build: K-006, K-061, K-069, K-062, K-033.
+Conversion safety: K-041, K-048, K-056, K-029, K-097, K-032, K-038. Format tuning: K-084. Output layout and compatibility: K-065. Manual menu: K-024, K-072. Catalog/DB: K-051, K-042, K-040, K-050. Platform/build: K-006, K-061, K-069, K-062, K-033.
 Only live entries are listed; superseded history is in `docs/knowledge/index.md` under "Closed".

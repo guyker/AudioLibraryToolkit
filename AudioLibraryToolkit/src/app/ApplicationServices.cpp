@@ -15,6 +15,8 @@
 #include "CommonUtils.h"
 #include "FFmpeg.h"
 #include "FolderConvert.h"
+#include "JobInvocation.h"
+#include "JobJournal.h"
 #include "OutputLayout.h"
 #include "PlatformUtils.h"
 #include "RunLogging.h"
@@ -41,6 +43,187 @@ int configurationFailure(const std::string& message)
         { "Check the selected configuration file in Settings or use --config <file> on the command line. Correct the reported setting before retrying." }, false });
     return 1;
 }
+
+int jobFailure(const std::string& message)
+{
+    std::cerr << message << '\n';
+    RunLogging::RecordError(message);
+    return 1;
+}
+
+// Exit code of a run stopped by a pause request; the job stays resumable.
+constexpr int PausedExitCode = 3;
+
+// Gives a new convert/repair run a persistent job, or checks that a resumed one still matches its configuration.
+bool bindJob(Jobs::JobBinding& job, const CommandLineOptions& options, const fs::path& outputRoot,
+    const std::optional<fs::path>& explicitConfigPath, const AppSettingsJson& settings)
+{
+    if (job.id.empty()) {
+        std::string error;
+        const auto configPath = AppSettingsJson::ResolveConfigPath(explicitConfigPath, error);
+        job.invocation = JobInvocation::Serialize(options, outputRoot, configPath);
+        job.id = Jobs::NewJobId(options.action == CommandAction::Convert ? "convert"
+            : options.action == CommandAction::Scan ? "scan" : "repair");
+        job.fingerprint = JobInvocation::Fingerprint(job.invocation, settings);
+        job.resume = false;
+        return true;
+    }
+    if (!job.resume) return true;
+    const auto current = JobInvocation::Fingerprint(job.invocation, settings);
+    if (current == job.fingerprint) return true;
+    if (!options.acceptJobChanges) {
+        jobFailure("Job " + job.id + " was started with a different configuration (output-shaping settings changed). "
+            "Resuming would mix outputs made with different settings. Restore the configuration, or resume with "
+            "--accept-changes to continue with the current settings.");
+        return false;
+    }
+    spdlog::warn("Job {}: configuration changed since it started; continuing with the current settings "
+        "(--accept-changes).", job.id);
+    job.fingerprint = current;
+    return true;
+}
+
+std::string describeRecord(const Jobs::JobRecord& record)
+{
+    std::ostringstream text;
+    text << record.id << "  [" << record.status << "]  " << record.operation << "  "
+         << record.completed << "/" << record.total << " done";
+    if (record.failed > 0) text << ", " << record.failed << " failed";
+    text << "\n    Source: " << record.input << "\n    Output: " << record.output
+         << "\n    Updated: " << record.updated;
+    if (!record.pauseReason.empty() && record.status == "paused") text << " (paused: " << record.pauseReason << ")";
+    if (!record.lastItem.empty()) text << "\n    Last item: " << record.lastItem;
+    for (const auto& suspect : record.suspects) text << "\n    Suspect (stopped earlier sessions): " << suspect;
+    return text.str();
+}
+
+std::string nextStep(const Jobs::JobRecord& record)
+{
+    if (record.status == "running") return "running in process " + std::to_string(record.pid);
+    if (record.status == "stale") return "output no longer marked in progress: AudioLibraryToolkit jobs dismiss " + record.id;
+    if (record.status == "failed-items") return "retry the failed files: AudioLibraryToolkit jobs retry " + record.id;
+    return "continue: AudioLibraryToolkit resume " + record.id;
+}
+
+int resumeJob(const CommandLineOptions& options)
+{
+    const auto record = Jobs::LoadRecord(options.jobId);
+    if (!record) {
+        return jobFailure("No unfinished job '" + options.jobId + "'. List them with: AudioLibraryToolkit jobs list");
+    }
+    if (record->status == "running") {
+        return jobFailure("Job " + record->id + " is still running (process " + std::to_string(record->pid) + ").");
+    }
+    if (record->status == "stale") {
+        return jobFailure("Job " + record->id + " cannot be resumed: its output no longer carries the in-progress "
+            "marker. Dismiss it with: AudioLibraryToolkit jobs dismiss " + record->id);
+    }
+    if (record->status == "failed-items") {
+        return jobFailure("Job " + record->id + " completed with failed files. Retry them with: "
+            "AudioLibraryToolkit jobs retry " + record->id);
+    }
+    CommandLineOptions resumed;
+    std::string error;
+    if (!JobInvocation::Parse(record->invocation, resumed, error)) {
+        return jobFailure("Job " + record->id + " has an unreadable request: " + error);
+    }
+    auto& binding = resumed.action == CommandAction::Convert ? resumed.conversion.job
+        : resumed.action == CommandAction::Scan ? resumed.scanJob : resumed.repairJob;
+    binding.id = record->id;
+    binding.invocation = record->invocation;
+    binding.fingerprint = record->fingerprint;
+    binding.resume = true;
+    binding.skipSuspects = options.skipSuspect;
+    resumed.acceptJobChanges = options.acceptJobChanges;
+    resumed.logLevel = options.logLevel;
+    if (options.resumeJobs != -1) {
+        if (resumed.action == CommandAction::Convert) resumed.conversion.jobs = options.resumeJobs;
+        else if (resumed.action == CommandAction::Repair)
+            resumed.repairJobs = static_cast<std::size_t>((std::max)(1, options.resumeJobs));
+    }
+    if (!record->suspects.empty() && !options.skipSuspect) {
+        spdlog::warn("Job {}: {} file(s) were active when earlier sessions stopped; add --skip-suspect to set "
+            "them aside if a file keeps crashing the run.", record->id, record->suspects.size());
+    }
+    std::cout << "Resuming job " << record->id << " (" << record->operation << ", " << record->completed << "/"
+              << record->total << " done).\n";
+    spdlog::info("Resuming job {} ({}), status {}.", record->id, record->operation, record->status);
+    return ApplicationServices::Run(resumed);
+}
+
+int manageJobs(const CommandLineOptions& options)
+{
+    if (options.jobsCommand == "list") {
+        std::size_t shown = 0;
+        for (const auto& record : Jobs::ListRecords()) {
+            if (record.status == "stale" && !options.jobsAll) continue;
+            ++shown;
+            if (options.jobsJson) {
+                std::cout << Jobs::RecordJson(record) << '\n';
+                continue;
+            }
+            std::cout << describeRecord(record) << "\n    Next: " << nextStep(record) << "\n";
+        }
+        if (shown == 0 && !options.jobsJson) std::cout << "No unfinished work.\n";
+        return 0;
+    }
+    const auto record = Jobs::LoadRecord(options.jobId);
+    if (!record) return jobFailure("No unfinished job '" + options.jobId + "'.");
+    if (record->status == "running") {
+        return jobFailure("Job " + record->id + " is still running (process " + std::to_string(record->pid) + ").");
+    }
+    if (options.jobsCommand == "dismiss") {
+        std::string error;
+        if (!Jobs::RemoveRecord(record->id, error)) return jobFailure("Cannot dismiss job " + record->id + ": " + error);
+        std::cout << "Dismissed job " << record->id << ". Its output folder was not changed: " << record->output << '\n';
+        if (record->status != "stale" && record->status != "failed-items") {
+            std::cout << "The output still carries its in-progress marker; move it away or remove the marker before "
+                         "running the same operation into it again.\n";
+        }
+        return 0;
+    }
+    if (options.jobsCommand == "retry") {
+        if (record->status != "failed-items") {
+            return jobFailure("Job " + record->id + " has no failed-files list (status " + record->status + "). " +
+                nextStep(*record));
+        }
+        CommandLineOptions retry;
+        std::string error;
+        if (!JobInvocation::Parse(record->invocation, retry, error)) {
+            return jobFailure("Job " + record->id + " has an unreadable request: " + error);
+        }
+        if (retry.action != CommandAction::Convert) {
+            return jobFailure("Only conversion jobs keep a failed-files list.");
+        }
+        // Update mode keeps every verified output and redoes only missing or failed files.
+        retry.overwrite = false;
+        retry.conversion.updateExisting = true;
+        retry.logLevel = options.logLevel;
+        if (!Jobs::RemoveRecord(record->id, error)) return jobFailure("Cannot replace job " + record->id + ": " + error);
+        std::cout << "Retrying the failed files of job " << record->id << " in update mode.\n";
+        return ApplicationServices::Run(retry);
+    }
+    return 2;
+}
+}
+
+std::string ApplicationServices::DescribeJob(const Jobs::JobRecord& record)
+{
+    return describeRecord(record);
+}
+
+std::string ApplicationServices::NextJobStep(const Jobs::JobRecord& record)
+{
+    return nextStep(record);
+}
+
+Jobs::JobBinding ApplicationServices::NewJob(const CommandLineOptions& options, const fs::path& outputRoot)
+{
+    Jobs::JobBinding job;
+    const auto settings = AppSettingsJson::AppSetting();
+    if (!settings) return job;
+    if (!bindJob(job, options, outputRoot, std::nullopt, *settings)) job = {};
+    return job;
 }
 
 int ApplicationServices::Run(const CommandLineOptions& options)
@@ -106,6 +289,12 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             std::cout << snapshot;
             return 0;
         }
+        if (options.action == CommandAction::Resume) {
+            return resumeJob(options);
+        }
+        if (options.action == CommandAction::Jobs) {
+            return manageJobs(options);
+        }
         std::string configurationError;
         const auto settings = AppSettingsJson::LoadForCommandLine(explicitConfigPath, configurationError);
         if (!settings) {
@@ -148,6 +337,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 return 1;
             }
             auto conversion = options.conversion;
+            const fs::path outputName = options.outputName.empty() ? name : pathFromUtf8(options.outputName);
             if (!conversion.preset.empty()) {
                 const auto* preset = settings->FindPreset(conversion.preset);
                 if (!preset) {
@@ -221,9 +411,11 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 }
                 return 0;
             }
-            return FolderConvert::ConvertAudioFolderToOutput(
-                inputPath, OutputLayout::Conversion(outputRoot, conversion.target, name),
-                options.overwrite, conversion, settings->TagIssueResolution == "auto") == 0 ? 0 : 1;
+            if (!bindJob(conversion.job, options, outputRoot, explicitConfigPath, *settings)) return 1;
+            const int result = FolderConvert::ConvertAudioFolderToOutput(
+                inputPath, OutputLayout::Conversion(outputRoot, conversion.target, outputName),
+                options.overwrite, conversion, settings->TagIssueResolution == "auto");
+            return result == 0 ? 0 : result == FolderConvert::PausedResult ? PausedExitCode : 1;
         }
 
         case CommandAction::Repair: {
@@ -238,10 +430,17 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             AudioRepair::Plan plan;
             const auto categories = options.repairCategories.Resolve(settings->RepairCategories);
             const auto rules = RepairIntegrity::EffectiveRules(categories, options.repairRules, options.repairRemoveId3v1);
-            const auto target = OutputLayout::Repair(outputRoot, name);
+            const auto target = OutputLayout::Repair(outputRoot,
+                options.outputName.empty() ? name : pathFromUtf8(options.outputName));
+            auto job = options.repairJob;
+            if (!options.preview && !options.repairDryRun &&
+                !bindJob(job, options, outputRoot, explicitConfigPath, *settings)) {
+                return 1;
+            }
             if (!ApplicationServiceOperations::ValidateRepairOutput(target, settings->MediaDirectoryList) ||
                 AudioRepair::Prepare(inputPath, target, options.overwrite, rules, plan,
-                    options.repairJobs, options.repairDryRun, categories) != 0) {
+                    options.repairJobs, options.repairDryRun, categories,
+                    options.preview ? Jobs::JobBinding{} : job) != 0) {
                 return 1;
             }
             if (options.preview) {
@@ -278,9 +477,10 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 << "  Existing destination conflicts: " << plan.conflicts.size() << '\n';
             ApplicationServiceOperations::PrintRepairFindings(plan);
             const int result = AudioRepair::Execute(plan);
-            std::cout << "Repair result: " << (result == 0 ? "completed" : result > 0 ? "needs review" : "failed")
+            std::cout << "Repair result: " << (result == 0 ? "completed" : result == AudioRepair::PausedResult ? "paused" :
+                    result > 0 ? "needs review" : "failed")
                 << "\n  " << RepairCategoryOptions::Summary(categories) << '\n';
-            return result == 0 ? 0 : 1;
+            return result == 0 ? 0 : result == AudioRepair::PausedResult ? PausedExitCode : 1;
         }
 
         case CommandAction::Scan: {
@@ -289,8 +489,12 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             }
             const bool archiveFlacMetadata = options.archiveFlacMetadata ||
                 (!options.noArchiveFlacMetadata && settings->ScanFlacMetadataArchives);
-            return ApplicationServiceOperations::Scan(
-                inputPath, outputRoot, archiveFlacMetadata, options.fullRescan);
+            auto job = options.scanJob;
+            if (!bindJob(job, options, outputRoot, explicitConfigPath, *settings)) return 1;
+            // Scan returns 2 when its job paused at a batch boundary.
+            const int result = ApplicationServiceOperations::Scan(
+                inputPath, outputRoot, archiveFlacMetadata, options.fullRescan, job, options.outputName);
+            return result == 2 ? PausedExitCode : result;
         }
 
         case CommandAction::Duplicates:

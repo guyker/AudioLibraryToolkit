@@ -216,10 +216,36 @@ The console menu options are:
    multichannel input unless overwrite or stereo downmix is explicitly enabled.
 - `7` validates FLAC/MP3 metadata and optionally stream integrity and container structure into `OutDirectory\repaired-metadata\<mediaName>` without
    changing sources; it requires `RUN` after preview.
+- `8` lists unfinished (paused or interrupted) work and offers resume, retry of failed items, or dismissal. The menu
+   also lists unfinished work when it starts.
 
-## Interrupted conversion
+## Pause and resume
 
-If conversion refuses an existing `.conversion-in-progress` marker, the error names the full affected path.
+Convert, repair and scan runs are persistent jobs ([F-014](../docs/features/F-014-pause-resume.md)). Press Ctrl+C
+once to pause after the current album/folder, twice to pause after the current item, and a third time to stop
+immediately. A pause exits with code 3. The run also pauses automatically when the output drive disappears or has less
+than 1 GiB free. If the process crashes or is killed, the job is reported as `interrupted`. Windows is kept awake while
+a job runs.
+
+```text
+AudioLibraryToolkit jobs list              # unfinished jobs; --all adds jobs whose output lost its marker, --json for scripts
+AudioLibraryToolkit resume <job-id>        # continue; finished items are kept, the active item is redone
+AudioLibraryToolkit resume <job-id> --skip-suspect    # set aside items active during two abnormal stops
+AudioLibraryToolkit resume <job-id> --accept-changes  # continue although output-shaping settings changed
+AudioLibraryToolkit jobs retry <job-id>    # rerun only failed items (continue-on-error runs)
+AudioLibraryToolkit jobs dismiss <job-id>  # forget a job; its output is left in place
+```
+
+Nothing is written to sources. A per-user registry lists jobs: `%LOCALAPPDATA%\AudioLibraryToolkit\jobs` on Windows,
+else `$XDG_STATE_HOME/AudioLibraryToolkit/jobs` (or `~/.local/state/...`); set `AUDIOLIBRARYTOOLKIT_STATE_DIR` to
+override. The crash-safe journal, job identity and lock of a convert or repair run live inside the output's
+in-progress marker and are removed with it on completion.
+Resume refuses to continue if an installed output was changed or the in-progress marker is missing.
+
+## Interrupted conversion without a job
+
+If conversion refuses an existing `.conversion-in-progress` marker, the error names the full affected path; when the
+output belongs to an unfinished job, it also prints the `resume` command.
 Wait if another conversion is still running. Otherwise use a new output root with `--output-dir <new-root>` (or
 change `OutDirectory` for the interactive menu) to keep previous output intact. To reuse the old destination, inspect
 its partial files/audit and manually archive the affected library folder outside source libraries, or delete only
@@ -578,8 +604,8 @@ Existing folders stay in place; completed libraries stay unchanged. Name collisi
 Rename failures are logged with the unchanged location. Failure reports and completed outputs are retained.
 The reserved `.conversion-in-progress` marker directory is removed only after all planned output and the final
 report are complete. A crash/power loss cannot run renaming cleanup, so this marker identifies unfinished output.
-Existing markers block reuse: inspect the report/output and move the incomplete tree or explicitly remove the marker
-before retrying. Reports require `--overwrite` when reusing completed output. Source files bearing either reserved
+A pause keeps the marker and the folder name so `resume` can continue. Otherwise, existing markers block reuse: inspect
+the report/output and move the incomplete tree or explicitly remove the marker before retrying. Reports require `--overwrite` when reusing completed output. Source files bearing either reserved
 state filename at the library root block preflight, before any output is created.
 
 ### FLAC output options

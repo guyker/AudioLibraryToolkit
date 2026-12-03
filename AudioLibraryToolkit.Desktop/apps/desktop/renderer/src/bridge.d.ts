@@ -1,5 +1,7 @@
 import type {
   DuplicateReport,
+  PauseScope,
+  UnfinishedWork,
   WorkerEvent,
   WorkerOperation,
   WorkerOperationParameters,
@@ -76,12 +78,16 @@ interface AudioLibraryBridge {
   openAlbumFolder(albumPath: string): Promise<void>;
   startOperation(request: {
     requestId: string;
-    operation: WorkerOperation | "initializeConfig";
+    operation: WorkerOperation | "initializeConfig" | "resume" | "retryFailedItems";
     mode?: "preview" | "run";
     parameters: WorkerOperationParameters;
     inputPaths?: string[];
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
+  /** Asks the running operation to stop at the next album (default) or file boundary and keep its job. */
+  pauseOperation(requestId: string, scope: PauseScope): Promise<boolean>;
+  listUnfinishedWork(): Promise<UnfinishedWork[]>;
+  dismissUnfinishedWork(jobId: string): Promise<string | null>;
   getLogs(): Promise<{ revision: number; text: string }>;
   openLogWindow(): Promise<void>;
   onLogUpdate(handler: (update: { revision: number; reset: boolean; text: string }) => void): () => void;

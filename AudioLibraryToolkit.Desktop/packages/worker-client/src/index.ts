@@ -13,7 +13,58 @@ export type WorkerOperation =
 
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
-  "checkConfigurationUpgrade" | "migrateConfiguration";
+  "checkConfigurationUpgrade" | "migrateConfiguration" |
+  "listUnfinishedWork" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
+
+/** Where a requested pause stops: after the current album (default) or after the files already running. */
+export type PauseScope = "album" | "item";
+
+/** Workers advertising this feature accept pause control lines and report `paused` completions. */
+export const PAUSE_FEATURE = "operation.pause.v1";
+/** Workers advertising this feature support the unfinished-work operations. */
+export const JOBS_FEATURE = "jobs.resume.v1";
+
+/** One `listUnfinishedWork` record (a JSON line of the output text). */
+export interface UnfinishedWork {
+  jobId: string;
+  operation: "convert" | "repair" | "scan" | string;
+  /** `paused`, `interrupted` (abnormal stop), `failed`, `failed-items`, `running` or `stale`. */
+  status: string;
+  state: string;
+  input: string;
+  output: string;
+  created: string;
+  updated: string;
+  pauseReason: string;
+  lastItem: string;
+  pid: number;
+  sessions: number;
+  total: number;
+  completed: number;
+  failed: number;
+  suspects: string[];
+  invocation: Record<string, unknown>;
+}
+
+/** Parses `listUnfinishedWork` output; lines that are not records are ignored. */
+export function parseUnfinishedWork(text: string): UnfinishedWork[] {
+  const records: UnfinishedWork[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim().startsWith("{")) continue;
+    try {
+      const value = JSON.parse(line) as unknown;
+      if (isObject(value) && typeof value.jobId === "string" && typeof value.status === "string" &&
+          typeof value.operation === "string") {
+        records.push({
+          suspects: [], invocation: {}, ...value,
+        } as unknown as UnfinishedWork);
+      }
+    } catch {
+      // Output may contain non-record text.
+    }
+  }
+  return records;
+}
 
 export type TagIssueKind =
   | "emptyValues"
@@ -133,6 +184,14 @@ export interface WorkerOperationParameters {
   duplicateSelectionAction?: "copy" | "move";
   configRevision?: string;
   configurationPatch?: string;
+  /** Unfinished-work operations: the job to resume, dismiss or retry. */
+  jobId?: string;
+  /** listUnfinishedWork: also list jobs whose output no longer carries the in-progress marker. */
+  includeStale?: boolean;
+  /** resume: set aside files that were active when earlier sessions stopped abnormally. */
+  skipSuspect?: boolean;
+  /** resume: continue even though the configuration or tools changed since the job started. */
+  acceptChanges?: boolean;
 }
 
 export interface WorkerOperationRequest {
@@ -203,8 +262,24 @@ export interface WorkerDiagnostic {
 export interface WorkerCompletedEvent extends WorkerEventBase {
   type: "completed";
   exitCode: number;
-  status: "succeeded" | "failed";
+  /** `paused`: the run stopped at a pause point and `jobId` can be resumed. */
+  status: "succeeded" | "failed" | "paused";
+  jobId?: string;
   diagnostics?: WorkerDiagnostic[];
+}
+
+/** The persistent job behind a resumable run. */
+export interface WorkerJobEvent extends WorkerEventBase {
+  type: "job";
+  jobId: string;
+  operation: string;
+  resumed: boolean;
+}
+
+/** The worker accepted a pause; the run completes as `paused` at the next pause point. */
+export interface WorkerPauseRequestedEvent extends WorkerEventBase {
+  type: "pauseRequested";
+  scope: PauseScope;
 }
 
 export interface WorkerErrorEvent extends WorkerEventBase {
@@ -218,15 +293,33 @@ export type WorkerEvent =
   | WorkerProgressEvent
   | WorkerOutputEvent
   | WorkerCompletedEvent
+  | WorkerJobEvent
+  | WorkerPauseRequestedEvent
   | WorkerErrorEvent;
 
 export interface WorkerResult {
   requestId: string;
-  status: "succeeded" | "failed" | "cancelled";
+  status: "succeeded" | "failed" | "cancelled" | "paused";
   exitCode: number | null;
   stdout: string;
   stderr: string;
+  jobId?: string;
   diagnostics?: WorkerDiagnostic[];
+}
+
+/** Sends pause requests to the run it is passed to; inert until that run has started. */
+export class WorkerRunControl {
+  private sender: ((scope: PauseScope) => boolean) | undefined;
+
+  /** @internal */
+  bind(sender: ((scope: PauseScope) => boolean) | undefined): void {
+    this.sender = sender;
+  }
+
+  /** Returns false when the run is not pausable now (not started, finished, or unsupported by the worker). */
+  pause(scope: PauseScope = "album"): boolean {
+    return this.sender?.(scope) ?? false;
+  }
 }
 
 export interface RunOptions {
@@ -234,6 +327,7 @@ export interface RunOptions {
   signal?: AbortSignal;
   onEvent?: (event: WorkerEvent) => void;
   env?: NodeJS.ProcessEnv;
+  control?: WorkerRunControl;
 }
 
 export class WorkerClientError extends Error {
@@ -319,7 +413,9 @@ export function parseWorkerEvent(line: string): WorkerEvent {
       return value as unknown as WorkerOutputEvent;
     case "completed":
       if (typeof value.exitCode !== "number" ||
-          (value.status !== "succeeded" && value.status !== "failed")) {
+          (value.status !== "succeeded" && value.status !== "failed" && value.status !== "paused") ||
+          (value.jobId !== undefined && typeof value.jobId !== "string") ||
+          (value.status === "paused" && (typeof value.jobId !== "string" || !value.jobId))) {
         throw new WorkerClientError("Invalid completion event.");
       }
       if (value.diagnostics !== undefined && (!Array.isArray(value.diagnostics) ||
@@ -332,6 +428,17 @@ export function parseWorkerEvent(line: string): WorkerEvent {
         throw new WorkerClientError("Invalid completion diagnostics.");
       }
       return value as unknown as WorkerCompletedEvent;
+    case "job":
+      if (typeof value.jobId !== "string" || !value.jobId || typeof value.operation !== "string" ||
+          typeof value.resumed !== "boolean") {
+        throw new WorkerClientError("Invalid job event.");
+      }
+      return value as unknown as WorkerJobEvent;
+    case "pauseRequested":
+      if (value.scope !== "album" && value.scope !== "item") {
+        throw new WorkerClientError("Invalid pauseRequested event.");
+      }
+      return value as unknown as WorkerPauseRequestedEvent;
     case "error":
       if (typeof value.message !== "string") throw new WorkerClientError("Invalid error event.");
       return value as unknown as WorkerErrorEvent;
@@ -364,6 +471,8 @@ export class WorkerClient {
     return new Promise<WorkerResult>((resolve, reject) => {
       let completed: WorkerCompletedEvent | undefined;
       let ready = false;
+      let started = false;
+      let pausable = false;
       let cancelled = signal?.aborted ?? false;
       let settled = false;
       let stdout = "";
@@ -394,6 +503,14 @@ export class WorkerClient {
         cancelled = true;
         stopWorker();
       };
+      // Pause lines share stdin with the request, so stdin stays open until the run completes.
+      options.control?.bind((scope) => {
+        if (!pausable || !started || completed || cancelled || settled || !child.stdin.writable) return false;
+        child.stdin.write(JSON.stringify({
+          protocolVersion: WORKER_PROTOCOL_VERSION, requestId, type: "control", action: "pause", scope,
+        }) + "\n");
+        return true;
+      });
       if (signal) {
         if (signal.aborted) abort();
         else signal.addEventListener("abort", abort, { once: true });
@@ -424,6 +541,7 @@ export class WorkerClient {
               child.stdin.end();
               stopWorker();
             } else {
+              pausable = (event.features ?? []).includes(PAUSE_FEATURE) && request.mode !== "preview";
               child.stdin.write(JSON.stringify({
                 protocolVersion: WORKER_PROTOCOL_VERSION,
                 requestId,
@@ -431,14 +549,17 @@ export class WorkerClient {
                 operation: request.operation,
                 parameters: request.parameters,
               }) + "\n");
-              child.stdin.end();
+              if (!pausable) child.stdin.end();
             }
           } else if (event.requestId !== requestId) {
             throw new WorkerClientError("Backend event requestId does not match the active request.", stderr);
+          } else if (event.type === "started") {
+            started = true;
           } else if (event.type === "output") {
             stdout = (stdout + event.text).slice(-1_048_576);
           } else if (event.type === "completed") {
             completed = event;
+            if (pausable) child.stdin.end();
           } else if (event.type === "error") {
             throw new WorkerClientError(event.message, stderr);
           }
@@ -454,6 +575,7 @@ export class WorkerClient {
       });
       child.on("close", (code, terminationSignal) => {
         signal?.removeEventListener("abort", abort);
+        options.control?.bind(undefined);
         if (settled) return;
         if (protocolFailure) {
           finishError(new WorkerClientError(protocolFailure.message, stderr));
@@ -467,6 +589,7 @@ export class WorkerClient {
             exitCode: completed.exitCode,
             stdout,
             stderr,
+            ...(completed.jobId === undefined ? {} : { jobId: completed.jobId }),
             ...(completed.diagnostics === undefined ? {} : { diagnostics: completed.diagnostics }),
           });
           return;

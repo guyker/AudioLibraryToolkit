@@ -92,7 +92,8 @@ confirmation listing the sources; changing selections/options/configuration inva
 changes during preview. A batch stops on its first failure or cancellation, preserving completed outputs without
 rollback; remaining sources are not started. Exception: a conversion with `continueOnError` whose source finishes with
 recorded file failures (status `failed` with an exit code) continues with the next source, and the batch reports
-`failed` with the count of such sources. Source-index labels and per-source progress resets distinguish the current
+`failed` with the count of such sources. A paused source also stops the batch; later sources are not started and
+are not part of the backend job, so the user reruns them after resuming. Source-index labels and per-source progress resets distinguish the current
 worker; the batch's estimated overall fraction weights each source equally, while logs retain the source headings.
 Only the aggregate successful result completes the batch.
 Selected rows display approximate album counts from asynchronous directory enumeration, refreshed on app load and
@@ -189,6 +190,15 @@ file URLs; no new renderer filesystem or arbitrary-path access is added.
 
 Worker startup/version/parse failures and termination without completion must not look successful. Cancellation
 terminates the worker; already installed outputs may remain. Do not imply transactional rollback.
+
+Pause and unfinished work follow the public protocol's pause section (toolkit F-014). While convert, repair or scan
+runs, **Pause after album** and **Pause after file** call `operation:pause`; main writes the control line through
+`WorkerRunControl`, or keeps it pending until the worker's `started` event. A `paused` completion is a distinct run state,
+not a failure or cancellation. The **Unfinished work** panel lists `listUnfinishedWork` results (status, reason, item
+counts, suspects) and offers Resume (also skipping suspect files), Retry failed items, or Dismiss; Resume is hidden
+for running or stale jobs, and Retry is offered only for failed-items jobs. Older workers without the feature yield an
+empty list. Main holds an Electron `powerSaveBlocker` while any operation runs. The backend owns job state; the
+desktop stores none.
 Failed operations show an `OperationFailure` panel with validated backend diagnostics, full affected paths and known
 resolution steps instead of only a generic status. Older workers fall back to retained stderr/stdout; no log wording
 is parsed into an error code or recovery authorization. Startup/protocol failures keep their real message and raw

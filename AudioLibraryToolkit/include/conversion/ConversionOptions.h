@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Mp3TagIssues.h"
+#include "JobJournal.h"
 #include <map>
 #include <optional>
 #include <string>
@@ -272,6 +273,8 @@ struct ConversionOptions
     // Session overrides of Tools.FFmpeg.Flac as JSON text (the same keys, partial objects allowed);
     // merged over the configured profile by PrepareConversion and never written to the configuration.
     std::optional<std::string> flacOverrides{};
+    // Persistent pause/resume binding (F-014); set by the application for executed runs only.
+    Jobs::JobBinding job{};
 };
 
 // Named run defaults from Conversion.Presets. Unset members leave the configured defaults in place.

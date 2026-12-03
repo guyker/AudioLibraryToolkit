@@ -7,7 +7,8 @@ Running with no arguments uses the first-run setup and required configuration de
 menu over the configured active libraries. Every mutating option prints
 an operation preview (inputs, outputs, counts, overwrite effects) and runs only after the user types exactly `RUN`;
 `BACK` returns to the menu; `EXIT`, Enter, any other text or EOF cancels without executing the operation.
-Option 5 is not listed or accepted; the existing MP3 and repair choices remain options 6 and 7.
+Option 5 is not listed or accepted; the existing MP3 and repair choices remain options 6 and 7. Option 8 manages
+unfinished (paused or interrupted) jobs, and the menu lists them at start (F-014).
 Conflicts block the run before installing output. For conversion options 1 and 6, when only existing destinations
 block (no duplicate paths or overwrite), the preview offers `UPDATE` to keep current outputs and convert new or
 changed sources for that run; Enter still cancels. After a started or failed operation a summary reports Completed, Partially

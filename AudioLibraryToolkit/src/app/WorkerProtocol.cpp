@@ -1,11 +1,16 @@
 #include "WorkerProtocol.h"
 
 #include <array>
+#include <condition_variable>
+#include <deque>
 #include <istream>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
+#include <unordered_set>
 
 #include <rapidjson/document.h>
 #include <rapidjson/error/en.h>
@@ -14,6 +19,7 @@
 
 #include "RunLogging.h"
 #include "AppSettings.h"
+#include "JobJournal.h"
 #include "RepairRules.h"
 
 namespace
@@ -184,6 +190,26 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
     else if (operation == "databaseImport") {
         options.action = CommandAction::DatabaseImport;
         inputKey = "jsonDirectory";
+    }
+    else if (operation == "listUnfinishedWork") {
+        options.action = CommandAction::Jobs;
+        options.jobsCommand = "list";
+        options.jobsJson = true;
+        if (!getBool(params, "includeStale", options.jobsAll, error)) return false;
+        return true;
+    }
+    else if (operation == "resume" || operation == "dismissUnfinishedWork" || operation == "retryFailedItems") {
+        if (!getString(params, "jobId", options.jobId, true, error)) return false;
+        if (operation == "resume") {
+            options.action = CommandAction::Resume;
+            if (!getBool(params, "skipSuspect", options.skipSuspect, error) ||
+                !getBool(params, "acceptChanges", options.acceptJobChanges, error)) return false;
+        }
+        else {
+            options.action = CommandAction::Jobs;
+            options.jobsCommand = operation == "dismissUnfinishedWork" ? "dismiss" : "retry";
+        }
+        return true;
     }
     else {
         error = "Unsupported operation: " + operation;
@@ -424,16 +450,37 @@ void writeError(std::ostream& output, std::string requestId, std::string message
 }
 }
 
+bool WorkerProtocol::MakeOptions(const std::string& requestJson, CommandLineOptions& options, std::string& error)
+{
+    rapidjson::Document request;
+    request.Parse(requestJson.c_str(), requestJson.size());
+    if (request.HasParseError() || !request.IsObject()) {
+        error = request.HasParseError() ? parseErrorText(request) : "Request must be a JSON object.";
+        return false;
+    }
+    return makeOptions(request, options, error);
+}
+
 int WorkerProtocol::Run(std::istream& input, std::ostream& output, const OperationRunner& runOperation)
 {
     std::mutex outputMutex;
-    writeEvent(output, "", "ready", [](JsonWriter& writer) {
+    const auto emit = [&](const std::string& id, std::string_view type,
+                          const std::function<void(JsonWriter&)>& fields = {}) {
+        std::lock_guard lock(outputMutex);
+        writeEvent(output, id, type, fields);
+    };
+    const auto emitError = [&](const std::string& id, std::string message) {
+        std::lock_guard lock(outputMutex);
+        writeError(output, id, std::move(message));
+    };
+    emit("", "ready", [](JsonWriter& writer) {
         writer.Key("capabilities");
         writer.StartArray();
         for (const auto* capability : std::array{
                 "convert", "scan", "duplicates", "databaseImport", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
-                "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration" }) {
+                "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
+                "listUnfinishedWork", "resume", "dismissUnfinishedWork", "retryFailedItems" }) {
             writer.String(capability);
         }
         writer.EndArray();
@@ -443,50 +490,138 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("progress.structured.v1");
         writer.String("duplicates.move.v1");
         writer.String("convert.flac-settings.v1");
+        writer.String("jobs.resume.v1");
+        writer.String("operation.pause.v1");
         writer.EndArray();
     });
 
-    std::string line;
-    while (std::getline(input, line)) {
+    // Requests run one at a time; the reader thread keeps accepting control lines (pause) meanwhile.
+    std::mutex queueMutex;
+    std::condition_variable queueReady;
+    std::deque<std::optional<std::string>> queue;
+    std::string activeRequestId;
+    bool activePausable = false;
+    // A pause that races with its request's completion is moot, not an error.
+    std::unordered_set<std::string> finishedRequests;
+    std::thread reader([&] {
+        std::string text;
+        while (std::getline(input, text)) {
+            rapidjson::Document control;
+            control.Parse(text.c_str(), text.size());
+            if (!control.HasParseError() && control.IsObject() && control.HasMember("type") &&
+                control["type"].IsString() && std::string_view(control["type"].GetString()) == "control") {
+                std::string requestId, action, scopeName = "album", error;
+                if (!getString(control, "requestId", requestId, true, error) ||
+                    !getString(control, "action", action, true, error) ||
+                    !getString(control, "scope", scopeName, false, error)) {
+                    emitError(requestId, error);
+                    continue;
+                }
+                const auto scope = Jobs::ParsePauseScope(scopeName);
+                if (action != "pause" || !scope || (*scope != Jobs::PauseScope::Album &&
+                        *scope != Jobs::PauseScope::Item)) {
+                    emitError(requestId, "Control must be action 'pause' with scope 'album' or 'item'.");
+                    continue;
+                }
+                bool accepted = false;
+                std::string refusal;
+                {
+                    std::lock_guard lock(queueMutex);
+                    if (activeRequestId != requestId && finishedRequests.contains(requestId)) continue;
+                    if (activeRequestId != requestId) refusal = "No running request '" + requestId + "' to pause.";
+                    else if (!activePausable) refusal = "Only convert, repair, scan and resume runs can be paused.";
+                    else accepted = true;
+                }
+                if (!accepted) {
+                    emitError(requestId, refusal);
+                    continue;
+                }
+                Jobs::PauseController::Request(*scope, "user");
+                emit(requestId, "pauseRequested", [&](JsonWriter& writer) {
+                    writer.Key("scope");
+                    writer.String(Jobs::PauseScopeKey(*scope));
+                });
+                continue;
+            }
+            std::lock_guard lock(queueMutex);
+            queue.emplace_back(std::move(text));
+            queueReady.notify_one();
+        }
+        std::lock_guard lock(queueMutex);
+        queue.emplace_back(std::nullopt);
+        queueReady.notify_one();
+    });
+
+    while (true) {
+        std::string line;
+        {
+            std::unique_lock lock(queueMutex);
+            queueReady.wait(lock, [&] { return !queue.empty(); });
+            auto next = std::move(queue.front());
+            queue.pop_front();
+            if (!next) break;
+            line = std::move(*next);
+        }
         rapidjson::Document request;
         request.Parse(line.c_str(), line.size());
         std::string requestId;
         if (request.HasParseError()) {
-            writeError(output, "", parseErrorText(request));
+            emitError("", parseErrorText(request));
             continue;
         }
         std::string requestIdError;
         if (!request.IsObject() ||
             !getString(request, "requestId", requestId, true, requestIdError)) {
-            writeError(output, "", "Request must be an object with a non-empty requestId.");
+            emitError("", "Request must be an object with a non-empty requestId.");
             continue;
         }
         if (!request.HasMember("protocolVersion") || !request["protocolVersion"].IsUint() ||
             request["protocolVersion"].GetUint() != kProtocolVersion) {
-            writeError(output, requestId, "Unsupported or missing protocolVersion.");
+            emitError(requestId, "Unsupported or missing protocolVersion.");
             continue;
         }
         std::string type;
         std::string error;
         if (!getString(request, "type", type, true, error) ||
             (type != "run" && type != "preview")) {
-            writeError(output, requestId, error.empty() ? "type must be 'run' or 'preview'." : std::move(error));
+            emitError(requestId, error.empty() ? "type must be 'run' or 'preview'." : std::move(error));
             continue;
         }
 
         CommandLineOptions options;
         if (!makeOptions(request, options, error)) {
-            writeError(output, requestId, std::move(error));
+            emitError(requestId, std::move(error));
             continue;
         }
         options.preview = type == "preview";
         if (options.preview && options.action != CommandAction::Convert &&
             options.action != CommandAction::Repair) {
-            writeError(output, requestId, "Preview is supported only for convert and repair operations.");
+            emitError(requestId, "Preview is supported only for convert and repair operations.");
             continue;
         }
 
-        writeEvent(output, requestId, "started");
+        Jobs::PauseController::Reset();
+        std::string jobId;
+        Jobs::SetJobStartedHandler([&](const Jobs::JobRecord& record, bool resumed) {
+            {
+                std::lock_guard lock(queueMutex);
+                jobId = record.id;
+            }
+            emit(requestId, "job", [&](JsonWriter& writer) {
+                writer.Key("jobId"); writer.String(record.id.c_str());
+                writer.Key("operation"); writer.String(record.operation.c_str());
+                writer.Key("resumed"); writer.Bool(resumed);
+            });
+        });
+        {
+            std::lock_guard lock(queueMutex);
+            activeRequestId = requestId;
+            activePausable = !options.preview && (options.action == CommandAction::Convert ||
+                options.action == CommandAction::Repair || options.action == CommandAction::Scan ||
+                options.action == CommandAction::Resume ||
+                (options.action == CommandAction::Jobs && options.jobsCommand == "retry"));
+        }
+        emit(requestId, "started");
         std::string operation;
         getString(request, "operation", operation, true, error);
         RunLogging::ConfigureOperationProgress(operation, options.preview,
@@ -549,6 +684,15 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         }
         RunLogging::SetDiagnosticHandler({});
         RunLogging::SetProgressEventHandler({});
+        Jobs::SetJobStartedHandler({});
+        {
+            std::lock_guard lock(queueMutex);
+            finishedRequests.insert(requestId);
+            activeRequestId.clear();
+            activePausable = false;
+        }
+        // Exit code 3: the run stopped at a pause request and its job stays resumable.
+        const bool paused = exitCode == 3 && !jobId.empty();
         if (!text.empty()) {
             std::lock_guard lock(outputMutex);
             writeEvent(output, requestId, "output", [&text](JsonWriter& writer) {
@@ -563,8 +707,12 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
             writer.Key("exitCode");
             writer.Int(exitCode);
             writer.Key("status");
-            writer.String(exitCode == 0 ? "succeeded" : "failed");
-            if (exitCode != 0) {
+            writer.String(exitCode == 0 ? "succeeded" : paused ? "paused" : "failed");
+            if (!jobId.empty()) {
+                writer.Key("jobId");
+                writer.String(jobId.c_str());
+            }
+            if (exitCode != 0 && !paused) {
                 if (diagnosticsOmitted) diagnostics.push_back({ "additional-errors",
                     "Additional errors were recorded. Open the session log for the remaining details.", {}, {}, false });
                 writer.Key("diagnostics"); writer.StartArray();
@@ -588,5 +736,6 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
             }
         });
     }
+    reader.join();
     return 0;
 }

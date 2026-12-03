@@ -37,6 +37,7 @@ diff and this index. The reports do not write entries or retain a change history
 | [F-011](F-011-metadata-repair.md) | Repair FLAC/MP3 metadata and inspect or repair stream integrity | active |
 | [F-012](F-012-worker-interface.md) | Headless worker interface | experimental |
 | [F-013](F-013-bundled-ffmpeg.md) | Bundled FFmpeg runtime and offline packages | experimental |
+| [F-014](F-014-pause-resume.md) | Pause, resume and recovery of library work | experimental |
 
 ## Template
 

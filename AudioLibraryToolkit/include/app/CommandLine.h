@@ -21,7 +21,9 @@ enum class CommandAction
     CheckConfigurationUpgrade,
     MigrateConfiguration,
     ValidateConfiguration,
-    SaveConfiguration
+    SaveConfiguration,
+    Resume,
+    Jobs
 };
 
 struct CommandLineOptions
@@ -54,6 +56,20 @@ struct CommandLineOptions
     bool noArchiveFlacMetadata{ false };
     std::string scanTier{ "catalog" };
     bool scanTierSpecified{ false };
+    // Persistent jobs (F-014): resume <id>, jobs list|dismiss|retry.
+    std::string jobId;
+    std::string jobsCommand;
+    bool jobsAll{ false };
+    bool jobsJson{ false };
+    bool skipSuspect{ false };
+    bool acceptJobChanges{ false };
+    int resumeJobs{ -1 };
+    // Job-replay only: output library folder name when it differs from the input folder name
+    // (menu libraries named by mediaName). Not a CLI or worker parameter.
+    std::string outputName;
+    // Repair and scan bindings; conversion carries its own in conversion.job.
+    Jobs::JobBinding repairJob{};
+    Jobs::JobBinding scanJob{};
     ConversionOptions conversion;
 };
 
