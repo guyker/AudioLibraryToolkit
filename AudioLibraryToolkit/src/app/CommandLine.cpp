@@ -4,8 +4,15 @@
 
 #include <CLI/CLI.hpp>
 
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 
 namespace
@@ -17,6 +24,88 @@ bool isBlankPath(const std::string& value)
     return std::ranges::all_of(value, [](unsigned char ch) { return std::isspace(ch) != 0; });
 }
 
+rapidjson::Value flacOverrideValue(const std::string& key, const std::string& text,
+    rapidjson::Document::AllocatorType& allocator)
+{
+    if (key == "ExtraFormats") {
+        rapidjson::Value list(rapidjson::kArrayType);
+        std::size_t start = 0;
+        while (start <= text.size()) {
+            auto end = text.find(',', start);
+            if (end == std::string::npos) end = text.size();
+            auto item = text.substr(start, end - start);
+            start = end + 1;
+            const auto first = item.find_first_not_of(" \t");
+            if (first == std::string::npos) continue;
+            item = item.substr(first, item.find_last_not_of(" \t") - first + 1);
+            list.PushBack(rapidjson::Value(item.c_str(), allocator), allocator);
+        }
+        return list;
+    }
+    if (key != "AssumeLayout" && !text.empty()) {
+        if (text == "true" || text == "false") return rapidjson::Value(text == "true");
+        char* end = nullptr;
+        errno = 0;
+        const auto integer = std::strtoll(text.c_str(), &end, 10);
+        if (*end == '\0' && errno == 0) return rapidjson::Value(static_cast<std::int64_t>(integer));
+        errno = 0;
+        const auto real = std::strtod(text.c_str(), &end);
+        if (*end == '\0' && errno == 0 && std::isfinite(real)) return rapidjson::Value(real);
+    }
+    return rapidjson::Value(text.c_str(), allocator);
+}
+
+// Builds the session FLAC override document from repeated Key=Value assignments. Names follow the
+// Tools.FFmpeg.Flac layout (Channels.Downmix=stereo); the values are validated when the conversion is prepared.
+std::string flacOverridesFromAssignments(const std::vector<std::string>& assignments)
+{
+    rapidjson::Document document;
+    document.SetObject();
+    auto& allocator = document.GetAllocator();
+    for (const auto& assignment : assignments) {
+        const auto equals = assignment.find('=');
+        if (equals == std::string::npos || equals == 0) {
+            throw CLI::ValidationError("--flac-set expects Key=Value, got '" + assignment + "'");
+        }
+        std::vector<std::string> segments;
+        for (std::size_t start = 0; start <= equals;) {
+            auto end = assignment.find('.', start);
+            if (end == std::string::npos || end > equals) end = equals;
+            segments.push_back(assignment.substr(start, end - start));
+            start = end + 1;
+        }
+        if (std::ranges::any_of(segments, [](const std::string& segment) { return segment.empty(); })) {
+            throw CLI::ValidationError("--flac-set has an empty name segment in '" + assignment + "'");
+        }
+        rapidjson::Value* node = &document;
+        for (std::size_t i = 0; i + 1 < segments.size(); ++i) {
+            auto member = node->FindMember(segments[i].c_str());
+            if (member == node->MemberEnd()) {
+                node->AddMember(rapidjson::Value(segments[i].c_str(), allocator),
+                    rapidjson::Value(rapidjson::kObjectType), allocator);
+                member = node->FindMember(segments[i].c_str());
+            }
+            else if (!member->value.IsObject()) {
+                throw CLI::ValidationError("--flac-set '" + assignment + "' conflicts with another assignment");
+            }
+            node = &member->value;
+        }
+        const auto existing = node->FindMember(segments.back().c_str());
+        if (existing != node->MemberEnd()) {
+            if (existing->value.IsObject()) {
+                throw CLI::ValidationError("--flac-set '" + assignment + "' conflicts with another assignment");
+            }
+            node->RemoveMember(existing);
+        }
+        node->AddMember(rapidjson::Value(segments.back().c_str(), allocator),
+            flacOverrideValue(segments.back(), assignment.substr(equals + 1), allocator), allocator);
+    }
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    document.Accept(writer);
+    return buffer.GetString();
+}
+
 const std::string kConfigurationHelp =
     "Configuration keys (CLI input and output paths override the configured paths):\n"
     "  Version (string): configuration template revision, managed by migration; --version reports the executable version.\n"
@@ -25,7 +114,11 @@ const std::string kConfigurationHelp =
     "  Settings are grouped under Library, Scan, Conversion, Repair, Duplicates, Performance, Logging and Tools.\n"
     "  The property names below belong to their functional group; legacy flat files are still accepted.\n"
     "  Tools.FFmpeg.Executable (default bundled): bundled encoder or an absolute external executable; no PATH lookup.\n"
-    "  Tools.FFmpeg.Flac: SampleRateHz (44100), BitsPerSample (16 or 24), CompressionLevel (-1 default, or 0-12).\n"
+    "  Tools.FFmpeg.Flac: SampleRateMode (fixed|keep|cap|family) + SampleRateHz (44100), BitDepthMode (fixed|keep|cap) + BitsPerSample (16 or 24),\n"
+    "    Channels (Downmix keep|stereo, MatrixEncoding, mix levels, AssumeLayout), CompressionLevel (-1 default, or 0-12), Encoder.FrameSize,\n"
+    "    ExistingFlac (reencode|copy-matching|keep-format), Sources (ExtraFormats, LossySources, Hdcd, RemovePreEmphasis, Dsd*),\n"
+    "    Tags (NormalizeKeys, EncoderTag, ReplayGain), Cue (keep|embed|split) and Artwork (MaxSize, JpegQuality, FrontCoverOnly, EmbedFolderArt);\n"
+    "    convert --flac-set Key=Value overrides any of them for one run.\n"
     "  Tools.FFmpeg.Mp3: SampleRateHz (0 preserves 44100/48000), FallbackSampleRateHz (48000), VbrQuality (0-9),\n"
     "    MaxArtworkSize (0 keeps original artwork, or 64-8192 px), ArtworkJpegQuality (1-31, default 2).\n"
     "  Tools.FFmpeg.Opus: BitrateKbps (160, 6-510), Vbr (on|constrained|off), CompressionLevel (0-10, default 10); always 48 kHz.\n"
@@ -179,17 +272,29 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         ->check(CLI::Range(0, 8192));
     convert->add_flag("--no-metadata-sidecar", options.noMetadataSidecar,
         "Do not write original-metadata sidecars; allowed only when MetadataSidecars policy for the target is optional.");
+    std::vector<std::string> flacAssignments;
+    auto* flacSet = convert->add_option("--flac-set", flacAssignments,
+        "FLAC output: override one Tools.FFmpeg.Flac setting for this run only, e.g. --flac-set Channels.Downmix=stereo; repeatable. "
+        "Nested names use dots, list values (Sources.ExtraFormats) are comma separated. The configuration file is never changed.")
+        ->type_name("KEY=VALUE")->expected(1)->allow_extra_args(false)
+        ->multi_option_policy(CLI::MultiOptionPolicy::TakeAll);
     add_config_option(convert, options);
     convert->footer(command_footer(
-        "FLAC output: supported inputs become 16-bit/44.1 kHz FLAC with triangular dithering and mapped tags/pictures. Every other regular file in a written folder, including unsupported audio, is copied unchanged, as are folders without audio. A folder subtree containing audio but nothing to convert is skipped and listed in conversion-audit.json; a library without conversions writes only that report. Directory links and unsupported filesystem entries fail instead of being silently omitted. Native FLAC inputs also retain original metadata in .flac.flac-metadata (binary) or .flac.flac-metadata.json sidecars, per MetadataSidecars; source technical fields do not describe the converted audio. MP3 output: FLAC and other lossless inputs (PCM, ALAC, APE, WavPack, TTA, DSD); lossy inputs follow --lossy-sources/LossySources (skip by default). libmp3lame VBR quality 0 by default, ID3v2.4 tags/artwork, an original FLAC metadata sidecar for FLAC inputs (per MetadataSidecars) and unchanged non-audio companion files. MP3 retains 44.1/48 kHz; other accepted rates become 48 kHz. Multichannel MP3 requires --downmix-to-stereo. Converted audio requires verified source depth >=16 and rate >=44100 Hz. Paths are preserved under a separate output directory; sources are never replaced. Existing destinations fail unless --overwrite (replace all) or --update (keep up-to-date files, replace outdated ones) is supplied. By default the run stops at the first failed file and keeps completed outputs; --continue-on-error records failures in conversion-audit.json and converts the rest. Audio files are encoded in parallel (--jobs, ParallelJobs). --playlists writes a UTF-8 <folder>.m3u8 of the converted tracks in each output folder. --replaygain track|album writes ReplayGain 2.0 tags to converted MP3s; --update does not retag up-to-date files (use --overwrite).",
+        "FLAC output: by default supported inputs become 16-bit/44.1 kHz FLAC with triangular dithering and mapped tags/pictures; Tools.FFmpeg.Flac (or --flac-set for one run) selects the sample-rate, bit-depth and channel policies, encoder settings and the other FLAC options. Every other regular file in a written folder, including unsupported audio, is copied unchanged, as are folders without audio. A folder subtree containing audio but nothing to convert is skipped and listed in conversion-audit.json; a library without conversions writes only that report. Directory links and unsupported filesystem entries fail instead of being silently omitted. Native FLAC inputs also retain original metadata in .flac.flac-metadata (binary) or .flac.flac-metadata.json sidecars, per MetadataSidecars; source technical fields do not describe the converted audio. MP3 output: FLAC and other lossless inputs (PCM, ALAC, APE, WavPack, TTA, DSD); lossy inputs follow --lossy-sources/LossySources (skip by default). libmp3lame VBR quality 0 by default, ID3v2.4 tags/artwork, an original FLAC metadata sidecar for FLAC inputs (per MetadataSidecars) and unchanged non-audio companion files. MP3 retains 44.1/48 kHz; other accepted rates become 48 kHz. Multichannel MP3 requires --downmix-to-stereo. Converted audio requires verified source depth >=16 and rate >=44100 Hz. Paths are preserved under a separate output directory; sources are never replaced. Existing destinations fail unless --overwrite (replace all) or --update (keep up-to-date files, replace outdated ones) is supplied. By default the run stops at the first failed file and keeps completed outputs; --continue-on-error records failures in conversion-audit.json and converts the rest. Audio files are encoded in parallel (--jobs, ParallelJobs). --playlists writes a UTF-8 <folder>.m3u8 of the converted tracks in each output folder. --replaygain track|album writes ReplayGain 2.0 tags to converted MP3s; --update does not retag up-to-date files (use --overwrite).",
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\"\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\" --update --jobs 4 --continue-on-error\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --preset portable-mp3 --output-dir \"E:\\Converted\"\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --config \"D:\\settings\\config.json\""));
-    convert->callback([&options, &targetFormat, target, preset, quality, downmix, replayGain, bitrate] {
+    convert->callback([&options, &targetFormat, &flacAssignments, target, preset, quality, downmix, replayGain, bitrate, flacSet] {
         ParseAudioTarget(targetFormat, options.conversion.target);
         options.conversion.targetSpecified = target->count() > 0;
         options.action = CommandAction::Convert;
+        if (flacSet->count()) {
+            if (options.conversion.target != AudioTarget::Flac) {
+                throw CLI::ValidationError("--flac-set requires FLAC output (omit --to or use --to flac)");
+            }
+            options.conversion.flacOverrides = flacOverridesFromAssignments(flacAssignments);
+        }
         if (!target->count() && (quality->count() || downmix->count() || bitrate->count() || replayGain->count())) {
             if (!preset->count()) {
                 throw CLI::ValidationError(

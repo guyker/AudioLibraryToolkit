@@ -17,6 +17,7 @@
 #include <mutex>
 #include <thread>
 #include "BoundedTaskRunner.h"
+#include "rapidjson/document.h"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #ifndef NOMINMAX
@@ -257,6 +258,14 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
     writer.Key("parallelJobs"); writer.Uint64(plan.workers);
     writer.Key("playlists"); writer.Bool(plan.playlists);
+    if (plan.options.target == AudioTarget::Flac && plan.options.flacOverrides) {
+        // Session overrides were validated in PrepareConversion; they describe this run only and are never written to the config.
+        rapidjson::Document overrides;
+        if (!overrides.Parse(plan.options.flacOverrides->c_str()).HasParseError() && overrides.IsObject()) {
+            writer.Key("flacOverrides");
+            overrides.Accept(writer);
+        }
+    }
     if (IsLossyTarget(plan.options.target)) {
         text("lossySources", LossySourcePolicyName(plan.lossySources));
         text("replayGain", ReplayGainModeName(plan.replayGain));
@@ -606,6 +615,17 @@ int FolderConvert::PrepareConversion(
     plan = {};
     plan.overwrite = overwrite;
     options.ffmpeg = AppSettingsJson::AppSetting()->FFmpeg;
+    if (options.flacOverrides) {
+        std::string overrideError;
+        if (options.target != AudioTarget::Flac) {
+            spdlog::error("FLAC settings apply only to FLAC output.");
+            return -1;
+        }
+        if (!AppSettingsJson::ApplyFlacOverrides(*options.flacOverrides, options.ffmpeg.Flac, overrideError)) {
+            spdlog::error("{}", overrideError);
+            return -1;
+        }
+    }
     if (options.mp3Quality == -1) options.mp3Quality = options.ffmpeg.Mp3.VbrQuality;
     if (options.maxArtworkSize) {
         if (*options.maxArtworkSize != 0 && (*options.maxArtworkSize < 64 || *options.maxArtworkSize > 8192)) {

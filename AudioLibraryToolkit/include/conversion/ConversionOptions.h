@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 enum class AudioTarget { Flac, Mp3, Opus, Aac };
 
@@ -132,13 +133,66 @@ struct ResamplerSettings
     double Precision{ 20 };
 };
 
+// Channel handling of FLAC output: keep the source layout or fold it down, and relabel files whose
+// stored layout is wrong. Mix levels apply only to a stereo downmix.
+struct FlacChannelSettings
+{
+    std::string Downmix{ "keep" }; // keep | stereo
+    std::string MatrixEncoding{ "none" }; // none | dolby | dplii
+    double CenterMixLevel{ 0.707107 };
+    double SurroundMixLevel{ 0.707107 };
+    double LfeMixLevel{ 0 };
+    std::string AssumeLayout{ "auto" }; // auto, or the layout the channels really are (e.g. 5.1)
+};
+
+struct FlacEncoderSettings
+{
+    int FrameSize{ 0 }; // Samples per block; 0 keeps FFmpeg's choice (16-65535 otherwise).
+};
+
+// Which files the FLAC target accepts and how special sources are decoded.
+struct FlacSourceSettings
+{
+    std::vector<std::string> ExtraFormats{}; // Additional lossless extensions, e.g. ".aif"; probed before use.
+    std::string LossySources{ "copy" }; // copy | skip: what happens to lossy audio files in the source tree.
+    bool Hdcd{ false }; // Decode HDCD in 16-bit/44.1 kHz stereo sources (output becomes 24-bit).
+    bool RemovePreEmphasis{ false }; // Apply CD de-emphasis to 44.1 kHz sources.
+    int DsdSampleRateHz{ 0 }; // PCM rate for DSD sources; 0 follows the sample-rate mode.
+    double DsdGainDb{ 0 };
+    int DsdLowPassHz{ 0 }; // 0 disables the ultrasonic low-pass.
+};
+
+struct FlacTagSettings
+{
+    bool NormalizeKeys{ false }; // Rename alias tag keys (TRACK, ALBUM ARTIST, YEAR...) to the standard names.
+    std::string EncoderTag{ "keep" }; // keep | remove the generated encoder/vendor tag.
+    std::string ReplayGain{ "keep" }; // keep | strip | track | album (track/album recompute from the audio).
+};
+
+struct FlacArtworkSettings
+{
+    int MaxSize{ 0 }; // Scale embedded pictures larger than this (pixels, either side); 0 keeps originals.
+    int JpegQuality{ 2 }; // FFmpeg mjpeg -q:v for resized JPEG artwork: 1 (best) to 31.
+    bool FrontCoverOnly{ false };
+    bool EmbedFolderArt{ false }; // Embed cover/folder/front/albumart image files when the track has no picture.
+};
+
 struct FlacFormatSettings
 {
+    std::string SampleRateMode{ "fixed" }; // fixed | keep | cap | family
     int SampleRateHz{ 44100 };
+    std::string BitDepthMode{ "fixed" }; // fixed | keep | cap
     int BitsPerSample{ 16 };
+    FlacChannelSettings Channels{};
     int CompressionLevel{ -1 };
-    ResamplerSettings Resampler{};
+    FlacEncoderSettings Encoder{};
     std::map<std::string, int> ExtraEncoderOptions{};
+    std::string ExistingFlac{ "reencode" }; // reencode | copy-matching | keep-format
+    FlacSourceSettings Sources{};
+    FlacTagSettings Tags{};
+    std::string Cue{ "keep" }; // keep | embed | split
+    FlacArtworkSettings Artwork{};
+    ResamplerSettings Resampler{};
 };
 
 struct Mp3FormatSettings
@@ -214,6 +268,9 @@ struct ConversionOptions
     bool targetSpecified{ true };
     // Unset uses Conversion.SplitCueSheets: split single-file cue images into tracks (lossy targets only).
     std::optional<bool> splitCueSheets{};
+    // Session overrides of Tools.FFmpeg.Flac as JSON text (the same keys, partial objects allowed);
+    // merged over the configured profile by PrepareConversion and never written to the configuration.
+    std::optional<std::string> flacOverrides{};
 };
 
 // Named run defaults from Conversion.Presets. Unset members leave the configured defaults in place.

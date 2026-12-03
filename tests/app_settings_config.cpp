@@ -112,9 +112,77 @@ void testFormatSettings()
         R"({"Tools":{"FFmpeg":{"Analysis":{"SilenceThresholdDbfs":1}}}})",
         R"({"Tools":{"FFmpeg":{"Analysis":{"TruePeak":1}}}})",
         R"({"Tools":{"FFmpeg":{"Probe":{"SizeBytes":0}}}})",
-        R"({"Tools":{"FFmpeg":{"Probe":{"AnalyzeDurationMicroseconds":-1}}}})" }) {
+        R"({"Tools":{"FFmpeg":{"Probe":{"AnalyzeDurationMicroseconds":-1}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"SampleRateMode":"auto"}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"SampleRateHz":7999}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"BitDepthMode":"32"}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"ExistingFlac":"delete"}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Cue":"burn"}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Channels":{"Downmix":"mono"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Channels":{"AssumeLayout":"9.1"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Channels":{"CenterMixLevel":1.5}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Channels":5}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Encoder":{"FrameSize":8}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Sources":{"ExtraFormats":[".mp3"]}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Sources":{"ExtraFormats":[".tta",".TTA"]}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Sources":{"ExtraFormats":"tta"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Sources":{"LossySources":"transcode"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Sources":{"DsdSampleRateHz":100}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Sources":{"DsdGainDb":30}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Sources":{"Hdcd":"yes"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Tags":{"ReplayGain":"all"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Tags":{"EncoderTag":"custom"}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Artwork":{"MaxSize":10}}}}})",
+        R"({"Tools":{"FFmpeg":{"Flac":{"Artwork":{"JpegQuality":0}}}}})" }) {
         auto invalid = AppSettingsJson::GetDefaultSettings();
         require(!invalid.loadFromJsonText(text), "Invalid or unsafe format option was accepted");
+    }
+}
+
+void testFlacSettings()
+{
+    auto settings = AppSettingsJson::GetDefaultSettings();
+    require(settings.loadFromJsonText(R"({"Tools":{"FFmpeg":{"Flac":{
+        "SampleRateMode":"cap","SampleRateHz":48000,"BitDepthMode":"keep","BitsPerSample":24,
+        "Channels":{"Downmix":"stereo","MatrixEncoding":"dplii","CenterMixLevel":0.5,"SurroundMixLevel":0.6,
+            "LfeMixLevel":0.1,"AssumeLayout":"5.1"},
+        "Encoder":{"FrameSize":4096},"ExistingFlac":"copy-matching","Cue":"split",
+        "Sources":{"ExtraFormats":[".aiff",".tta"],"LossySources":"skip","Hdcd":true,"RemovePreEmphasis":true,
+            "DsdSampleRateHz":176400,"DsdGainDb":-3.5,"DsdLowPassHz":30000},
+        "Tags":{"NormalizeKeys":true,"EncoderTag":"remove","ReplayGain":"album"},
+        "Artwork":{"MaxSize":1000,"JpegQuality":4,"FrontCoverOnly":true,"EmbedFolderArt":true}}}}})"),
+        "The FLAC settings were rejected");
+    auto loaded = AppSettingsJson::GetDefaultSettings();
+    require(loaded.loadFromJsonText(settings.toJsonString()), "The serialized FLAC settings were rejected");
+    const auto& flac = loaded.FFmpeg.Flac;
+    require(flac.SampleRateMode == "cap" && flac.SampleRateHz == 48000 && flac.BitDepthMode == "keep" &&
+            flac.Channels.Downmix == "stereo" && flac.Channels.MatrixEncoding == "dplii" &&
+            flac.Channels.CenterMixLevel == 0.5 && flac.Channels.AssumeLayout == "5.1" &&
+            flac.Encoder.FrameSize == 4096 && flac.ExistingFlac == "copy-matching" && flac.Cue == "split" &&
+            flac.Sources.ExtraFormats == std::vector<std::string>({ ".aiff", ".tta" }) &&
+            flac.Sources.LossySources == "skip" && flac.Sources.Hdcd && flac.Sources.RemovePreEmphasis &&
+            flac.Sources.DsdSampleRateHz == 176400 && flac.Sources.DsdGainDb == -3.5 &&
+            flac.Tags.NormalizeKeys && flac.Tags.EncoderTag == "remove" && flac.Tags.ReplayGain == "album" &&
+            flac.Artwork.MaxSize == 1000 && flac.Artwork.JpegQuality == 4 && flac.Artwork.FrontCoverOnly &&
+            flac.Artwork.EmbedFolderArt,
+        "The FLAC settings did not round-trip");
+
+    FlacFormatSettings overridden;
+    std::string error;
+    require(AppSettingsJson::ApplyFlacOverrides(
+                R"({"SampleRateMode":"keep","Channels":{"Downmix":"stereo"},"Tags":{"ReplayGain":"strip"}})",
+                overridden, error) &&
+            overridden.SampleRateMode == "keep" && overridden.Channels.Downmix == "stereo" &&
+            overridden.Tags.ReplayGain == "strip" && overridden.BitsPerSample == 16 &&
+            overridden.Channels.CenterMixLevel == FlacFormatSettings{}.Channels.CenterMixLevel,
+        "A partial FLAC override did not merge over the configured settings");
+    for (const auto* text : { R"([])", "not json", R"({"Unknown":1})", R"({"Channels":{"Nope":1}})",
+             R"({"SampleRateMode":"bogus"})", R"({"Channels":{"Downmix":"mono"}})" }) {
+        FlacFormatSettings untouched;
+        untouched.SampleRateMode = "cap";
+        require(!AppSettingsJson::ApplyFlacOverrides(text, untouched, error) && !error.empty() &&
+                untouched.SampleRateMode == "cap",
+            "An invalid FLAC override was accepted or partially applied");
     }
 }
 
@@ -137,6 +205,7 @@ int main(int argc, char** argv)
     try {
         testRepairCategories(shippedTemplate);
         testFormatSettings();
+        testFlacSettings();
         fs::create_directories(testRoot / "working");
         setConfigEnvironment(testRoot / fs::path(u8"config-\u97f3"));
         fs::current_path(testRoot / "working");

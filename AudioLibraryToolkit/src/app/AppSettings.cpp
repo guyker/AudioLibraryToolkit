@@ -494,15 +494,59 @@ rapidjson::Value encoderOptionsJson(const std::map<std::string, int>& options,
     return value;
 }
 
+rapidjson::Value flacJson(const FlacFormatSettings& settings, rapidjson::Document::AllocatorType& allocator)
+{
+    const auto text = [&](const std::string& value) { return rapidjson::Value(value.c_str(), allocator); };
+    rapidjson::Value flac(rapidjson::kObjectType);
+    flac.AddMember("SampleRateMode", text(settings.SampleRateMode), allocator);
+    flac.AddMember("SampleRateHz", settings.SampleRateHz, allocator);
+    flac.AddMember("BitDepthMode", text(settings.BitDepthMode), allocator);
+    flac.AddMember("BitsPerSample", settings.BitsPerSample, allocator);
+    rapidjson::Value channels(rapidjson::kObjectType);
+    channels.AddMember("Downmix", text(settings.Channels.Downmix), allocator);
+    channels.AddMember("MatrixEncoding", text(settings.Channels.MatrixEncoding), allocator);
+    channels.AddMember("CenterMixLevel", settings.Channels.CenterMixLevel, allocator);
+    channels.AddMember("SurroundMixLevel", settings.Channels.SurroundMixLevel, allocator);
+    channels.AddMember("LfeMixLevel", settings.Channels.LfeMixLevel, allocator);
+    channels.AddMember("AssumeLayout", text(settings.Channels.AssumeLayout), allocator);
+    flac.AddMember("Channels", channels, allocator);
+    flac.AddMember("CompressionLevel", settings.CompressionLevel, allocator);
+    rapidjson::Value encoder(rapidjson::kObjectType);
+    encoder.AddMember("FrameSize", settings.Encoder.FrameSize, allocator);
+    flac.AddMember("Encoder", encoder, allocator);
+    flac.AddMember("ExtraEncoderOptions", encoderOptionsJson(settings.ExtraEncoderOptions, allocator), allocator);
+    flac.AddMember("ExistingFlac", text(settings.ExistingFlac), allocator);
+    rapidjson::Value sources(rapidjson::kObjectType), extraFormats(rapidjson::kArrayType);
+    for (const auto& extension : settings.Sources.ExtraFormats) extraFormats.PushBack(text(extension), allocator);
+    sources.AddMember("ExtraFormats", extraFormats, allocator);
+    sources.AddMember("LossySources", text(settings.Sources.LossySources), allocator);
+    sources.AddMember("Hdcd", settings.Sources.Hdcd, allocator);
+    sources.AddMember("RemovePreEmphasis", settings.Sources.RemovePreEmphasis, allocator);
+    sources.AddMember("DsdSampleRateHz", settings.Sources.DsdSampleRateHz, allocator);
+    sources.AddMember("DsdGainDb", settings.Sources.DsdGainDb, allocator);
+    sources.AddMember("DsdLowPassHz", settings.Sources.DsdLowPassHz, allocator);
+    flac.AddMember("Sources", sources, allocator);
+    rapidjson::Value tags(rapidjson::kObjectType);
+    tags.AddMember("NormalizeKeys", settings.Tags.NormalizeKeys, allocator);
+    tags.AddMember("EncoderTag", text(settings.Tags.EncoderTag), allocator);
+    tags.AddMember("ReplayGain", text(settings.Tags.ReplayGain), allocator);
+    flac.AddMember("Tags", tags, allocator);
+    flac.AddMember("Cue", text(settings.Cue), allocator);
+    rapidjson::Value artwork(rapidjson::kObjectType);
+    artwork.AddMember("MaxSize", settings.Artwork.MaxSize, allocator);
+    artwork.AddMember("JpegQuality", settings.Artwork.JpegQuality, allocator);
+    artwork.AddMember("FrontCoverOnly", settings.Artwork.FrontCoverOnly, allocator);
+    artwork.AddMember("EmbedFolderArt", settings.Artwork.EmbedFolderArt, allocator);
+    flac.AddMember("Artwork", artwork, allocator);
+    flac.AddMember("Resampler", resamplerJson(settings.Resampler, allocator), allocator);
+    return flac;
+}
+
 rapidjson::Value ffmpegJson(const FFmpegToolSettings& settings, rapidjson::Document::AllocatorType& allocator)
 {
-    rapidjson::Value value(rapidjson::kObjectType), flac(rapidjson::kObjectType), mp3(rapidjson::kObjectType);
+    rapidjson::Value value(rapidjson::kObjectType), mp3(rapidjson::kObjectType);
     value.AddMember("Executable", rapidjson::Value(PlatformUtils::WideToUTF8(settings.Executable).c_str(), allocator), allocator);
-    flac.AddMember("SampleRateHz", settings.Flac.SampleRateHz, allocator);
-    flac.AddMember("BitsPerSample", settings.Flac.BitsPerSample, allocator);
-    flac.AddMember("CompressionLevel", settings.Flac.CompressionLevel, allocator);
-    flac.AddMember("Resampler", resamplerJson(settings.Flac.Resampler, allocator), allocator);
-    flac.AddMember("ExtraEncoderOptions", encoderOptionsJson(settings.Flac.ExtraEncoderOptions, allocator), allocator);
+    auto flac = flacJson(settings.Flac, allocator);
     mp3.AddMember("SampleRateHz", settings.Mp3.SampleRateHz, allocator);
     mp3.AddMember("FallbackSampleRateHz", settings.Mp3.FallbackSampleRateHz, allocator);
     mp3.AddMember("VbrQuality", settings.Mp3.VbrQuality, allocator);
@@ -534,9 +578,13 @@ rapidjson::Value ffmpegJson(const FFmpegToolSettings& settings, rapidjson::Docum
     return value;
 }
 
-bool readFFmpegSettings(const rapidjson::Value& value, FFmpegToolSettings& settings)
+bool readFFmpegSettings(const rapidjson::Value& value, FFmpegToolSettings& settings, std::string* errorText = nullptr)
 {
-    const auto fail = [](const std::string& error) { spdlog::error("Tools.FFmpeg: {}", error); return false; };
+    const auto fail = [errorText](const std::string& error) {
+        spdlog::error("Tools.FFmpeg: {}", error);
+        if (errorText) *errorText = error;
+        return false;
+    };
     const auto integer = [&](const rapidjson::Value& object, const char* key, int& target, int min, int max) {
         if (!object.HasMember(key)) return true;
         const auto& v = object[key];
@@ -623,12 +671,81 @@ bool readFFmpegSettings(const rapidjson::Value& value, FFmpegToolSettings& setti
     if (value.HasMember("Flac")) {
         const auto& f = value["Flac"];
         if (!f.IsObject()) return fail("Flac must be an object.");
-        if (!integer(f, "SampleRateHz", settings.Flac.SampleRateHz, 8000, 655350) ||
-            !integer(f, "BitsPerSample", settings.Flac.BitsPerSample, 16, 24) ||
-            (settings.Flac.BitsPerSample != 16 && settings.Flac.BitsPerSample != 24) ||
-            !integer(f, "CompressionLevel", settings.Flac.CompressionLevel, -1, 12) ||
-            !resampler(f, settings.Flac.Resampler) || !extras(f, settings.Flac.ExtraEncoderOptions, true))
+        auto& flac = settings.Flac;
+        const auto nested = [&](const char* key, const rapidjson::Value*& out) {
+            out = nullptr;
+            if (!f.HasMember(key)) return true;
+            if (!f[key].IsObject()) return fail(std::string(key) + " must be an object.");
+            out = &f[key];
+            return true;
+        };
+        if (!choice(f, "SampleRateMode", flac.SampleRateMode, { "fixed", "keep", "cap", "family" }) ||
+            !integer(f, "SampleRateHz", flac.SampleRateHz, 8000, 655350) ||
+            !choice(f, "BitDepthMode", flac.BitDepthMode, { "fixed", "keep", "cap" }) ||
+            !integer(f, "BitsPerSample", flac.BitsPerSample, 16, 24)) return false;
+        if (flac.BitsPerSample != 16 && flac.BitsPerSample != 24)
             return fail("Invalid FLAC profile; BitsPerSample supports 16 or 24.");
+        if (!integer(f, "CompressionLevel", flac.CompressionLevel, -1, 12) ||
+            !choice(f, "ExistingFlac", flac.ExistingFlac, { "reencode", "copy-matching", "keep-format" }) ||
+            !choice(f, "Cue", flac.Cue, { "keep", "embed", "split" }) ||
+            !resampler(f, flac.Resampler) || !extras(f, flac.ExtraEncoderOptions, true)) return false;
+        const rapidjson::Value* section = nullptr;
+        if (!nested("Channels", section)) return false;
+        if (section &&
+            (!choice(*section, "Downmix", flac.Channels.Downmix, { "keep", "stereo" }) ||
+                !choice(*section, "MatrixEncoding", flac.Channels.MatrixEncoding, { "none", "dolby", "dplii" }) ||
+                !number(*section, "CenterMixLevel", flac.Channels.CenterMixLevel, 0, 1) ||
+                !number(*section, "SurroundMixLevel", flac.Channels.SurroundMixLevel, 0, 1) ||
+                !number(*section, "LfeMixLevel", flac.Channels.LfeMixLevel, 0, 1) ||
+                !choice(*section, "AssumeLayout", flac.Channels.AssumeLayout, { "auto", "mono", "stereo", "2.1", "3.0",
+                    "3.1", "4.0", "quad", "4.1", "5.0", "5.1", "6.0", "6.1", "7.0", "7.1" }))) return false;
+        if (!nested("Encoder", section)) return false;
+        if (section && !integer(*section, "FrameSize", flac.Encoder.FrameSize, 0, 65535)) return false;
+        if (flac.Encoder.FrameSize != 0 && flac.Encoder.FrameSize < 16)
+            return fail("FrameSize must be 0 (FFmpeg default) or 16-65535 samples.");
+        if (!nested("Sources", section)) return false;
+        if (section) {
+            if (section->HasMember("ExtraFormats")) {
+                const auto& list = (*section)["ExtraFormats"];
+                if (!list.IsArray()) return fail("ExtraFormats must be an array of file extensions.");
+                static const std::set<std::string> supported{ ".aif", ".aiff", ".aifc", ".tta", ".shn", ".tak", ".w64",
+                    ".caf", ".rf64", ".mlp", ".thd", ".mka" };
+                std::vector<std::string> extensions;
+                for (const auto& item : list.GetArray()) {
+                    if (!item.IsString()) return fail("ExtraFormats must contain only strings.");
+                    std::string extension(item.GetString(), item.GetStringLength());
+                    std::transform(extension.begin(), extension.end(), extension.begin(),
+                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (!supported.contains(extension))
+                        return fail("Unsupported ExtraFormats entry " + extension + " (lowercase, with a leading dot).");
+                    if (std::find(extensions.begin(), extensions.end(), extension) != extensions.end())
+                        return fail("Duplicate ExtraFormats entry " + extension + ".");
+                    extensions.push_back(std::move(extension));
+                }
+                flac.Sources.ExtraFormats = std::move(extensions);
+            }
+            if (!choice(*section, "LossySources", flac.Sources.LossySources, { "copy", "skip" }) ||
+                !boolean(*section, "Hdcd", flac.Sources.Hdcd) ||
+                !boolean(*section, "RemovePreEmphasis", flac.Sources.RemovePreEmphasis) ||
+                !integer(*section, "DsdSampleRateHz", flac.Sources.DsdSampleRateHz, 0, 705600) ||
+                !number(*section, "DsdGainDb", flac.Sources.DsdGainDb, -24, 24) ||
+                !integer(*section, "DsdLowPassHz", flac.Sources.DsdLowPassHz, 0, 96000)) return false;
+            if (flac.Sources.DsdSampleRateHz != 0 && flac.Sources.DsdSampleRateHz < 8000)
+                return fail("DsdSampleRateHz must be 0 (follow the sample-rate mode) or 8000-705600.");
+        }
+        if (!nested("Tags", section)) return false;
+        if (section &&
+            (!boolean(*section, "NormalizeKeys", flac.Tags.NormalizeKeys) ||
+                !choice(*section, "EncoderTag", flac.Tags.EncoderTag, { "keep", "remove" }) ||
+                !choice(*section, "ReplayGain", flac.Tags.ReplayGain, { "keep", "strip", "track", "album" }))) return false;
+        if (!nested("Artwork", section)) return false;
+        if (section &&
+            (!integer(*section, "MaxSize", flac.Artwork.MaxSize, 0, 8192) ||
+                !integer(*section, "JpegQuality", flac.Artwork.JpegQuality, 1, 31) ||
+                !boolean(*section, "FrontCoverOnly", flac.Artwork.FrontCoverOnly) ||
+                !boolean(*section, "EmbedFolderArt", flac.Artwork.EmbedFolderArt))) return false;
+        if (flac.Artwork.MaxSize != 0 && flac.Artwork.MaxSize < 64)
+            return fail("Artwork.MaxSize must be 0 (keep original artwork) or 64-8192 pixels.");
     }
     if (value.HasMember("Mp3")) {
         const auto& m = value["Mp3"];
@@ -1612,6 +1729,56 @@ bool AppSettingsJson::ApplyConfigurationPatch(
 // Convert UTF-8 string to wide string
 std::wstring UTF8ToWide(const std::string& str) {
     return CommonUtils::path_from_utf8(str).wstring();
+}
+
+namespace {
+// Config files tolerate unknown keys; a session override must not silently ignore a mistyped setting name.
+bool findUnknownFlacKey(const rapidjson::Value& overrides, const rapidjson::Value& known, const std::string& path,
+    std::string& unknown)
+{
+    for (auto member = overrides.MemberBegin(); member != overrides.MemberEnd(); ++member) {
+        const std::string name(member->name.GetString(), member->name.GetStringLength());
+        const auto reference = known.FindMember(member->name);
+        if (reference == known.MemberEnd()) {
+            unknown = path + name;
+            return true;
+        }
+        if (name != "ExtraEncoderOptions" && member->value.IsObject() && reference->value.IsObject() &&
+            findUnknownFlacKey(member->value, reference->value, path + name + ".", unknown)) return true;
+    }
+    return false;
+}
+}
+
+bool AppSettingsJson::ApplyFlacOverrides(const std::string& overridesJson, FlacFormatSettings& flac,
+    std::string& errorMessage)
+{
+    rapidjson::Document overrides;
+    overrides.Parse(overridesJson.c_str());
+    if (overrides.HasParseError() || !overrides.IsObject()) {
+        errorMessage = "FLAC overrides must be a JSON object.";
+        return false;
+    }
+    rapidjson::Document wrapper;
+    wrapper.SetObject();
+    auto& allocator = wrapper.GetAllocator();
+    const auto known = flacJson(FlacFormatSettings{}, allocator);
+    std::string unknown;
+    if (findUnknownFlacKey(overrides, known, "", unknown)) {
+        errorMessage = "Invalid FLAC override: unknown setting " + unknown + ".";
+        return false;
+    }
+    rapidjson::Value copy(overrides, allocator);
+    wrapper.AddMember("Flac", copy, allocator);
+    FFmpegToolSettings candidate;
+    candidate.Flac = flac;
+    std::string detail;
+    if (!readFFmpegSettings(wrapper, candidate, &detail)) {
+        errorMessage = "Invalid FLAC override: " + detail;
+        return false;
+    }
+    flac = std::move(candidate.Flac);
+    return true;
 }
 
 // Convert object to JSON string

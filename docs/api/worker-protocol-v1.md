@@ -53,6 +53,11 @@ defaults to `SplitCueSheets` and is ignored for FLAC.
 `preset` (string) names a `Conversion.Presets` entry. It fills only the options the request omits, including
 `target`; an explicit `target` different from the preset's, or an unknown preset name, fails the request.
 `bitrate` defaults to `Tools.FFmpeg.Opus.BitrateKbps` or `Tools.FFmpeg.Aac.BitrateKbps` and is rejected for FLAC/MP3.
+`flac` (object, FLAC output only) overrides members of `Tools.FFmpeg.Flac` for this request alone, for example
+`{"SampleRateMode":"keep","Channels":{"Downmix":"stereo"}}`. Its shape and value ranges are those of the
+configuration section; members that are omitted keep the configured values. An unknown member, an invalid value or a
+non-FLAC `target` rejects the request, and the configuration file is never written. Feature `convert.flac-settings.v1`
+advertises it; the effective overrides are recorded as `flacOverrides` in `conversion-audit.json`.
 A run that finishes with recorded failures reports `completed.status` `failed` (exit code 1) while its verified
 outputs stay installed; `conversion-audit.json` has `status: completed-with-errors` and lists each failed file.
 Older v1 workers ignore these fields, so clients must not rely on them without a matching worker build.

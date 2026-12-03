@@ -330,8 +330,133 @@ void appendEncoderOptions(std::vector<std::string>& arguments, const std::map<st
         arguments.insert(arguments.end(), { "-" + key + ":a:0", std::to_string(value) });
 }
 
+constexpr int FlacMaxSampleRate = 655350;
+
+bool isDsdCodec(const std::optional<std::string>& codec)
+{
+    return codec && codec->rfind("dsd_", 0) == 0;
+}
+
+int layoutChannelCount(const std::string& layout)
+{
+    static const std::map<std::string, int> counts{ { "mono", 1 }, { "stereo", 2 }, { "2.1", 3 }, { "3.0", 3 },
+        { "3.1", 4 }, { "4.0", 4 }, { "quad", 4 }, { "4.1", 5 }, { "5.0", 5 }, { "5.1", 6 }, { "6.0", 6 },
+        { "6.1", 7 }, { "7.0", 7 }, { "7.1", 8 } };
+    const auto found = counts.find(layout);
+    return found == counts.end() ? 0 : found->second;
+}
+
+// Highest rate of the source's 44.1 kHz or 48 kHz family (base * 2^k) that stays within `ceiling`. Other rates are
+// capped. A family with no member under the ceiling also falls back to the cap.
+int familySampleRate(int source, int ceiling)
+{
+    const int limit = (std::min)(source, ceiling);
+    for (const int base : { 44100, 48000 }) {
+        if (source % base != 0) continue;
+        const int ratio = source / base;
+        if ((ratio & (ratio - 1)) != 0) continue;
+        if (base > limit) break;
+        int rate = base;
+        while (rate * 2 <= limit) rate *= 2;
+        return rate;
+    }
+    return limit;
+}
+
+// The output format of one FLAC conversion, derived from the settings and the source's audio stream. Used for both
+// the FFmpeg arguments and the verification of the converted file.
+struct FlacTarget
+{
+    int sampleRate{ 0 };
+    int bits{ 0 };
+    int channels{ 0 };
+    std::string relabelLayout{}; // Layout assigned to the source channels before any other processing.
+    bool downmix{ false };
+    bool hdcd{ false };
+    bool deemphasis{ false };
+};
+
+std::optional<FlacTarget> planFlacTarget(const FlacFormatSettings& settings, const Stream& audio, std::string& error)
+{
+    const auto sourceRate = parseInteger(audio.sample_rate);
+    if (!sourceRate || !audio.channels || *audio.channels < 1) {
+        error = "the source sample rate or channel count is unknown";
+        return std::nullopt;
+    }
+    const bool dsd = isDsdCodec(audio.codec_name);
+    // keep-format only recompresses a FLAC source: its rate, depth and channels stay as they are.
+    const bool keepFormat = settings.ExistingFlac == "keep-format" && audio.codec_name && *audio.codec_name == "flac";
+    const auto& rateMode = keepFormat ? std::string("keep") : settings.SampleRateMode;
+    const auto& depthMode = keepFormat ? std::string("keep") : settings.BitDepthMode;
+    const int sourceBits = dsd ? 24 : audio.bits_per_sample.value_or(16);
+    int normalizedBits = sourceBits <= 16 ? 16 : 24;
+
+    FlacTarget target;
+    target.channels = *audio.channels;
+    if (!keepFormat && settings.Sources.Hdcd && !dsd && *sourceRate == 44100 && target.channels == 2 &&
+        sourceBits == 16) {
+        // HDCD carries 20 significant bits in a 16-bit stream.
+        target.hdcd = true;
+        normalizedBits = 24;
+    }
+    target.deemphasis = !keepFormat && settings.Sources.RemovePreEmphasis && !dsd && *sourceRate == 44100;
+
+    int rate = *sourceRate;
+    if (rateMode == "fixed") rate = settings.SampleRateHz;
+    else if (rateMode == "cap") rate = (std::min)(*sourceRate, settings.SampleRateHz);
+    else if (rateMode == "family") rate = familySampleRate(*sourceRate, settings.SampleRateHz);
+    if (dsd && !keepFormat && settings.Sources.DsdSampleRateHz != 0) rate = settings.Sources.DsdSampleRateHz;
+    while (rate > FlacMaxSampleRate) rate /= 2;
+    target.sampleRate = rate;
+    target.bits = depthMode == "fixed" ? settings.BitsPerSample
+        : depthMode == "cap" ? (std::min)(normalizedBits, settings.BitsPerSample) : normalizedBits;
+
+    std::string layout = audio.channel_layout.value_or("");
+    if (!keepFormat && settings.Channels.AssumeLayout != "auto") {
+        const auto& assumed = settings.Channels.AssumeLayout;
+        if (layoutChannelCount(assumed) != target.channels) {
+            spdlog::warn("Channels.AssumeLayout {} needs {} channels but the source has {}; its layout is left as is.",
+                assumed, layoutChannelCount(assumed), target.channels);
+        }
+        else if (layout != assumed) {
+            target.relabelLayout = assumed;
+            layout = assumed;
+        }
+    }
+    if (!keepFormat && settings.Channels.Downmix == "stereo" && target.channels > 2) {
+        if (layout.empty() || layout.find("channels") != std::string::npos || layout.find("unspec") != std::string::npos) {
+            error = "cannot downmix " + std::to_string(target.channels) +
+                " channels with an unknown layout; set Channels.AssumeLayout";
+            return std::nullopt;
+        }
+        target.downmix = true;
+        target.channels = 2;
+    }
+    return target;
+}
+
+std::string flacFilter(const FlacFormatSettings& settings, const FlacTarget& target)
+{
+    std::vector<std::string> chain;
+    if (!target.relabelLayout.empty()) chain.push_back("channelmap=channel_layout=" + target.relabelLayout);
+    if (target.hdcd) chain.push_back("hdcd");
+    if (target.deemphasis) chain.push_back("aemphasis=type=cd:mode=reproduction");
+    if (settings.Sources.DsdLowPassHz > 0) chain.push_back(fmt::format("lowpass=f={}", settings.Sources.DsdLowPassHz));
+    if (settings.Sources.DsdGainDb != 0) chain.push_back(fmt::format("volume={:.3f}dB", settings.Sources.DsdGainDb));
+    auto resample = resamplerArguments(settings.Resampler, target.sampleRate, target.bits);
+    if (target.downmix) {
+        resample += fmt::format(":ochl=stereo:center_mix_level={:.6f}:surround_mix_level={:.6f}:lfe_mix_level={:.6f}",
+            settings.Channels.CenterMixLevel, settings.Channels.SurroundMixLevel, settings.Channels.LfeMixLevel);
+        if (settings.Channels.MatrixEncoding != "none") resample += ":matrix_encoding=" + settings.Channels.MatrixEncoding;
+    }
+    chain.push_back(std::move(resample));
+    std::string filter;
+    for (const auto& element : chain) filter += (filter.empty() ? "" : ",") + element;
+    return filter;
+}
+
 std::vector<std::string> conversionArguments(const ConversionOptions& options,
-    const FFprobeOutput& metadata)
+    const FFprobeOutput& metadata, const FlacTarget* flacTarget)
 {
     std::vector<std::string> arguments{ "-map", "0:a:0" };
     std::vector<std::string> pictureCodecs;
@@ -381,11 +506,14 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
     arguments.insert(arguments.end(), pictureCodecs.begin(), pictureCodecs.end());
     if (options.target == AudioTarget::Flac) {
         const auto& profile = options.ffmpeg.Flac;
+        // One filter chain: segmentArguments prepends the cue-track trim to the single -af value.
         arguments.insert(arguments.end(), {
-            "-af", resamplerArguments(profile.Resampler, profile.SampleRateHz, profile.BitsPerSample),
-            "-c:a", "flac", "-bits_per_raw_sample:a:0", std::to_string(profile.BitsPerSample) });
+            "-af", flacFilter(profile, *flacTarget),
+            "-c:a", "flac", "-bits_per_raw_sample:a:0", std::to_string(flacTarget->bits) });
         if (profile.CompressionLevel >= 0)
             arguments.insert(arguments.end(), { "-compression_level:a:0", std::to_string(profile.CompressionLevel) });
+        if (profile.Encoder.FrameSize > 0)
+            arguments.insert(arguments.end(), { "-frame_size:a:0", std::to_string(profile.Encoder.FrameSize) });
         appendEncoderOptions(arguments, profile.ExtraEncoderOptions);
         return arguments;
     }
@@ -826,7 +954,23 @@ int MediaConversionTask::ConvertFile()
         }
         return arguments;
     };
-    const auto arguments = segmentArguments(conversionArguments(_options, metadata));
+    std::optional<FlacTarget> flacTarget;
+    if (!lossyTarget) {
+        const auto sourceAudio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
+            [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
+        std::string planError;
+        flacTarget = planFlacTarget(_options.ffmpeg.Flac, *sourceAudio, planError);
+        if (!flacTarget) {
+            spdlog::error("Cannot convert '{}' to FLAC: {}.", CommonUtils::path_to_utf8(_sourcePath), planError);
+            if (preparedInput) removeTemporary(temporaryInputPath(_targetTMPPath));
+            if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+            _status = -1;
+            return _status;
+        }
+        spdlog::info("FLAC target for '{}': {} Hz, {}-bit, {} channel(s).", CommonUtils::path_to_utf8(_sourcePath),
+            flacTarget->sampleRate, flacTarget->bits, flacTarget->channels);
+    }
+    const auto arguments = segmentArguments(conversionArguments(_options, metadata, flacTarget ? &*flacTarget : nullptr));
     // A cue track lasts until the next track's start, the last one until the end of the image.
     std::optional<double> expectedDuration = metadata.format.duration;
     if (_segment) {
@@ -887,13 +1031,11 @@ int MediaConversionTask::ConvertFile()
         const auto output = FFmpeg::GetFFprobeMetadataAPI(_targetTMPPath);
         const auto audio = std::find_if(output.streams.begin(), output.streams.end(),
             [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
-        const auto sourceAudio = std::find_if(metadata.streams.begin(), metadata.streams.end(),
-            [](const Stream& stream) { return stream.codec_type && *stream.codec_type == "audio"; });
         if (audio == output.streams.end() || !audio->codec_name || *audio->codec_name != "flac" ||
-            parseInteger(audio->sample_rate) != _options.ffmpeg.Flac.SampleRateHz ||
-            audio->bits_per_sample != _options.ffmpeg.Flac.BitsPerSample ||
-            audio->channels != sourceAudio->channels || !output.format.duration || *output.format.duration <= 0 ||
-            (metadata.format.duration && std::abs(*metadata.format.duration - *output.format.duration) > 0.15)) {
+            parseInteger(audio->sample_rate) != flacTarget->sampleRate ||
+            audio->bits_per_sample != flacTarget->bits ||
+            audio->channels != flacTarget->channels || !output.format.duration || *output.format.duration <= 0 ||
+            (expectedDuration && std::abs(*expectedDuration - *output.format.duration) > 0.15)) {
             spdlog::error("FLAC output verification failed for '{}'.", CommonUtils::path_to_utf8(_targetTMPPath));
             removeTemporary(_targetTMPPath);
             if (_preserveOriginalMetadata) {

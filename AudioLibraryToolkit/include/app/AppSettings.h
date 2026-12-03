@@ -148,7 +148,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.10.0";
+	static constexpr const char* ConfigVersion = "1.11.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -242,6 +242,10 @@ struct AppSettingsJson
 	static bool ApplyConfigurationPatch(const std::optional<std::filesystem::path>& explicitConfigPath,
 		const std::string& expectedRevision, const std::string& patchJson, bool persist,
 		std::string& snapshotJson, std::string& errorMessage);
+	// Merges session-scoped FLAC settings (JSON text with the same keys as Tools.FFmpeg.Flac; partial nested objects
+	// are allowed) over `flac`. Nothing is changed when the overrides are invalid; the configuration is never written.
+	static bool ApplyFlacOverrides(const std::string& overridesJson, FlacFormatSettings& flac,
+		std::string& errorMessage);
 
 	static AppSettingsJson GetDefaultSettings()
 	{

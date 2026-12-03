@@ -61,6 +61,44 @@ def test_conversion_diagnostics(executable, root, env):
     assert snapshot(output) == before_output
 
 
+def test_flac_overrides(executable, root, env):
+    source = root / "flac-override-source"
+    source.mkdir()
+    config = root / "flac-override-config.json"
+    config.write_text(json.dumps({"OutDirectory": str(root / "flac-override-output")}), encoding="utf-8")
+    before_config = config.read_bytes()
+
+    def request(name, flac, target="flac"):
+        parameters = {"inputPath": str(source), "configPath": str(config), "flac": flac}
+        if target:
+            parameters["target"] = target
+        return {"protocolVersion": 1, "requestId": name, "type": "preview", "operation": "convert",
+                "parameters": parameters}
+
+    requests = [
+        request("valid", {"SampleRateMode": "keep", "Channels": {"Downmix": "stereo"},
+                          "Sources": {"ExtraFormats": [".aiff"]}}),
+        request("bad-value", {"SampleRateMode": "bogus"}),
+        request("unknown-key", {"Channels": {"Nope": 1}}),
+        request("not-object", []),
+        request("wrong-target", {"SampleRateMode": "keep"}, "mp3"),
+    ]
+    run = subprocess.run([str(executable), "--worker"],
+                         input="".join(json.dumps(r) + "\n" for r in requests), env=env,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    assert "convert.flac-settings.v1" in events[0]["features"], events[0]
+    assert any(e["type"] == "completed" and e["requestId"] == "valid" and e["status"] == "succeeded"
+               for e in events), (events, run.stderr)
+    errors = {e["requestId"]: e["message"] for e in events if e["type"] == "error"}
+    assert "SampleRateMode has an unsupported value" in errors["bad-value"], errors
+    assert "unknown setting Channels.Nope" in errors["unknown-key"], errors
+    assert "flac must be an object" in errors["not-object"], errors
+    assert "require target 'flac'" in errors["wrong-target"], errors
+    assert config.read_bytes() == before_config
+
+
 def test_repair_selection(executable, root, env):
     source = root / "selection"
     source.mkdir()
@@ -279,6 +317,7 @@ def main():
         assert all(event.get("protocolVersion") == 1 for event in events), events
         assert refused_overwrite["diagnostics"], refused_overwrite
         test_conversion_diagnostics(executable, root, env)
+        test_flac_overrides(executable, root, env)
         test_repair_selection(executable, root, env)
 
         editable_config = root / "editable.json"

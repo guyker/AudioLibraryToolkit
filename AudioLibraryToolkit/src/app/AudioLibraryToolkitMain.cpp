@@ -1700,8 +1700,17 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
         std::cout << "  Source quality/channel properties are verified during conversion.\n";
     } else {
         const auto& profile = plans.front().options.ffmpeg.Flac;
-        std::cout << "  Quality: " << profile.BitsPerSample << "-bit / " << profile.SampleRateHz
-            << " Hz, " << profile.Resampler.DitherMethod << " dithering; channel count retained.\n"
+        const auto rateHz = std::to_string(profile.SampleRateHz) + " Hz";
+        const auto rate = profile.SampleRateMode == "keep" ? std::string("source sample rate")
+            : profile.SampleRateMode == "cap" ? "source rate up to " + rateHz
+            : profile.SampleRateMode == "family" ? "source rate family up to " + rateHz : rateHz;
+        const auto depth = profile.BitDepthMode == "keep" ? std::string("source bit depth (16 or 24-bit)")
+            : profile.BitDepthMode == "cap" ? "source bit depth up to " + std::to_string(profile.BitsPerSample) + "-bit"
+            : std::to_string(profile.BitsPerSample) + "-bit";
+        std::cout << "  Quality: " << depth << " / " << rate << ", " << profile.Resampler.DitherMethod
+            << " dithering; "
+            << (profile.Channels.Downmix == "stereo" ? "multichannel downmixed to stereo" : "channel count retained")
+            << ".\n"
             << "  Tags and supported pictures mapped; original native FLAC metadata retained in sidecars\n"
             "  when enabled (otherwise any metadata the FLAC cannot carry stops the conversion).\n"
             "  Written folders keep every file; other audio (e.g. MP3) beside conversions is copied unchanged.\n"

@@ -13,6 +13,7 @@
 #include <rapidjson/writer.h>
 
 #include "RunLogging.h"
+#include "AppSettings.h"
 #include "RepairRules.h"
 
 namespace
@@ -291,6 +292,22 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             }
             options.conversion.maxArtworkSize = value.GetInt();
         }
+        if (params.HasMember("flac")) {
+            if (!params["flac"].IsObject()) {
+                error = "flac must be an object of Tools.FFmpeg.Flac settings.";
+                return false;
+            }
+            if (options.conversion.targetSpecified && options.conversion.target != AudioTarget::Flac) {
+                error = "flac settings require target 'flac'.";
+                return false;
+            }
+            rapidjson::StringBuffer overrides;
+            JsonWriter overridesWriter(overrides);
+            params["flac"].Accept(overridesWriter);
+            FlacFormatSettings checked;
+            if (!AppSettingsJson::ApplyFlacOverrides(overrides.GetString(), checked, error)) return false;
+            options.conversion.flacOverrides = overrides.GetString();
+        }
         if (params.HasMember("jobs")) {
             if (!params["jobs"].IsInt() || params["jobs"].GetInt() < 0 ||
                 params["jobs"].GetInt() > 16) {
@@ -425,6 +442,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("repair.categories.v1");
         writer.String("progress.structured.v1");
         writer.String("duplicates.move.v1");
+        writer.String("convert.flac-settings.v1");
         writer.EndArray();
     });
 

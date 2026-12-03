@@ -3923,6 +3923,70 @@ class ConversionTests(unittest.TestCase):
         result = self.convert(target="flac", config=config, success=False)
         self.assertIn("Presets.bad.BitrateKbps applies only to Target opus or aac", result.stdout + result.stderr)
 
+    def flac_format(self, path):
+        stream = self.probe(path)["streams"][0]
+        return int(stream["sample_rate"]), int(stream["bits_per_raw_sample"]), stream["channels"]
+
+    def test_flac_format_policies_apply_per_run_and_never_change_the_config(self):
+        album = self.source / "Policies"
+        album.mkdir()
+        tone = ["-v", "error", "-f", "lavfi", "-i"]
+        checked(ARGS.ffmpeg, *tone, "sine=frequency=997:sample_rate=96000:duration=1", "-ac", "2",
+                "-c:a", "pcm_s24le", album / "hires.wav")
+        checked(ARGS.ffmpeg, *tone, "sine=frequency=997:sample_rate=88200:duration=1", "-ac", "2",
+                "-c:a", "pcm_s16le", album / "odd.wav")
+        checked(ARGS.ffmpeg, *tone, "sine=frequency=997:sample_rate=48000:duration=1", "-af",
+                "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0", "-c:a", "pcm_s16le", album / "surround.wav")
+        sources = {p: p.read_bytes() for p in album.iterdir()}
+        config_text = self.config.read_text(encoding="utf-8")
+        destination = self.destination("flac") / "Policies"
+
+        def converted(*flac_set, **keywords):
+            if self.output.exists():
+                shutil.rmtree(self.output)
+            arguments = [item for setting in flac_set for item in ("--flac-set", setting)]
+            return self.convert(*arguments, target="flac", **keywords)
+
+        converted()
+        self.assertEqual([self.flac_format(destination / f"{name}.flac") for name in ("hires", "odd", "surround")],
+                         [(44100, 16, 2), (44100, 16, 2), (44100, 16, 6)])
+        self.assertNotIn("flacOverrides", self.audit(self.destination("flac")))
+
+        converted("SampleRateMode=keep", "BitDepthMode=keep")
+        self.assertEqual([self.flac_format(destination / f"{name}.flac") for name in ("hires", "odd", "surround")],
+                         [(96000, 24, 2), (88200, 16, 2), (48000, 16, 6)])
+        self.assertEqual(self.audit(self.destination("flac"))["flacOverrides"],
+                         {"SampleRateMode": "keep", "BitDepthMode": "keep"})
+
+        converted("SampleRateMode=cap", "SampleRateHz=48000", "BitDepthMode=cap", "BitsPerSample=16")
+        self.assertEqual([self.flac_format(destination / f"{name}.flac") for name in ("hires", "odd", "surround")],
+                         [(48000, 16, 2), (48000, 16, 2), (48000, 16, 6)])
+
+        converted("SampleRateMode=family", "SampleRateHz=48000", "BitDepthMode=keep")
+        self.assertEqual([self.flac_format(destination / f"{name}.flac") for name in ("hires", "odd", "surround")],
+                         [(48000, 24, 2), (44100, 16, 2), (48000, 16, 6)])
+
+        converted("Channels.Downmix=stereo", "Encoder.FrameSize=1024", "CompressionLevel=8")
+        self.assertEqual(self.flac_format(destination / "surround.flac"), (44100, 16, 2))
+        streaminfo = blocks((destination / "surround.flac").read_bytes())[0][0][1]
+        self.assertEqual(int.from_bytes(streaminfo[2:4], "big"), 1024)
+        self.assertEqual(self.audit(self.destination("flac"))["flacOverrides"],
+                         {"Channels": {"Downmix": "stereo"}, "Encoder": {"FrameSize": 1024}, "CompressionLevel": 8})
+
+        for setting, message in (("SampleRateMode=bogus", "SampleRateMode"), ("Sample.Bad=1", "unknown setting Sample"),
+                                 ("Channels.Downmix", "expects Key=Value"), ("BitsPerSample=20", "BitsPerSample")):
+            with self.subTest(setting=setting):
+                if self.output.exists():
+                    shutil.rmtree(self.output)
+                result = self.convert("--flac-set", setting, target="flac", success=False)
+                self.assertIn(message, result.stdout + result.stderr)
+                self.assertFalse(self.output.exists())
+        result = self.convert("--flac-set", "Channels.Downmix=stereo", target="mp3", success=False)
+        self.assertIn("--flac-set requires FLAC output", result.stdout + result.stderr)
+
+        self.assertEqual(self.config.read_text(encoding="utf-8"), config_text)
+        self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
+
     def picture_payloads(self, path):
         info = self.probe(path)
         payloads = []

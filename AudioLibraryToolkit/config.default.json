@@ -1,5 +1,5 @@
 {
-  "Version": "1.10.0",
+  "Version": "1.11.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -89,11 +89,89 @@
       // bundled or an absolute executable path; never PATH lookup.
       "Executable": "bundled",
       "Flac": {
+        // How the output sample rate is chosen. fixed uses SampleRateHz for every file; keep preserves the
+        // source rate; cap keeps the source rate but never above SampleRateHz; family keeps the 44.1 kHz or 48 kHz
+        // family and picks the highest rate in it that does not exceed SampleRateHz (sources outside either family
+        // keep their rate).
+        "SampleRateMode": "fixed",
         "SampleRateHz": 44100,
-        // Supported output depths: 16 or 24. No channel reduction.
+        // fixed uses BitsPerSample; keep preserves 16/24-bit sources (32-bit and float become 24-bit); cap keeps the
+        // source depth but never above BitsPerSample. Supported output depths: 16 or 24.
+        "BitDepthMode": "fixed",
         "BitsPerSample": 16,
+        "Channels": {
+          // keep preserves the source channel layout; stereo folds multichannel audio down using the levels below.
+          "Downmix": "keep",
+          // none, dolby or dplii: matrix-encode the surround channels into the stereo pair.
+          "MatrixEncoding": "none",
+          // Mix levels 0-1 for a stereo downmix (0.707107 is -3 dB).
+          "CenterMixLevel": 0.707107,
+          "SurroundMixLevel": 0.707107,
+          "LfeMixLevel": 0.0,
+          // auto trusts the stored layout. Set the layout the channels really are (mono, stereo, 2.1, 3.0, 3.1, 4.0,
+          // quad, 4.1, 5.0, 5.1, 6.0, 6.1, 7.0, 7.1) to relabel files with a wrong or missing layout; it applies
+          // only when the channel count matches.
+          "AssumeLayout": "auto"
+        },
         // -1 leaves FFmpeg's default unchanged; 0-12 selects an explicit compression level.
         "CompressionLevel": -1,
+        "Encoder": {
+          // Samples per block. 0 keeps FFmpeg's choice; otherwise 16-65535 (typical values: 4096, 4608).
+          "FrameSize": 0
+        },
+        // Allowlisted FFmpeg encoder options, integer values (booleans as 0/1).
+        // lpc_coeff_precision, lpc_type, lpc_passes, min/max_partition_order,
+        // prediction_order_method, ch_mode, exact_rice_parameters, multi_dim_quant,
+        // min/max_prediction_order. No arbitrary flags, filters, paths or additional outputs.
+        // Seek tables and padding size cannot be configured: FFmpeg's FLAC muxer always writes the STREAMINFO MD5
+        // and an 8 KiB padding block and does not write a seek table.
+        "ExtraEncoderOptions": {},
+        // What happens to source files that already are FLAC. reencode converts them like any other source;
+        // copy-matching copies a file that already has the target format and re-encodes the others;
+        // keep-format only recompresses (the source rate, depth and channels are kept).
+        "ExistingFlac": "reencode",
+        "Sources": {
+          // Additional lossless formats accepted as sources, lowercase with a leading dot. Supported: .aif, .aiff,
+          // .aifc, .tta, .shn, .tak, .w64, .caf, .rf64, .mlp, .thd, .mka. Every file is probed before conversion.
+          "ExtraFormats": [],
+          // copy copies lossy audio files found in the source tree as they are; skip leaves them out of the output.
+          // Lossy audio is never transcoded to FLAC.
+          "LossySources": "copy",
+          // Decode HDCD-encoded 16-bit/44.1 kHz stereo sources to 20-bit audio (written as 24-bit FLAC).
+          "Hdcd": false,
+          // Apply CD de-emphasis to 44.1 kHz sources. Only enable it for discs whose pre-emphasis flag is known to
+          // be set; applying it to other audio dulls the treble.
+          "RemovePreEmphasis": false,
+          // DSD sources are converted to PCM. 0 follows the sample-rate mode; otherwise 8000-705600 Hz.
+          "DsdSampleRateHz": 0,
+          // Gain in dB (-24 to 24) applied to DSD sources, and a low-pass in Hz (0 disables it) that removes the
+          // ultrasonic noise of DSD before the rate conversion.
+          "DsdGainDb": 0.0,
+          "DsdLowPassHz": 0
+        },
+        "Tags": {
+          // Rename alias tag keys (TRACK, DISC, ALBUM ARTIST, YEAR...) to the standard names.
+          "NormalizeKeys": false,
+          // keep or remove the encoder tag FFmpeg generates.
+          "EncoderTag": "keep",
+          // keep copies the existing ReplayGain tags; strip removes them; track or album recomputes them from the
+          // converted audio.
+          "ReplayGain": "keep"
+        },
+        // Cue sheets that accompany a single-image album. keep leaves the .cue file beside the output as it is;
+        // embed also stores its text in the CUESHEET tag; split cuts the image into one FLAC file per track.
+        "Cue": "keep",
+        "Artwork": {
+          // Scale embedded pictures larger than this many pixels (either side) to fit; 0 keeps the original
+          // artwork bytes. 64-8192.
+          "MaxSize": 0,
+          // FFmpeg mjpeg quality for resized JPEG artwork: 1 (best) to 31. PNG artwork stays PNG.
+          "JpegQuality": 2,
+          // Keep only the front cover when a file has several pictures.
+          "FrontCoverOnly": false,
+          // Embed a cover, folder, front or albumart image file from the album folder when the track has none.
+          "EmbedFolderArt": false
+        },
         "Resampler": {
           // swr or soxr; unsupported capabilities fail explicitly.
           "Engine": "swr",
@@ -105,12 +183,7 @@
           // 0 selects the resampler default. Precision (15-33) is used by soxr only.
           "Cutoff": 0.0,
           "Precision": 20.0
-        },
-        // Allowlisted FFmpeg encoder options, integer values (booleans as 0/1).
-        // lpc_coeff_precision, lpc_type, lpc_passes, min/max_partition_order,
-        // prediction_order_method, ch_mode, exact_rice_parameters, multi_dim_quant,
-        // min/max_prediction_order. No arbitrary flags, filters, paths or additional outputs.
-        "ExtraEncoderOptions": {}
+        }
       },
       "Mp3": {
         // 0 keeps 44100/48000 source rates and uses the fallback for other accepted rates.
