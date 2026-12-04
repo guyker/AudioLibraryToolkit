@@ -13,18 +13,30 @@ import { getOperationPaths } from "./operation-paths.mjs";
 import { sourceBatchPaths, runSourceBatch } from "./source-batch.mjs";
 import { estimateSourceAlbums } from "./album-estimates.mjs";
 import {
+  createOperationShutdown,
+  guardWindowClose,
+  installAppWindowLifecycle,
+} from "./operation-lifecycle.mjs";
+import {
   defaultDuplicateSelectionProfiles,
   validateDuplicateSelectionProfiles,
 } from "./duplicate-selection-profiles.mjs";
 import { getUnpackagedToolkitCandidate } from "./worker-candidates.mjs";
-import { defaultDesktopSettings, normalizeDesktopSettings } from "./ui-settings.mjs";
+import { defaultDesktopSettings, normalizeDesktopSettings, updatePauseScope } from "./ui-settings.mjs";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 app.setName("AudioLibraryToolkit Desktop");
 const albumFolders = createAlbumFolderGate();
 const duplicateReports = createDuplicateReportReader(albumFolders);
 const runningOperations = new Map();
+const operationCompletions = new Map();
 let operationStarting = false;
+let operationStartSettled = Promise.resolve();
+let resolveOperationStart;
+let windowClosePending = false;
+let quitSafetyPending = false;
+let quitAfterSafety = false;
+let safetyPromise;
 let WorkerClient;
 let WorkerRunControl;
 let parseUnfinishedWork;
@@ -36,6 +48,59 @@ let operationLogRevision = 0;
 let mainWindow = null;
 let logWindow = null;
 let albumEstimateController;
+
+function waitForOperation(requestId, timeoutMs) {
+  const completion = operationCompletions.get(requestId);
+  if (!runningOperations.has(requestId) || !completion) return Promise.resolve(true);
+  let timer;
+  return Promise.race([
+    completion.promise.then(() => true),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+const settleActiveOperation = createOperationShutdown({
+  getActiveOperation: () => {
+    const requestId = runningOperations.keys().next().value;
+    if (!requestId) return null;
+    const state = runControls.get(requestId);
+    return { requestId, pausable: !!state?.pausable && state.pauseSupported !== false };
+  },
+  requestPause: async (requestId) => {
+    const state = runControls.get(requestId);
+    if (!state?.pausable || state.pauseSupported === false) return false;
+    if (!state.control.pause(state.pauseScope)) state.pendingScope = state.pauseScope;
+    return true;
+  },
+  stop: async (requestId) => { runningOperations.get(requestId)?.abort(); },
+  waitForCompletion: waitForOperation,
+});
+
+async function makeOperationsSafe() {
+  if (safetyPromise) return safetyPromise;
+  safetyPromise = (async () => {
+    if (operationStarting) {
+      let timer;
+      const started = await Promise.race([
+        operationStartSettled.then(() => true),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), 5000); }),
+      ]).finally(() => clearTimeout(timer));
+      if (!started || operationStarting) return false;
+    }
+    return settleActiveOperation();
+  })();
+  try {
+    return await safetyPromise;
+  } finally {
+    safetyPromise = undefined;
+  }
+}
+
+function notifyMainRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
 
 function publishLog(text, reset = false) {
   operationLog = (reset ? text : operationLog + text).slice(-logLimit);
@@ -280,6 +345,11 @@ async function saveSettings(value) {
   return validated;
 }
 
+async function savePauseScope(pauseScope) {
+  const current = await getSettings();
+  return saveSettings(updatePauseScope(current, pauseScope));
+}
+
 async function getDuplicateSelectionProfiles() {
   const file = duplicateSelectionProfilesFile();
   if (!existsSync(file)) return defaultDuplicateSelectionProfiles();
@@ -318,6 +388,7 @@ function isOperationRequest(value) {
 }
 
 function createWindow() {
+  windowClosePending = false;
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -326,6 +397,16 @@ function createWindow() {
     backgroundColor: "#17252a",
     title: "AudioLibraryToolkit",
     webPreferences: rendererPreferences(),
+  });
+  guardWindowClose(mainWindow, {
+    isBusy: () => operationStarting || runningOperations.size > 0,
+    settle: makeOperationsSafe,
+    onCloseRequest: () => { windowClosePending = true; },
+    onFailure: (error) => {
+      windowClosePending = false;
+      dialog.showErrorBox("AudioLibraryToolkit is still working",
+        error ? String(error) : "The active operation could not be paused or stopped safely. Keep the window open and try again.");
+    },
   });
   // The log window is auxiliary; it must not keep the application alive.
   mainWindow.on("closed", () => {
@@ -339,6 +420,7 @@ function createWindow() {
 
 ipcMain.handle("settings:get", getSettings);
 ipcMain.handle("settings:save", (_event, value) => saveSettings(value));
+ipcMain.handle("settings:save-pause-scope", (_event, value) => savePauseScope(value));
 ipcMain.handle("duplicates:selection-profiles:get", getDuplicateSelectionProfiles);
 ipcMain.handle("duplicates:selection-profiles:defaults", defaultDuplicateSelectionProfiles);
 ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDuplicateSelectionProfiles(value));
@@ -397,11 +479,15 @@ ipcMain.handle("operation:start", async (event, request) => {
       request.requestId.length === 0) {
     throw new TypeError("Invalid operation request.");
   }
-  if (operationStarting || runningOperations.size > 0) {
+  if (windowClosePending || quitSafetyPending) {
+    throw new Error("The desktop is closing. Reopen it before starting another operation.");
+  }
+  if (operationStarting || runningOperations.size > 0 || event.sender.isDestroyed()) {
     throw new Error("Another backend operation is already running.");
   }
   const inputPaths = sourceBatchPaths(request);
   operationStarting = true;
+  operationStartSettled = new Promise((resolve) => { resolveOperationStart = resolve; });
   const requestId = request.requestId;
   publishLog("", true);
   try {
@@ -414,13 +500,20 @@ ipcMain.handle("operation:start", async (event, request) => {
       publishLog(message);
       throw new Error(message);
     }
+    if (windowClosePending || quitSafetyPending) {
+      throw new Error("The desktop is closing. Reopen it before starting another operation.");
+    }
 
     const controller = new AbortController();
     const control = new WorkerRunControl();
+    let resolveCompletion;
+    const completion = new Promise((resolve) => { resolveCompletion = resolve; });
+    operationCompletions.set(requestId, { promise: completion, resolve: resolveCompletion });
     runningOperations.set(requestId, controller);
     runControls.set(requestId, { control, pendingScope: null, pauseScope: settings.pauseScope,
       pausable: request.mode !== "preview" &&
-        ["convert", "scan", "repair", "resume", "retryFailedItems"].includes(request.operation) });
+        ["convert", "scan", "repair", "resume", "retryFailedItems"].includes(request.operation),
+      pauseSupported: null });
     updatePowerSaveBlocker();
     void (async () => {
       try {
@@ -436,6 +529,13 @@ ipcMain.handle("operation:start", async (event, request) => {
           onEvent: (workerEvent) => {
             // A pause requested before this run started (or between batch sources) applies now.
             const state = runControls.get(requestId);
+            if (workerEvent.type === "ready") {
+              state.pauseSupported = workerEvent.features?.includes("operation.pause.v1") ?? false;
+              if (!state.pauseSupported && state.pendingScope && (windowClosePending || quitSafetyPending)) {
+                state.pendingScope = null;
+                controller.abort();
+              }
+            }
             if (workerEvent.type === "started" && state?.pendingScope && control.pause(state.pendingScope)) {
               state.pendingScope = null;
             }
@@ -444,9 +544,7 @@ ipcMain.handle("operation:start", async (event, request) => {
         });
         const forwardEvent = (workerEvent, source) => {
           if (workerEvent.type === "output") publishLog(workerEvent.text);
-          if (!event.sender.isDestroyed()) {
-            event.sender.send("operation:event", { requestId, event: workerEvent, source });
-          }
+          notifyMainRenderer("operation:event", { requestId, event: workerEvent, source });
         };
         const result = inputPaths
           ? await runSourceBatch({ ...request, parameters }, inputPaths, run, {
@@ -457,10 +555,16 @@ ipcMain.handle("operation:start", async (event, request) => {
               forwardEvent({ type: "output", stream: "stdout", protocolVersion: 1, requestId, text: "" }, source);
             },
             onEvent: forwardEvent,
+            shouldPause: () => {
+              const state = runControls.get(requestId);
+              if (!state?.pendingScope) return false;
+              state.pendingScope = null;
+              return true;
+            },
           })
           : await run({ operation: request.operation, parameters, mode: request.mode }, forwardEvent);
         if (result.stderr) publishLog("\n" + result.stderr);
-        if (!event.sender.isDestroyed()) event.sender.send("operation:result", result);
+        notifyMainRenderer("operation:result", result);
       } catch (error) {
         const failure = {
           requestId,
@@ -470,16 +574,21 @@ ipcMain.handle("operation:start", async (event, request) => {
             : "",
         };
         publishLog("\n" + failure.message + "\n" + failure.diagnostics);
-        if (!event.sender.isDestroyed()) event.sender.send("operation:error", failure);
+        notifyMainRenderer("operation:error", failure);
       } finally {
         runningOperations.delete(requestId);
         runControls.delete(requestId);
+        const completionState = operationCompletions.get(requestId);
+        completionState?.resolve();
+        operationCompletions.delete(requestId);
         updatePowerSaveBlocker();
       }
     })();
     return requestId;
   } finally {
     operationStarting = false;
+    resolveOperationStart?.();
+    resolveOperationStart = undefined;
   }
 });
 ipcMain.handle("operation:cancel", (_event, requestId) => {
@@ -502,15 +611,29 @@ app.whenReady()
   .then(async () => {
     await loadWorkerClient();
     createWindow();
-    app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    });
+    installAppWindowLifecycle(app, process.platform, () => BrowserWindow.getAllWindows().length, createWindow);
   })
   .catch((error) => {
     dialog.showErrorBox("AudioLibraryToolkit could not start", String(error));
     app.quit();
   });
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+app.on("before-quit", (event) => {
+  if (quitAfterSafety || (!operationStarting && runningOperations.size === 0)) return;
+  event.preventDefault();
+  if (quitSafetyPending) return;
+  quitSafetyPending = true;
+  void makeOperationsSafe().then((safe) => {
+    quitSafetyPending = false;
+    if (!safe) {
+      dialog.showErrorBox("AudioLibraryToolkit is still working",
+        "The active operation could not be paused or stopped safely. Keep the application open and try again.");
+      return;
+    }
+    quitAfterSafety = true;
+    app.quit();
+  }).catch((error) => {
+    quitSafetyPending = false;
+    dialog.showErrorBox("AudioLibraryToolkit is still working", String(error));
+  });
 });

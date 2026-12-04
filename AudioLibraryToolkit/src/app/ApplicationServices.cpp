@@ -134,6 +134,7 @@ int resumeJob(const CommandLineOptions& options)
     binding.fingerprint = record->fingerprint;
     binding.resume = true;
     binding.skipSuspects = options.skipSuspect;
+    binding.retryItems = record->retryItems;
     resumed.acceptJobChanges = options.acceptJobChanges;
     resumed.logLevel = options.logLevel;
     if (options.resumeJobs != -1) {
@@ -199,9 +200,21 @@ int manageJobs(const CommandLineOptions& options)
         retry.overwrite = false;
         retry.conversion.updateExisting = true;
         retry.logLevel = options.logLevel;
-        if (!Jobs::RemoveRecord(record->id, error)) return jobFailure("Cannot replace job " + record->id + ": " + error);
+        if (record->failedItems.empty()) {
+            return jobFailure("Job " + record->id + " does not contain failed destination identities, so it cannot "
+                "be retried safely. Keep this record and run a new conversion after checking its audit report.");
+        }
+        retry.conversion.job.retryItems = record->failedItems;
         std::cout << "Retrying the failed files of job " << record->id << " in update mode.\n";
-        return ApplicationServices::Run(retry);
+        const int result = ApplicationServices::Run(retry);
+        if (result == 0) {
+            std::string removeError;
+            if (!Jobs::RemoveRecord(record->id, removeError)) {
+                return jobFailure("The retry completed, but the original failed-job record could not be removed: " +
+                    removeError);
+            }
+        }
+        return result;
     }
     return 2;
 }
@@ -437,10 +450,30 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 !bindJob(job, options, outputRoot, explicitConfigPath, *settings)) {
                 return 1;
             }
-            if (!ApplicationServiceOperations::ValidateRepairOutput(target, settings->MediaDirectoryList) ||
-                AudioRepair::Prepare(inputPath, target, options.overwrite, rules, plan,
-                    options.repairJobs, options.repairDryRun, categories,
-                    options.preview ? Jobs::JobBinding{} : job) != 0) {
+            if (!ApplicationServiceOperations::ValidateRepairOutput(target, settings->MediaDirectoryList)) {
+                return 1;
+            }
+            std::error_code outputRootError;
+            const bool outputRootExisted = fs::exists(outputRoot, outputRootError);
+            const int preparation = AudioRepair::Prepare(inputPath, target, options.overwrite, rules, plan,
+                options.repairJobs, options.repairDryRun, categories,
+                options.preview ? Jobs::JobBinding{} : job);
+            if (preparation == AudioRepair::PausedResult) return PausedExitCode;
+            if (preparation != 0) {
+                if (!job.resume && plan.jobRun && plan.jobRun->Active() &&
+                    !plan.jobRun->Finished("abandoned")) {
+                    spdlog::error("Could not discard the unused repair job state; its marker is retained for recovery.");
+                }
+                if (!job.resume && !outputRootError && !outputRootExisted) {
+                    for (auto directory = target; !directory.empty();) {
+                        std::error_code removeError;
+                        if (!fs::remove(directory, removeError) || removeError) break;
+                        if (directory == outputRoot) break;
+                        const auto parent = directory.parent_path();
+                        if (parent == directory) break;
+                        directory = parent;
+                    }
+                }
                 return 1;
             }
             if (options.preview) {

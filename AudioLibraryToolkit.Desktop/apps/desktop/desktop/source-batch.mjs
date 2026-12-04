@@ -10,7 +10,7 @@ export function sourceBatchPaths(request) {
   return [...request.inputPaths];
 }
 
-export async function runSourceBatch(request, paths, run, { signal, onSource, onEvent }) {
+export async function runSourceBatch(request, paths, run, { signal, onSource, onEvent, shouldPause = () => false }) {
   let completed = 0;
   let failed = 0;
   let failure;
@@ -19,6 +19,7 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
   let stdout = "";
   let stderr = "";
   let result;
+  let pausedBeforeNextSource = false;
   for (const [index, inputPath] of paths.entries()) {
     if (signal.aborted) break;
     const source = { index: index + 1, total: paths.length, inputPath };
@@ -37,13 +38,24 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
     }
     stdout = (stdout + `\nSource ${source.index}/${source.total}: ${inputPath}\n` + result.stdout).slice(-200_000);
     stderr = (stderr + result.stderr).slice(-200_000);
+    await new Promise((resolve) => setImmediate(resolve));
     if (result.status === "succeeded") {
       completed++;
+      if (index < paths.length - 1 && !signal.aborted && shouldPause()) {
+        pausedBeforeNextSource = true;
+        result = { ...result, status: "paused" };
+        break;
+      }
       continue;
     }
     if (continueAfterFailure && result.status === "failed" && typeof result.exitCode === "number") {
       failed++;
       failure = result;
+      if (index < paths.length - 1 && !signal.aborted && shouldPause()) {
+        pausedBeforeNextSource = true;
+        result = { ...result, status: "paused" };
+        break;
+      }
       continue;
     }
     break;
@@ -55,6 +67,9 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
     status: signal.aborted ? "cancelled" : final?.status,
     exitCode: final?.exitCode ?? null,
     stdout, stderr,
-    sourceBatch: { completed, failed, total: paths.length },
+    sourceBatch: {
+      completed, failed, total: paths.length,
+      ...(pausedBeforeNextSource ? { pausedBeforeNextSource: true } : {}),
+    },
   };
 }

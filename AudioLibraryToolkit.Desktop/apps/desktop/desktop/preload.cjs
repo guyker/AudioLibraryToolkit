@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("audioLibrary", {
   getSettings: () => ipcRenderer.invoke("settings:get"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
+  savePauseScope: (pauseScope) => ipcRenderer.invoke("settings:save-pause-scope", pauseScope),
   getDuplicateSelectionProfiles: () => ipcRenderer.invoke("duplicates:selection-profiles:get"),
   getDefaultDuplicateSelectionProfiles: () => ipcRenderer.invoke("duplicates:selection-profiles:defaults"),
   saveDuplicateSelectionProfiles: (profiles) =>

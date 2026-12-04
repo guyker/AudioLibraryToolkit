@@ -46,6 +46,7 @@ function installBridge(profiles, repeatedSources = false) {
   window.saveCount = 0;
   window.operations = [];
   window.estimateRequests = [];
+  window.jobListCalls = 0;
   window.runPrompts = [];
   window.restorePrompts = [];
   window.desktopSettings = { backendPath: "fixture-backend", configPath: "generated-config.json",
@@ -64,8 +65,15 @@ function installBridge(profiles, repeatedSources = false) {
       window.desktopSettings = structuredClone(settings);
       return structuredClone(settings);
     },
+    savePauseScope: async (pauseScope) => {
+      window.desktopSettings = { ...window.desktopSettings, pauseScope };
+      return structuredClone(window.desktopSettings);
+    },
     pauseOperation: async () => window.pauseAccepted !== false,
-    listUnfinishedWork: async () => structuredClone(window.unfinishedJobs ?? []),
+    listUnfinishedWork: async () => {
+      window.jobListCalls++;
+      return structuredClone(window.unfinishedJobs ?? []);
+    },
     getDuplicateSelectionProfiles: async () => {
       const edited = structuredClone(profiles);
       edited.profiles[0].scoreMargin = 15;
@@ -122,6 +130,9 @@ function installBridge(profiles, repeatedSources = false) {
           completed: 1, total: 2, unit: "albums", phaseElapsedMs: 1, phase: "fixture", phaseId: "fixture" } },
       });
       window.completeOperation = () => operationResult({ requestId: request.requestId, status: "succeeded", exitCode: 0 });
+      window.failOperation = (stderr) => operationResult({
+        requestId: request.requestId, status: "failed", exitCode: 1, stderr,
+      });
       if (!window.holdOperation) queueMicrotask(window.completeOperation);
       return request.requestId;
     },
@@ -185,16 +196,45 @@ async function exercisePauseSettings() {
   const button = (text) => [...document.querySelectorAll("button")]
     .find((item) => item.textContent.trim() === text);
   const policy = () => document.querySelector('[aria-label="Pause policy"]');
+  const target = () => [...document.querySelectorAll(".operation-form select")]
+    .find((select) => [...select.options].some((option) => option.value === "opus"));
+  const input = (element, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  };
   await until(() => document.querySelector(".run-source-list input:checked"));
+  await until(() => window.jobListCalls >= 1);
+  target().value = "flac";
+  target().dispatchEvent(new Event("change", { bubbles: true }));
+  const sessionCompression = await until(() => document.getElementById("session-Tools.FFmpeg.Flac.CompressionLevel"));
+  input(sessionCompression, "8");
+  await until(() => document.querySelector(".session-settings-status")?.textContent.startsWith("1 settings differ"));
   document.querySelector(".settings-link").click();
   await until(() => button("Library work"));
+  button("Scanning").click();
+  const tier = await until(() => document.getElementById("config-Scan.ScanTier"));
+  tier.value = "catalog";
+  tier.dispatchEvent(new Event("change", { bubbles: true }));
   button("Library work").click();
   await until(policy);
   policy().value = "item";
   policy().dispatchEvent(new Event("change", { bubbles: true }));
+  const jobsBeforePreferenceSave = window.jobListCalls;
+  const backendSavesBeforePreferenceSave = window.saveCount;
   await new Promise((resolve) => setTimeout(resolve, 10));
   button("Save library work settings").click();
   await until(() => window.desktopSettings.pauseScope === "item");
+  button("Scanning").click();
+  const configDraftPreserved = document.getElementById("config-Scan.ScanTier").value === "catalog";
+  document.querySelector(".settings-link").click();
+  button("Convert audio").click();
+  const flacOverridePreserved = await until(() =>
+    document.getElementById("session-Tools.FFmpeg.Flac.CompressionLevel")?.value === "8");
+  const librarySaveWasIsolated = window.jobListCalls === jobsBeforePreferenceSave &&
+    window.saveCount === backendSavesBeforePreferenceSave;
+  document.querySelector(".settings-link").click();
+  await until(() => button("Library work"));
+  button("Library work").click();
   button("Restore defaults").click();
   await until(() => policy().value === "album");
   const draftOnly = window.desktopSettings.pauseScope === "item";
@@ -244,12 +284,39 @@ async function exercisePauseSettings() {
   const hiddenDuringResume = !document.querySelector('[aria-label="Unfinished work"]');
   window.completeOperation();
   await until(() => button("Resume"));
+  window.runPrompts.length = 0;
+  const changedSettingsMessage = "Job scan-fixture was started with a different configuration " +
+    "(output-shaping settings changed). Restore the configuration, or resume with --accept-changes to continue.";
+  button("Resume").click();
+  await until(() => window.operation?.operation === "resume" && !button("Resume"));
+  window.failOperation(changedSettingsMessage);
+  const acceptChangesButton = await until(() =>
+    button("Resume with current settings…") && !button("Resume with current settings…").disabled);
+  acceptChangesButton.click();
+  await until(() => window.operation?.operation === "resume" && window.operation.parameters.acceptChanges === true);
+  const acceptChangesWasConfirmed = window.runPrompts.some((message) =>
+    message.includes("mix outputs made with different settings"));
+  window.completeOperation();
+  await until(() => button("Resume"));
+  document.querySelector(".settings-link").click();
+  await until(() => button("Backend connection"));
+  button("Backend connection").click();
+  const backendInput = [...document.querySelectorAll(".path-field input")]
+    .find((element) => element.value === "fixture-backend");
+  input(backendInput, "fixture-backend-reconnected");
+  const jobsBeforeReconnect = window.jobListCalls;
+  button("Save desktop settings").click();
+  await until(() => window.desktopSettings.backendPath === "fixture-backend-reconnected" &&
+    window.jobListCalls > jobsBeforeReconnect);
   window.rejectStartOperation = true;
+  button("Build a catalog").click();
+  await until(() => button("Resume"));
   button("Resume").click();
   await until(() => document.body.innerText.includes("Fixture worker launch failed") && button("Resume"));
   const restoredAfterLaunchFailure = !!document.querySelector('[aria-label="Unfinished work"]');
-  return { draftOnly, singlePause, savedTrackPolicy, rejectionIsExplicit, pendingSurvivesProgress, previewNotPausable,
-    scanResumeExplained, hiddenDuringResume, restoredAfterLaunchFailure };
+  return { draftOnly, singlePause, savedTrackPolicy, librarySaveWasIsolated, configDraftPreserved,
+    flacOverridePreserved, acceptChangesWasConfirmed, rejectionIsExplicit, pendingSurvivesProgress,
+    previewNotPausable, scanResumeExplained, hiddenDuringResume, restoredAfterLaunchFailure };
 }
 
 function assertSettingsTabsFit(layout) {

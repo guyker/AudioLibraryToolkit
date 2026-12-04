@@ -40,6 +40,7 @@ interface OperationError {
 interface AudioLibraryBridge {
   getSettings(): Promise<DesktopSettings>;
   saveSettings(settings: DesktopSettings): Promise<DesktopSettings>;
+  savePauseScope(pauseScope: PauseScope): Promise<DesktopSettings>;
   getDuplicateSelectionProfiles(): Promise<DuplicateSelectionProfiles>;
   getDefaultDuplicateSelectionProfiles(): Promise<DuplicateSelectionProfiles>;
   saveDuplicateSelectionProfiles(profiles: DuplicateSelectionProfiles): Promise<DuplicateSelectionProfiles>;
@@ -95,7 +96,9 @@ interface AudioLibraryBridge {
   onOperationEvent(handler: (payload: { requestId: string; event: WorkerEvent;
     source?: { index: number; total: number; inputPath: string } }) => void): () => void;
   onOperationResult(handler: (result: WorkerResult & {
-    sourceBatch?: { completed: number; failed?: number; total: number };
+    sourceBatch?: {
+      completed: number; failed?: number; total: number; pausedBeforeNextSource?: boolean;
+    };
   }) => void): () => void;
   onOperationError(handler: (error: OperationError) => void): () => void;
 }

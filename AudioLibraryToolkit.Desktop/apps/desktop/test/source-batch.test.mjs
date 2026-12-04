@@ -101,6 +101,40 @@ test("cancellation prevents subsequent sources even when the current source fini
   assert.equal(beforeStart.sourceBatch.completed, 0);
 });
 
+test("a pause arriving at a source boundary prevents the next source from starting", async () => {
+  const calls = [];
+  const result = await runSourceBatch(request, paths, async (value) => {
+    calls.push(value.parameters.inputPath);
+    return success;
+  }, { ...options(), shouldPause: () => calls.length === 1 });
+  assert.deepEqual(calls, [paths[0]]);
+  assert.equal(result.status, "paused");
+  assert.deepEqual(result.sourceBatch, {
+    completed: 1, failed: 0, total: paths.length, pausedBeforeNextSource: true,
+  });
+});
+
+test("a queued pause after worker completion is observed before advancing the batch", async () => {
+  const calls = [];
+  let pausePending = false;
+  const result = await runSourceBatch(request, paths, async (value) => {
+    calls.push(value.parameters.inputPath);
+    setImmediate(() => { pausePending = true; });
+    return success;
+  }, { ...options(), shouldPause: () => pausePending });
+  assert.deepEqual(calls, [paths[0]]);
+  assert.equal(result.status, "paused");
+  assert.equal(result.sourceBatch.pausedBeforeNextSource, true);
+});
+
+test("a boundary pause after the final source does not label a completed batch paused", async () => {
+  const result = await runSourceBatch(request, [paths[0]], async () => success, {
+    ...options(), shouldPause: () => true,
+  });
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(result.sourceBatch, { completed: 1, failed: 0, total: 1 });
+});
+
 test("launch/protocol failures name the failed source and retain raw diagnostics", async () => {
   const failure = new Error("Missing backend");
   failure.diagnostics = "raw protocol diagnostic";

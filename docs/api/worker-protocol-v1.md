@@ -261,7 +261,11 @@ unreachable or its drive has less than 1 GiB free; the job's `pauseReason` is th
 record per line; ignore other lines. Each record has `jobId`, `operation` (`convert`, `repair`, `scan`), `status`,
 `input`, `output`, `created`, `updated` (UTC), `pauseReason`, `lastItem` (the item to redo first), `sessions`, `total`,
 `completed`, `failed`, `suspects` (items active when two consecutive sessions stopped abnormally) and the replayed
-`invocation`. `status` is `paused`, `interrupted` (the process stopped without pausing: crash, kill or power loss),
+`invocation`. Records may also include `failedItems` and `retryItems`, arrays of output-relative destination
+identities. `failedItems` identifies the destinations that failed in a completed conversion; `retryItems` restricts a
+paused/interrupted retry to its original failed-target set. They are informational and grant no filesystem authority.
+Older v1 workers may omit either field; clients must ignore unknown additive fields.
+`status` is `paused`, `interrupted` (the process stopped without pausing: crash, kill or power loss),
 `failed`, `failed-items` (finished with failed files), `running` (owned by a live process) or, only with
 `includeStale`, `stale` (the output no longer carries its in-progress marker, so the job cannot resume).
 

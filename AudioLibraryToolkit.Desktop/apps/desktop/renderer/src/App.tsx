@@ -51,6 +51,7 @@ import { HelpTip } from "./HelpTip";
 import { subscribeToLogs } from "./logStream.mjs";
 import { mapInSlices } from "./mapInSlices.mjs";
 import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
+import { resumeNeedsAcceptChanges } from "./resumeChanges.mjs";
 
 type Screen = WorkerOperation | "settings";
 type RunState = "idle" | "running" | "succeeded" | "failed" | "cancelled" | "paused";
@@ -409,6 +410,10 @@ export function App() {
   const activePauseScopeRef = useRef<PauseScope>("album");
   const [unfinishedWork, setUnfinishedWork] = useState<UnfinishedWork[]>([]);
   const [unfinishedMessage, setUnfinishedMessage] = useState("");
+  const [pendingResumeChanges, setPendingResumeChanges] = useState<{
+    work: UnfinishedWork; skipSuspect: boolean;
+  } | null>(null);
+  const activeResumeRef = useRef<{ work: UnfinishedWork; skipSuspect: boolean } | null>(null);
 
   async function refreshUnfinishedWork() {
     try {
@@ -609,6 +614,10 @@ export function App() {
           : activeReportPathRef.current ? ""
             : "Completed. No report path was set, so the matches are only in the logs.";
       if (result.status === "failed") {
+        if (activeOperationRef.current === "resume" && resumeNeedsAcceptChanges(result) &&
+            activeResumeRef.current) {
+          setPendingResumeChanges(activeResumeRef.current);
+        }
         setPreviewReady(false);
         setOperationFailure({
           message: activeOperationRef.current === "duplicates" && moved.length > 0
@@ -627,9 +636,12 @@ export function App() {
       }
       setRunState(result.status);
       setRunMessage(result.status === "paused"
-        ? `Paused; nothing is lost. ${result.sourceBatch
-          ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed; later sources were not started. ` : ""}` +
-          "Resume it from Unfinished work to continue where it stopped."
+        ? result.sourceBatch?.pausedBeforeNextSource
+          ? `Paused between sources. ${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed; ` +
+            "the remaining sources were not started. Start a new run to process them."
+          : `Paused; nothing is lost. ${result.sourceBatch
+            ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed; later sources were not started. ` : ""}` +
+            "Resume it from Unfinished work to continue where it stopped."
         : result.status === "cancelled"
         ? `Stopped. ${result.sourceBatch ? `${result.sourceBatch.completed}/${result.sourceBatch.total} sources completed. ` : ""}` +
           "Completed outputs are retained; inspect the destination for partial work."
@@ -645,6 +657,7 @@ export function App() {
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
+      activeResumeRef.current = null;
       activeReportPathRef.current = "";
       activeMovePathsRef.current = [];
       setActiveRequest("");
@@ -667,6 +680,7 @@ export function App() {
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
+      activeResumeRef.current = null;
       activeReportPathRef.current = "";
       activeMovePathsRef.current = [];
       setActiveRequest("");
@@ -793,6 +807,9 @@ export function App() {
       const saved = await window.audioLibrary.saveSettings(next);
       setSettings(saved);
       setSettingsDraft(saved);
+      if (saved.backendPath !== settings.backendPath || saved.configPath !== settings.configPath) {
+        await refreshUnfinishedWork();
+      }
       await loadBackendConfiguration(discovered, saved.configPath, false);
     } catch (error) {
       setConfigurationMessage(error instanceof Error ? error.message : String(error));
@@ -846,6 +863,9 @@ export function App() {
         });
         setSettings(saved);
         setSettingsDraft(saved);
+        if (saved.backendPath !== settings.backendPath || saved.configPath !== settings.configPath) {
+          await refreshUnfinishedWork();
+        }
       }
       const snapshot = await window.audioLibrary.readBackendConfiguration();
       showConfigurationSnapshot(snapshot);
@@ -899,6 +919,9 @@ export function App() {
       const saved = await window.audioLibrary.saveSettings(settingsDraft);
       setSettings(saved);
       setSettingsDraft(saved);
+      if (saved.backendPath !== settings.backendPath || saved.configPath !== settings.configPath) {
+        await refreshUnfinishedWork();
+      }
       const created = await window.audioLibrary.createDefaultBackendConfiguration();
       showConfigurationSnapshot(created);
       const outputValue = configurationValue(created.configuration, "OutDirectory");
@@ -1000,9 +1023,26 @@ export function App() {
       setSettings(saved);
       if (!configurationSnapshot) setOutputDirectory(saved.outputDirectory);
       setSettingsMessage("Settings saved.");
-      if (saved.backendPath) {
+      const connectionChanged = saved.backendPath !== settings.backendPath ||
+        saved.configPath !== settings.configPath;
+      if (connectionChanged) {
+        await refreshUnfinishedWork();
+      }
+      if (saved.backendPath && connectionChanged) {
         await loadBackendConfiguration(saved.backendPath, saved.configPath, false);
       }
+    } catch (error) {
+      setSettingsMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function saveLibraryWorkSettings() {
+    setSettingsMessage("");
+    try {
+      const saved = await window.audioLibrary.savePauseScope(settingsDraft.pauseScope);
+      setSettings(saved);
+      setSettingsDraft((current) => ({ ...current, pauseScope: saved.pauseScope }));
+      setSettingsMessage("Library work settings saved.");
     } catch (error) {
       setSettingsMessage(error instanceof Error ? error.message : String(error));
     }
@@ -1083,6 +1123,7 @@ export function App() {
     activePreviewVersionRef.current = previewVersionRef.current;
     activeModeRef.current = mode;
     activeOperationRef.current = selectedOperation;
+    activeResumeRef.current = null;
     pendingFind.current = selectedOperation === "duplicates" ? { profile: savedDuplicateProfile ?? null } : null;
     activeReportPathRef.current = selectedOperation === "duplicates" &&
       typeof parameters.reportPath === "string" ? parameters.reportPath : "";
@@ -1101,6 +1142,7 @@ export function App() {
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
+      activeResumeRef.current = null;
       setActiveRequest("");
       setRunState("failed");
       setRunMessage(message);
@@ -1377,7 +1419,7 @@ export function App() {
   }
 
   async function continueUnfinishedWork(work: UnfinishedWork, operation: "resume" | "retryFailedItems",
-    skipSuspect = false) {
+    skipSuspect = false, acceptChanges = false) {
     if (activeRequest) {
       setErrorMessage("Wait for the current operation to finish, or pause it, before resuming other work.");
       return;
@@ -1404,6 +1446,8 @@ export function App() {
     activeSourceRef.current = 0;
     activeModeRef.current = "run";
     activeOperationRef.current = operation;
+    activeResumeRef.current = operation === "resume" ? { work, skipSuspect } : null;
+    setPendingResumeChanges(null);
     pendingFind.current = null;
     activeReportPathRef.current = "";
     activeMovePathsRef.current = [];
@@ -1411,12 +1455,17 @@ export function App() {
     try {
       await window.audioLibrary.startOperation({
         requestId, operation, mode: "run",
-        parameters: { jobId: work.jobId, ...(skipSuspect ? { skipSuspect: true } : {}) },
+        parameters: {
+          jobId: work.jobId,
+          ...(skipSuspect ? { skipSuspect: true } : {}),
+          ...(acceptChanges ? { acceptChanges: true } : {}),
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       activeRequestRef.current = "";
       activeOperationRef.current = null;
+      activeResumeRef.current = null;
       setActiveRequest("");
       setRunState("failed");
       setRunMessage(message);
@@ -1520,7 +1569,7 @@ export function App() {
           </div>
         </header>
 
-        {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage) && (
+        {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage || pendingResumeChanges) && (
           <section className="unfinished-work" aria-label="Unfinished work">
             <div className="unfinished-head">
               <strong>Unfinished work</strong>
@@ -1578,6 +1627,32 @@ export function App() {
                 </li>
               ))}
             </ul>
+            {pendingResumeChanges && (
+              <div className="unfinished-warning" role="alert">
+                <strong>Output-shaping settings changed</strong>
+                <p>
+                  This saved job was started with different output settings. Continuing could mix outputs made
+                  with different settings. Restore the original settings or explicitly confirm using the current
+                  settings before resuming.
+                </p>
+                <div className="unfinished-actions">
+                  <button className="quiet-button compact-button" type="button" onClick={() => {
+                    const pending = pendingResumeChanges;
+                    if (!window.confirm(
+                      "Resume with the current output-shaping settings?\n\n" +
+                      "This can mix outputs made with different settings. The worker will record the current " +
+                      "settings for this job. Continue only if that is acceptable.")) return;
+                    void continueUnfinishedWork(pending.work, "resume", pending.skipSuspect, true);
+                  }}>
+                    Resume with current settings…
+                  </button>
+                  <button className="quiet-button compact-button" type="button"
+                    onClick={() => setPendingResumeChanges(null)}>
+                    Not now
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
         )}
 
@@ -1711,7 +1786,7 @@ export function App() {
                   One Pause button uses this policy. Already running tracks finish safely; completed work is kept.
                   The policy is saved by the desktop and applies to newly started or resumed operations.
                 </p>
-                <button className="primary-button" type="button" onClick={() => void saveSettings()}>
+                <button className="primary-button" type="button" onClick={() => void saveLibraryWorkSettings()}>
                   Save library work settings
                 </button>
               </div>

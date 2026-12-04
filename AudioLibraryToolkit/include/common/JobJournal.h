@@ -70,6 +70,8 @@ struct JobBinding
     bool resume{ false };
     // Exclude poison-item suspects recorded by earlier interrupted sessions.
     bool skipSuspects{ false };
+    // Output-relative targets restricted to by a failed-items retry.
+    std::vector<std::string> retryItems;
 };
 
 struct JobRecord
@@ -90,6 +92,8 @@ struct JobRecord
     std::size_t total{ 0 };
     std::size_t completed{ 0 };
     std::size_t failed{ 0 };
+    std::vector<std::string> failedItems;
+    std::vector<std::string> retryItems;
     // Derived by List/Load: running | paused | interrupted | failed | failed-items | stale.
     std::string status;
     std::vector<std::string> suspects;
@@ -155,11 +159,12 @@ public:
     bool IsOpen() const;
     const std::string& Id() const { return _id; }
     bool SessionStarted();
-    void Started(const std::string& source);
-    void Installed(const std::string& target, const InstalledEntry& entry);
-    void Failed(const std::string& source);
-    void Scanned(const std::string& source, const std::string& record);
-    void SessionEnded(const std::string& status);
+    bool Started(const std::string& source);
+    bool Installed(const std::string& target, const InstalledEntry& entry);
+    bool Failed(const std::string& source);
+    bool Scanned(const std::string& source, const std::string& record);
+    bool SessionEnded(const std::string& status);
+    void CloseFile();
     void Close();
 
 private:
@@ -191,18 +196,15 @@ public:
     Journal& Log() { return _journal; }
     const JobRecord& Record() const { return _record; }
     // Update the discovered item count when an operation cannot know its total before enumeration.
-    bool SetTotal(std::size_t total);
+    bool SetTotal(std::size_t total, std::optional<std::size_t> completed = std::nullopt);
     // Thread-safe progress; persists the record at most every few seconds for crash reporting.
     void Progress(const std::string& lastItem, bool failed);
-    void Paused(const std::string& reason);
-    // Before removing a completed output's marker: ends the journal and deletes the job files from the
-    // marker so that the empty marker can be removed. Finished() must follow.
-    void ReleaseMarker();
+    bool Paused(const std::string& reason);
     // completed / abandoned: the record is removed; failed-items: kept for "retry failed";
     // failed: kept while the output still carries its marker (resumable).
-    void Finished(const std::string& status);
+    bool Finished(const std::string& status);
     // Ends a run that stopped early: "failed" (resumable) while the output marker remains, else "abandoned".
-    void Abort();
+    bool Abort();
 
 private:
     bool SaveLocked();

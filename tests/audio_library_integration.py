@@ -625,6 +625,46 @@ class ConversionTests(unittest.TestCase):
         self.assert_converted_library(library, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 
+    def test_job_resume_rebuilds_corrupt_required_sidecar(self):
+        library, sources = self.job_library(albums=2, tracks=1)
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        destination = self.output / "converted-mp3" / library.name
+        sidecars = list(destination.rglob("*.flac-metadata"))
+        self.assertTrue(sidecars, "the paused item should have a required metadata sidecar")
+        sidecar = sidecars[0]
+        sidecar.write_bytes(b"corrupt required metadata")
+
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertNotEqual(sidecar.read_bytes(), b"corrupt required metadata")
+        self.assert_converted_library(library, sources)
+
+    def test_job_retry_replaces_failed_destination_instead_of_skipping_it(self):
+        library, sources = self.job_library(albums=1, tracks=1)
+        source = next(library.rglob("*.flac"))
+        source.write_bytes(b"invalid FLAC source")
+        failed = self.job_convert(library, self.job_environment(), "--continue-on-error")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual(record["status"], "failed-items")
+        self.assertEqual(len(record["failedItems"]), 1, record)
+
+        source.write_bytes(sources[source])
+        target = self.output / "converted-mp3" / library.name / Path(record["failedItems"][0])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"failed destination")
+        newer = source.stat().st_mtime + 60
+        os.utime(target, (newer, newer))
+
+        retried = run(ARGS.converter, "jobs", "retry", record["jobId"], env=env)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertEqual(self.probe(target)["streams"][0]["codec_name"], "mp3")
+        self.assertEqual(self.job_records(env, "--all"), [], retried.stdout + retried.stderr)
+
     def test_job_resume_refuses_changed_output_settings_unless_accepted(self):
         library, sources = self.job_library(albums=2)
         config = self.work / "job-config.json"
@@ -742,6 +782,27 @@ class ConversionTests(unittest.TestCase):
         for path in repaired:
             self.assertEqual(vorbis_comments(path)[0].count(("CDTOC", "A+96+1234")), 1)
         self.assertEqual(list(repaired_root.rglob(".repair-in-progress")), [])
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_repair_can_pause_during_preparation_and_resume(self):
+        library = self.work / "repair preparation library"
+        library.mkdir()
+        data = add_vorbis_comments(self.repair_fixture.read_bytes(), ["CDTOC=A+96+1234", "CDTOC=A+96+1234"])
+        for index in range(3):
+            (library / f"repair-{index}.flac").write_bytes(data)
+        output = self.work / "repair preparation output"
+        paused = run(ARGS.converter, "repair", library, "--output-dir", output, "--config", self.config,
+                     "--rules", "flac.duplicate-comments", env=self.job_environment(PAUSE_ON_BEGIN=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["operation"], record["status"]), ("repair", "paused"))
+        marker = output / "repaired-metadata" / library.name / ".repair-in-progress"
+        self.assertTrue(marker.is_dir())
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        repaired = sorted((output / "repaired-metadata" / library.name).rglob("repair-*.flac"))
+        self.assertEqual(len(repaired), 3)
         self.assertEqual(self.job_records(env, "--all"), [])
 
     def test_job_scan_pause_and_resume_publishes_complete_catalog(self):

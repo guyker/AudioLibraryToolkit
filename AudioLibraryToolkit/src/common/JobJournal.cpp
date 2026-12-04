@@ -9,6 +9,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <system_error>
@@ -136,6 +137,14 @@ void writeRecord(Writer& writer, const JobRecord& record, bool derived)
     writer.Key("total"); writer.Uint64(record.total);
     writer.Key("completed"); writer.Uint64(record.completed);
     writer.Key("failed"); writer.Uint64(record.failed);
+    writer.Key("failedItems");
+    writer.StartArray();
+    for (const auto& item : record.failedItems) writer.String(item.c_str());
+    writer.EndArray();
+    writer.Key("retryItems");
+    writer.StartArray();
+    for (const auto& item : record.retryItems) writer.String(item.c_str());
+    writer.EndArray();
     writer.Key("invocation");
     rapidjson::Document invocation;
     if (!record.invocation.empty() && !invocation.Parse(record.invocation.c_str()).HasParseError() &&
@@ -178,6 +187,18 @@ std::optional<JobRecord> parseRecord(const std::string& text)
     record.total = static_cast<std::size_t>(uintMember(document, "total"));
     record.completed = static_cast<std::size_t>(uintMember(document, "completed"));
     record.failed = static_cast<std::size_t>(uintMember(document, "failed"));
+    const auto readItems = [&](const char* name, std::vector<std::string>& items) {
+        const auto member = document.FindMember(name);
+        if (member == document.MemberEnd()) return true;
+        if (!member->value.IsArray()) return false;
+        for (const auto& value : member->value.GetArray()) {
+            if (!value.IsString()) return false;
+            items.emplace_back(value.GetString(), value.GetStringLength());
+        }
+        return true;
+    };
+    if (!readItems("failedItems", record.failedItems) || !readItems("retryItems", record.retryItems))
+        return std::nullopt;
     if (const auto invocation = document.FindMember("invocation");
         invocation != document.MemberEnd() && invocation->value.IsObject()) {
         rapidjson::StringBuffer buffer;
@@ -191,12 +212,40 @@ std::optional<JobRecord> parseRecord(const std::string& text)
 
 bool readFile(const fs::path& path, std::string& content)
 {
+#ifdef _WIN32
+    const HANDLE file = CreateFileW(native(path).c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 ||
+        static_cast<unsigned long long>(size.QuadPart) >
+            static_cast<unsigned long long>((std::numeric_limits<std::size_t>::max)())) {
+        CloseHandle(file);
+        return false;
+    }
+    content.resize(static_cast<std::size_t>(size.QuadPart));
+    std::size_t offset = 0;
+    while (offset < content.size()) {
+        const auto chunk = static_cast<DWORD>((std::min<std::size_t>)(content.size() - offset, 1u << 20));
+        DWORD read = 0;
+        if (!ReadFile(file, content.data() + offset, chunk, &read, nullptr) || read == 0) {
+            CloseHandle(file);
+            content.clear();
+            return false;
+        }
+        offset += read;
+    }
+    CloseHandle(file);
+    return true;
+#else
     std::ifstream input(native(path), std::ios::binary);
     if (!input) return false;
     std::ostringstream buffer;
     buffer << input.rdbuf();
     content = buffer.str();
     return static_cast<bool>(input) || input.eof();
+#endif
 }
 
 bool writeFileAtomic(const fs::path& path, const std::string& content)
@@ -580,23 +629,119 @@ bool IsRunning(const std::string& id)
 #endif
 }
 
+namespace {
+class ScopedJobLock
+{
+public:
+    ~ScopedJobLock() { Close(); }
+
+    bool Open(const fs::path& path, std::string& error)
+    {
+#ifdef _WIN32
+        _handle = CreateFileW(native(path).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (_handle == INVALID_HANDLE_VALUE) {
+            error = GetLastError() == ERROR_SHARING_VIOLATION ? "the job is running in another process"
+                : "cannot lock job state '" + utf8(path) + "'";
+            return false;
+        }
+#else
+        _descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (_descriptor < 0 || ::flock(_descriptor, LOCK_EX | LOCK_NB) != 0) {
+            error = errno == EWOULDBLOCK ? "the job is running in another process"
+                : "cannot lock job state '" + utf8(path) + "'";
+            Close();
+            return false;
+        }
+#endif
+        return true;
+    }
+
+    void Close()
+    {
+#ifdef _WIN32
+        if (_handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(_handle);
+            _handle = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (_descriptor >= 0) {
+            ::flock(_descriptor, LOCK_UN);
+            ::close(_descriptor);
+            _descriptor = -1;
+        }
+#endif
+    }
+
+private:
+#ifdef _WIN32
+    HANDLE _handle{ INVALID_HANDLE_VALUE };
+#else
+    int _descriptor{ -1 };
+#endif
+};
+
+bool removeRecordContents(const std::string& id, bool keepLock, std::string& error)
+{
+    const auto directory = jobDirectory(id);
+    std::error_code ec;
+    if (!keepLock) {
+        fs::remove_all(native(directory), ec);
+    }
+    else {
+        std::vector<fs::path> entries;
+        for (fs::directory_iterator entry(native(directory), ec), end; !ec && entry != end;
+             entry.increment(ec)) {
+            if (entry->path().filename() != "lock") entries.push_back(entry->path());
+        }
+        for (const auto& entry : entries) {
+            if (ec) break;
+            fs::remove_all(entry, ec);
+            if (ec) break;
+        }
+    }
+    if (ec) {
+        error = ec.message();
+        return false;
+    }
+    return true;
+}
+}
+
 bool RemoveRecord(const std::string& id, std::string& error)
 {
     if (!validId(id)) {
         error = "invalid job id";
         return false;
     }
-    if (IsRunning(id)) {
-        error = "the job is running in another process";
-        return false;
-    }
+    const auto record = LoadRecord(id);
+    const auto lockDirectory = record
+        ? JournalDirectory(record->operation, CommonUtils::path_from_utf8(record->output), id)
+        : jobDirectory(id);
     std::error_code ec;
-    fs::remove_all(jobDirectory(id), ec);
+    const bool hasLockDirectory = fs::is_directory(native(lockDirectory), ec);
+    if (ec == std::errc::no_such_file_or_directory) ec.clear();
+    if (hasLockDirectory && !ec) {
+        ScopedJobLock lock;
+        if (!lock.Open(lockDirectory / "lock", error)) return false;
+        if (!removeRecordContents(id, lockDirectory == jobDirectory(id), error)) return false;
+        lock.Close();
+        if (lockDirectory == jobDirectory(id)) {
+            fs::remove_all(native(jobDirectory(id)), ec);
+            if (ec) {
+                error = ec.message();
+                return false;
+            }
+        }
+        return true;
+    }
     if (ec) {
         error = ec.message();
         return false;
     }
-    return true;
+    fs::remove_all(native(jobDirectory(id)), ec);
+    if (ec) error = ec.message();
+    return !ec;
 }
 
 std::int64_t FileTimeValue(const fs::file_time_type& time)
@@ -614,29 +759,25 @@ JournalState LoadJournal(const std::string& id, bool includeScanRecords)
 {
     JournalState state;
     if (!validId(id)) return state;
-    std::ifstream input(native(journalDirectoryOf(id) / "journal.jsonl"), std::ios::binary);
-    if (!input) return state;
     struct Session {
         std::set<std::string> started;
         std::set<std::string> done;
         bool ended{ false };
     };
     std::vector<Session> sessions;
-    std::string line;
-    while (std::getline(input, line)) {
-        const bool last = input.peek() == std::char_traits<char>::eof();
+    const auto processLine = [&](std::string line, bool last) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         rapidjson::Document event;
         if (line.size() < 10 || line[8] != ' ' || line.substr(0, 8) != hex32(crc32(line.substr(9))) ||
             event.Parse(line.c_str() + 9).HasParseError() || !event.IsObject()) {
             // A torn final line is the expected result of a crash mid-append; earlier damage is skipped.
             if (last) state.tornTail = true;
-            continue;
+            return;
         }
         const auto type = stringMember(event, "e");
         if (type == "session") {
             sessions.emplace_back();
-            continue;
+            return;
         }
         if (sessions.empty()) sessions.emplace_back();
         auto& session = sessions.back();
@@ -668,7 +809,51 @@ JournalState LoadJournal(const std::string& id, bool includeScanRecords)
         else if (type == "end") {
             session.ended = true;
         }
+    };
+    std::optional<std::string> lastLine;
+#ifdef _WIN32
+    const auto path = native(journalDirectoryOf(id) / "journal.jsonl");
+    HANDLE input = CreateFileW(path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (input == INVALID_HANDLE_VALUE) return state;
+    std::string partial;
+    std::array<char, 65536> buffer{};
+    for (;;) {
+        DWORD read = 0;
+        if (!ReadFile(input, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr)) {
+            CloseHandle(input);
+            return {};
+        }
+        if (read == 0) break;
+        for (DWORD index = 0; index < read; ++index) {
+            if (buffer[index] != '\n') {
+                partial.push_back(buffer[index]);
+                continue;
+            }
+            if (lastLine) processLine(std::move(*lastLine), false);
+            lastLine = std::move(partial);
+            partial.clear();
+        }
     }
+    CloseHandle(input);
+    if (!partial.empty()) {
+        if (lastLine) processLine(std::move(*lastLine), false);
+        processLine(std::move(partial), true);
+    }
+    else if (lastLine) {
+        processLine(std::move(*lastLine), true);
+    }
+#else
+    std::ifstream input(native(journalDirectoryOf(id) / "journal.jsonl"), std::ios::binary);
+    if (!input) return state;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (lastLine) processLine(std::move(*lastLine), false);
+        lastLine = std::move(line);
+    }
+    if (lastLine) processLine(std::move(*lastLine), input.eof());
+#endif
     state.sessions = sessions.size();
     for (const auto& session : sessions) {
         if (!session.ended) ++state.interruptedSessions;
@@ -799,18 +984,18 @@ bool Journal::SessionStarted()
     return Append(event("session", { { "at", NowUtc() } }, { { "pid", pid } }));
 }
 
-void Journal::Started(const std::string& source) { Append(event("start", { { "s", source } })); }
+bool Journal::Started(const std::string& source) { return Append(event("start", { { "s", source } })); }
 
-void Journal::Installed(const std::string& target, const InstalledEntry& entry)
+bool Journal::Installed(const std::string& target, const InstalledEntry& entry)
 {
-    Append(event("installed", { { "t", target }, { "s", entry.source } },
+    return Append(event("installed", { { "t", target }, { "s", entry.source } },
         { { "size", static_cast<std::int64_t>(entry.size) }, { "mt", entry.modified },
           { "smt", entry.sourceModified } }));
 }
 
-void Journal::Failed(const std::string& source) { Append(event("failed", { { "s", source } })); }
+bool Journal::Failed(const std::string& source) { return Append(event("failed", { { "s", source } })); }
 
-void Journal::Scanned(const std::string& source, const std::string& record)
+bool Journal::Scanned(const std::string& source, const std::string& record)
 {
     rapidjson::StringBuffer buffer;
     rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
@@ -819,12 +1004,21 @@ void Journal::Scanned(const std::string& source, const std::string& record)
     writer.Key("s"); writer.String(source.c_str(), static_cast<rapidjson::SizeType>(source.size()));
     writer.Key("record"); writer.RawValue(record.c_str(), record.size(), rapidjson::kObjectType);
     writer.EndObject();
-    Append(buffer.GetString());
+    return Append(buffer.GetString());
 }
 
-void Journal::SessionEnded(const std::string& status)
+bool Journal::SessionEnded(const std::string& status)
 {
-    Append(event("end", { { "status", status }, { "at", NowUtc() } }));
+    return Append(event("end", { { "status", status }, { "at", NowUtc() } }));
+}
+
+void Journal::CloseFile()
+{
+    std::lock_guard lock(_mutex);
+    if (_file) {
+        std::fclose(_file);
+        _file = nullptr;
+    }
 }
 
 void Journal::Close()
@@ -847,14 +1041,10 @@ void Journal::Close()
 #endif
 }
 
-void JobRun::Abort()
+bool JobRun::Abort()
 {
-    if (!Active()) return;
-    std::error_code ec;
-    // Resumable only while the job's own state survives: the marker identity (convert/repair) or the scan checkpoint.
-    const auto evidence = _record.operation == "scan" ? ScanCheckpointDirectory(_record.id)
-        : CommonUtils::path_from_utf8(_record.output) / MarkerName(_record.operation) / runIdentityName;
-    Finished(fs::exists(native(evidence), ec) ? "failed" : "abandoned");
+    if (!Active()) return true;
+    return Finished("failed");
 }
 
 JobRun::~JobRun()
@@ -901,7 +1091,13 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
     if (!_journal.Open(binding.id, directory, error)) return false;
     std::lock_guard lock(_mutex);
     if (binding.resume) {
-        if (auto existing = LoadRecord(binding.id)) _record = std::move(*existing);
+        const auto existing = LoadRecord(binding.id);
+        if (!existing) {
+            error = "the job record was removed before resume acquired ownership";
+            _journal.Close();
+            return false;
+        }
+        _record = *existing;
     }
     _record.id = binding.id;
     _record.operation = operation;
@@ -909,6 +1105,7 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
     _record.output = utf8(output);
     if (!binding.invocation.empty()) _record.invocation = binding.invocation;
     if (!binding.fingerprint.empty()) _record.fingerprint = binding.fingerprint;
+    if (!binding.retryItems.empty()) _record.retryItems = binding.retryItems;
     if (_record.created.empty()) _record.created = NowUtc();
     _record.state = "running";
     _record.pauseReason.clear();
@@ -968,12 +1165,13 @@ bool JobRun::SaveLocked()
     return true;
 }
 
-bool JobRun::SetTotal(std::size_t total)
+bool JobRun::SetTotal(std::size_t total, std::optional<std::size_t> completed)
 {
     if (!Active()) return true;
     std::lock_guard lock(_mutex);
-    if (_record.total != total) {
+    if (_record.total != total || (completed && _record.completed != *completed)) {
         _record.total = total;
+        if (completed) _record.completed = *completed;
         if (!SaveLocked()) return false;
     }
     if (testHook("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_DISCOVERY")) {
@@ -1006,7 +1204,15 @@ void JobRun::Progress(const std::string& lastItem, bool failed)
     _record.lastItem = lastItem;
     ++_record.completed;
     ++_sessionItems;
-    if (failed) ++_record.failed;
+    if (failed) {
+        ++_record.failed;
+        if (std::ranges::find(_record.failedItems, lastItem) == _record.failedItems.end()) {
+            _record.failedItems.push_back(lastItem);
+        }
+    }
+    else {
+        std::erase(_record.failedItems, lastItem);
+    }
     if (steadySeconds() - _lastSave >= 5) SaveLocked();
     static const auto pauseAfter = testHook("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_ITEMS");
     static const auto exitAfter = testHook("AUDIOLIBRARYTOOLKIT_TEST_EXIT_AFTER_ITEMS");
@@ -1014,52 +1220,80 @@ void JobRun::Progress(const std::string& lastItem, bool failed)
     if (exitAfter && _sessionItems == exitAfter) std::_Exit(70);
 }
 
-void JobRun::Paused(const std::string& reason)
+bool JobRun::Paused(const std::string& reason)
 {
-    if (!Active()) return;
+    if (!Active()) return true;
     std::lock_guard lock(_mutex);
-    _journal.SessionEnded("paused");
+    if (!_journal.SessionEnded("paused")) return false;
     _record.state = "paused";
     _record.pauseReason = reason.empty() ? "user" : reason;
-    SaveLocked();
+    if (!SaveLocked()) return false;
     _journal.Close();
     _active = false;
+    return true;
 }
 
-void JobRun::ReleaseMarker()
+bool JobRun::Finished(const std::string& status)
 {
-    if (!Active() || _record.operation == "scan") return;
+    if (!Active()) return true;
     std::lock_guard lock(_mutex);
-    _journal.SessionEnded("completed");
-    _journal.Close();
-    RemoveMarkerJobFiles(CommonUtils::path_from_utf8(_record.output) / MarkerName(_record.operation));
-}
-
-void JobRun::Finished(const std::string& status)
-{
-    if (!Active()) return;
-    std::lock_guard lock(_mutex);
-    _active = false;
-    _journal.SessionEnded(status);
-    _journal.Close();
+    if (!_journal.SessionEnded(status)) return false;
     if (status == "failed-items" || status == "failed") {
         _record.state = status;
-        SaveLocked();
-        return;
+        if (!SaveLocked()) return false;
+        _journal.Close();
+        _active = false;
+        if (status == "failed-items" && _record.operation != "scan") {
+            RemoveMarkerJobFiles(CommonUtils::path_from_utf8(_record.output) / MarkerName(_record.operation));
+        }
+        return true;
     }
+    if (status != "completed" && status != "abandoned") {
+        _record.state = status;
+        if (!SaveLocked()) return false;
+        _journal.Close();
+        _active = false;
+        return true;
+    }
+
+    _journal.CloseFile();
     std::string error;
-    if (!RemoveRecord(_record.id, error)) {
-        spdlog::warn("Cannot remove finished job state '{}': {}", _record.id, error);
+    if (!removeRecordContents(_record.id, _record.operation == "scan", error)) {
+        spdlog::error("Cannot remove terminal job state '{}': {}", _record.id, error);
+        _record.state = "failed";
+        SaveLocked();
+        _journal.Close();
+        _active = false;
+        return false;
     }
-    if (status != "completed") return;
-    // A completed run supersedes earlier "retry failed" records of the same output.
+
     std::error_code ec;
-    const auto output = fs::weakly_canonical(CommonUtils::path_from_utf8(_record.output), ec);
-    for (const auto& other : ListRecords()) {
-        if (other.operation != _record.operation || other.status != "failed-items") continue;
-        const auto recorded = fs::weakly_canonical(CommonUtils::path_from_utf8(other.output), ec);
-        if (!ec && recorded == output) RemoveRecord(other.id, error);
+    if (status == "completed") {
+        // A completed run supersedes earlier failed-item records for the same output.
+        const auto output = fs::weakly_canonical(CommonUtils::path_from_utf8(_record.output), ec);
+        for (const auto& other : ListRecords()) {
+            if (other.operation != _record.operation || other.status != "failed-items") continue;
+            const auto recorded = fs::weakly_canonical(CommonUtils::path_from_utf8(other.output), ec);
+            if (!ec && recorded == output && !removeRecordContents(other.id, other.operation == "scan", error)) {
+                spdlog::warn("Cannot remove superseded failed job state '{}': {}", other.id, error);
+            }
+        }
     }
+    _journal.Close();
+    if (_record.operation == "scan") {
+        fs::remove_all(native(jobDirectory(_record.id)), ec);
+        if (ec) spdlog::warn("Cannot remove completed scan state '{}': {}", _record.id, ec.message());
+    }
+    else {
+        const auto marker = CommonUtils::path_from_utf8(_record.output) / MarkerName(_record.operation);
+        RemoveMarkerJobFiles(marker);
+        if (status == "abandoned") {
+            fs::remove(native(marker), ec);
+            if (ec) spdlog::warn("Cannot remove unused job marker '{}': {}", utf8(marker), ec.message());
+        }
+    }
+    _active = false;
+    return true;
 }
 
 }

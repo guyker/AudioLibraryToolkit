@@ -199,15 +199,27 @@ its request id, not a renderer-selected scope. Main writes the control line thro
 `WorkerRunControl`, or keeps it pending until the worker's `started` event. A `paused` completion is a distinct run state,
 not a failure or cancellation. False IPC results are reported rather than shown as accepted. Startup/progress events
 cannot overwrite a pending pause message; completion or failure clears the pending state. Restoring the policy
-defaults changes only its draft until Save.
+defaults changes only its draft until Save. Saving Library work writes only `pauseScope`; it does not reload backend
+configuration or reset backend-editor drafts or session-only FLAC overrides.
+For sequential multi-source runs, a pause request that arrives between a source completion and the next source start
+is retained and stops the batch at that boundary. The UI explains that unstarted sources need a new run because they
+are not part of the completed worker job.
 The **Unfinished work** panel lists `listUnfinishedWork` results (status, reason, item
 counts, suspects) and offers Resume (also skipping suspect files), Retry failed items, or Dismiss; Resume is hidden
 for running or stale jobs, and Retry is offered only for failed-items jobs. Older workers without the feature yield an
-empty list. Main holds an Electron `powerSaveBlocker` while any operation runs. The backend owns job state; the
+empty list. Jobs refresh when a backend executable/configuration connection changes, as well as at startup and after
+operations. Main holds an Electron `powerSaveBlocker` while any operation runs. The backend owns job state; the
 desktop stores no job state.
 The panel is hidden while an operation is active, including immediately after Resume or Retry. Completion or
 launch failure reveals it again if unfinished work remains. Scan entries explain that resume reloads saved
 results and repeats folder/track inventory before fetching unfinished or changed records.
+Before a window closes or the app quits during work, Desktop requests the saved pause policy when advertised and waits
+up to 20 seconds; if pausing is unsupported or the worker has not completed, it stops the worker and waits up to five
+more seconds. If ownership cannot be made safe within those bounds, the window stays open and reports the problem.
+A macOS window can be reopened; operation events target the current main renderer rather than a destroyed one.
+If Resume is rejected because output-shaping configuration changed, the unfinished-work panel offers a separate
+**Resume with current settings…** action. It requires confirmation before sending `acceptChanges`; the ordinary
+Resume path never accepts changed settings implicitly.
 Failed operations show an `OperationFailure` panel with validated backend diagnostics, full affected paths and known
 resolution steps instead of only a generic status. Older workers fall back to retained stderr/stdout; no log wording
 is parsed into an error code or recovery authorization. Startup/protocol failures keep their real message and raw

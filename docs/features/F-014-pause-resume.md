@@ -44,7 +44,10 @@ written to source libraries. Job state has two parts:
 - **Poison items.** Items that were active when two consecutive sessions stopped abnormally are listed as suspects.
   `--skip-suspect` (menu `SKIP`, desktop *Resume, skip problem files*) sets them aside.
 - **Retry failed only.** `jobs retry <id>` (menu `RETRY`, desktop *Retry failed files*) reruns only the failed items of
-  a job that finished with failed files, in update mode.
+  a job that finished with failed files, in update mode. The job record keeps the failed output-relative destination
+  identities; retry forces those destinations through conversion/replacement rather than letting update timestamps
+  skip them. A paused or interrupted retry retains its restricted target set. Older records without destination
+  identities are retained and fail safely instead of retrying the whole library.
 - **Dismiss.** `jobs dismiss <id>` forgets the registry entry only; partial output and its marker (with the job files
   inside it) are left untouched.
 - **Sleep prevention.** On Windows the system is kept awake while a job runs; the desktop client also blocks app
@@ -79,6 +82,11 @@ written to source libraries. Job state has two parts:
 - [ ] A scan paused during folder discovery is listed as resumable, stops before completing the folder walk, and
       resumes to a complete catalog; scan resume progress retains the scan stage weights.
 - [ ] A torn journal tail followed by another interruption preserves the new session and still resumes.
+- [ ] Resume rebuilds a corrupted required metadata sidecar instead of accepting it as a verified installed item.
+- [ ] Retry replaces a failed destination even when an existing file is newer than its source; only recorded failed
+      targets are retried, and the recovery record remains until the replacement run completes.
+- [ ] Repair can pause at preparation start, persists an unfinished job and marker, then resumes to the complete
+      repaired output.
 
 ## Known limitations
 - Duplicate detection and database import are not jobs; they are short or transactional and are rerun instead.

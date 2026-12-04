@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -80,6 +81,10 @@ struct Plan
     std::map<std::filesystem::path, RepairPcmProof> decoded;
     // Persistent pause/resume binding (F-014); empty id disables journaling.
     Jobs::JobBinding job;
+    std::unique_ptr<Jobs::JobRun> jobRun;
+    std::unique_ptr<Jobs::ScopedJobActivity> jobActivity;
+    bool markerPrepared{ false };
+    std::vector<std::filesystem::path> skippedSuspects;
     // Files verified as installed by an earlier session of the job (status "installed" before Execute).
     std::size_t resumedFiles{ 0 };
 };

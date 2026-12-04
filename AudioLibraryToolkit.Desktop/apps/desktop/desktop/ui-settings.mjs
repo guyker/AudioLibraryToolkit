@@ -11,3 +11,10 @@ export function normalizeDesktopSettings(value) {
   return { ...value, libraryPath: typeof value.libraryPath === "string" ? value.libraryPath : "",
     pauseScope: value.pauseScope ?? "album" };
 }
+
+export function updatePauseScope(settings, pauseScope) {
+  if (!["album", "item"].includes(pauseScope)) {
+    throw new TypeError("Pause policy must be album or item.");
+  }
+  return { ...normalizeDesktopSettings(settings), pauseScope };
+}

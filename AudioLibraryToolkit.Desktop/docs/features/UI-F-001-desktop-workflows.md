@@ -35,11 +35,19 @@ common options; conversion previews them all before confirmation, and changed ch
 Failure/cancellation stops the batch without starting remaining sources or rolling back completed outputs.
 Convert, repair and scan runs offer one **Pause** action. **Settings > Library work > Pause policy** saves album
 (default) or track scope, also used by resumed/retried runs. Restore defaults is draft-only until explicitly saved.
-The pending pause message survives progress events, and a rejected IPC request reports an error instead of pretending
-to pause. Paused and interrupted runs appear under
-**Unfinished work** with Resume, Resume skipping problem files, Retry failed items and Dismiss; pausing a multi-source
-batch does not start later sources. The panel hides during an active run and reappears if work remains after
-completion or launch failure. Scan entries explain the repeated inventory check and reuse of saved results.
+Saving the policy writes only that Desktop preference; it does not reload backend configuration or discard unsaved
+backend edits or session-only FLAC overrides. The pending pause message survives progress events, and a rejected IPC
+request reports an error instead of pretending to pause. A pause arriving between sequential sources prevents the
+next source from starting; the UI explains that unstarted sources need a new run because they have no worker job to
+resume. Paused and interrupted runs appear under **Unfinished work** with Resume, Resume skipping problem files,
+Retry failed items and Dismiss. Jobs refresh when the executable/configuration connection changes, as well as on
+startup and after an operation. The panel hides during an active run and reappears if work remains after completion
+or launch failure. Scan entries explain the repeated inventory check and reuse of saved results. If Resume reports
+that output-shaping settings changed, Desktop offers **Resume with current settings…** as a separate confirmed
+action; ordinary Resume never sends `acceptChanges` silently. Before a window closes or the app quits during work,
+Desktop requests the saved pause policy, waits up to 20 seconds, then stops the worker and waits up to five seconds
+if needed. If the operation cannot be made safe within those bounds, the window stays open. macOS can reopen the
+main window, and operation events target the current renderer.
 The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
 No audio is decoded, links are skipped, late results are discarded, and read errors are explicit instead of zero counts.
@@ -165,6 +173,15 @@ rather than an invented cause.
       real-backend checks preview, convert and scan two inactive configured sources without changing config/source audio.
 - [x] Worker-client tests parse `job`, `pauseRequested` and paused completions, filter unfinished-work records and
       deliver a pause control line only after `started`, keeping the paused result's `jobId`.
+- [x] A pause received at a source-completion boundary prevents the next batch source from starting
+      (`source-batch.test.mjs`).
+- [x] Saving Library work changes only the pause preference; UI smoke keeps backend drafts and session FLAC
+      overrides, and does not reload unfinished jobs as a side effect.
+- [x] Changing the backend connection refreshes unfinished work in the renderer UI smoke.
+- [x] Window-close shutdown waits for pause/stop completion within bounded intervals; lifecycle tests cover safe close
+      and macOS window recreation.
+- [x] A changed output-shaping configuration exposes a separately confirmed Resume path that sends `acceptChanges`;
+      the renderer helper and configuration UI smoke cover the detection and request.
 - [ ] Pausing a conversion shows Paused; after restarting the app, Unfinished work lists it and Resume completes it.
 - [ ] The real-executable `test:pause-ui` harness passes conversion/catalog Pause and Resume, forced-stop recovery,
       and saving the pause policy through the actual renderer/preload/main IPC path.

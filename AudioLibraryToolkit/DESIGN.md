@@ -846,7 +846,7 @@ into the existing group. Removed legacy argument strings are not runtime overrid
 | Audit report | `<library output>/conversion-audit.json` | `writeAudit` in `FolderConvert.cpp` |
 | Session log | `%LOCALAPPDATA%\AudioLibraryToolkit\logs\afc-<timestamp>_<pid>_<sequence>.log` (Windows); XDG/HOME state directory elsewhere | `RunLogging::Start` / `RunLogging::Finish` |
 | In-progress marker | `<library output>/.conversion-in-progress/` (directory) | `FolderConvert::ExecuteConversion` |
-| Job state | Registry: `%LOCALAPPDATA%\AudioLibraryToolkit\jobs\<id>\job.json` (Windows), `$XDG_STATE_HOME/AudioLibraryToolkit/jobs/<id>/` (else `~/.local/state/...`), or `AUDIOLIBRARYTOOLKIT_STATE_DIR`. Convert/repair: `run.json` (job identity), CRC-protected append-only `journal.jsonl` and `lock` inside the output's `.conversion-in-progress` / `.repair-in-progress` marker, removed before the marker on completion. Scan: journal, lock and batch checkpoints in the registry directory | `Jobs::JobRun`, `Jobs::Journal`, `Jobs::JournalDirectory` |
+| Job state | Registry: `%LOCALAPPDATA%\AudioLibraryToolkit\jobs\<id>\job.json` (Windows), `$XDG_STATE_HOME/AudioLibraryToolkit/jobs/<id>/` (else `~/.local/state/...`), or `AUDIOLIBRARYTOOLKIT_STATE_DIR`. Convert/repair: `run.json` (job identity), CRC-protected append-only `journal.jsonl` and `lock` inside the output's `.conversion-in-progress` / `.repair-in-progress` marker, removed before the marker on completion. Scan: journal, lock and batch checkpoints in the registry directory. Job records retain output-relative `failedItems` and `retryItems` identities for exact failed-target retry and recovery | `Jobs::JobRun`, `Jobs::Journal`, `Jobs::JournalDirectory` |
 | Repair reports | `repaired-metadata/<library>/repair-report.json` (default schema 2; non-default categories schema 3) and `repair-summary.html` alongside it | `AudioRepair::Execute` |
 | Album JSON | `OutDirectory/catalog-json/<name>/media_out_<name>[_<n>].json` (schema v2; see `docs/schemas/media-catalog-v2.schema.json`) | `AlbumCollection::SaveAlbumsToJSON` |
 | Scan manifest | `OutDirectory/catalog-json/<name>/scan-manifest.json` (schema v1; batch inventory, SHA-256 integrity and archive references) | `writeScanManifest` |
@@ -937,7 +937,11 @@ as usable audio metadata.
   (`job-state-write-failed`). Appends flush to the OS, not necessarily through a device's write cache.
   Resume keeps journaled installs whose output still matches and redoes the item active at the stop; items active
   during two consecutive abnormal stops become `suspects` that `--skip-suspect` sets aside. On Windows
-  `ScopedJobActivity` keeps the system awake.
+  `ScopedJobActivity` keeps the system awake. Repair registers its job before discovery/inspection so preparation can
+  pause; if destination preflight prevents execution, the unused job and marker are discarded. Conversion resume
+  verifies required metadata sidecars against the source before keeping a journaled destination. Failed conversion
+  records retain failed output-relative target identities; retry is restricted to that set and forces replacement,
+  and a paused retry persists its original restriction.
 - Worker mode reserves stdout for protocol events and redirects application console logs to stderr. The
   stdin reader is untied from application stdout while controls run concurrently with console capture; pause acceptance
   and application of the request share the completion lock so a late control cannot pause the next operation.

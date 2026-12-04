@@ -58,7 +58,6 @@ bool samePathComponent(const fs::path& left, const fs::path& right)
     return left == right;
 #endif
 }
-
 // Update mode: a destination is current when it is not older than its source. Rename-installed
 // outputs are always newer; copied companions may keep the source time, hence >=.
 bool isUpToDate(const fs::path& source, const fs::path& target, bool requireSameSize)
@@ -1159,6 +1158,15 @@ int FolderConvert::PrepareConversion(
     const auto isSuspect = [&](const fs::path& target) -> bool {
         return journal && options.job.skipSuspects && journal->suspects.contains(Jobs::ItemKey(outputRoot, target));
     };
+    const std::set<std::string> retryItems(options.job.retryItems.begin(), options.job.retryItems.end());
+    std::set<std::string> matchedRetryItems;
+    const auto selectRetryTarget = [&](const fs::path& target) {
+        if (retryItems.empty()) return true;
+        const auto key = Jobs::ItemKey(outputRoot, target);
+        if (!retryItems.contains(key)) return false;
+        matchedRetryItems.insert(key);
+        return true;
+    };
 
     ScopedPhaseProgress planning("Conversion planning",
         plan.directories.size() + audio.size() + companions.size(), "destinations", "", "conversion.planning");
@@ -1211,16 +1219,17 @@ int FolderConvert::PrepareConversion(
                 fs::path trackTarget = target.parent_path() /
                     CommonUtils::path_from_utf8(CueSheetParser::TrackFileStem(sheet, index));
                 trackTarget += AudioTargetExtension(options.target);
+                if (plan.playlists) playlistTracks[trackTarget.parent_path()].push_back({ source, trackTarget });
+                if (!selectRetryTarget(trackTarget)) continue;
                 bool existed = false;
                 if (!preflight(trackTarget, source, existed)) return -1;
-                if (plan.playlists) playlistTracks[trackTarget.parent_path()].push_back({ source, trackTarget });
-                bool replace = false;
+                bool replace = !retryItems.empty() && existed;
                 if (resuming && existed && journaled(source, trackTarget) && isUpToDate(cuePath, trackTarget, false)) {
                     ++plan.resumedInstalled;
                     plan.upToDateAudio.push_back(source);
                     continue;
                 }
-                if (plan.update && existed) {
+                if (plan.update && existed && retryItems.empty()) {
                     if (isUpToDate(source, trackTarget, false) && isUpToDate(cuePath, trackTarget, false)) {
                         plan.upToDateAudio.push_back(source);
                         continue;
@@ -1239,27 +1248,30 @@ int FolderConvert::PrepareConversion(
         }
         const bool wantsSidecar = options.sidecarFormat != MetadataSidecarFormat::None &&
             FlacMetadata::AppliesTo(source, options);
+        if (plan.playlists) playlistTracks[target.parent_path()].push_back({ source, target });
+        if (!selectRetryTarget(target)) continue;
         bool targetExisted = false, sidecarExisted = false;
         if (!preflight(target, source, targetExisted) ||
             (wantsSidecar && !preflight(FlacMetadata::SidecarPath(target, options.sidecarFormat), source, sidecarExisted))) {
             return -1;
         }
-        if (plan.playlists) playlistTracks[target.parent_path()].push_back({ source, target });
+        const auto sidecarPath = FlacMetadata::SidecarPath(target, options.sidecarFormat);
+        const bool sidecarVerified = !wantsSidecar ||
+            (sidecarExisted && FlacMetadata::Verify(source, sidecarPath, options.sidecarFormat));
         const auto embedded = embeddedCues.find(source);
         const fs::path embeddedCue = embedded == embeddedCues.end() ? fs::path{} : embedded->second;
-        bool replace = false;
+        bool replace = !retryItems.empty() && (targetExisted || sidecarExisted);
         if (resuming && targetExisted && journaled(source, target) &&
             (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
-            (!wantsSidecar || sidecarExisted)) {
+            sidecarVerified) {
             ++plan.resumedInstalled;
             plan.upToDateAudio.push_back(source);
             continue;
         }
-        if (plan.update && (targetExisted || sidecarExisted)) {
+        if (plan.update && retryItems.empty() && (targetExisted || sidecarExisted)) {
             const bool current = targetExisted && isUpToDate(source, target, false) &&
                 (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
-                (!wantsSidecar || (sidecarExisted &&
-                    isUpToDate(source, FlacMetadata::SidecarPath(target, options.sidecarFormat), false)));
+                sidecarVerified && (!wantsSidecar || isUpToDate(source, sidecarPath, false));
             if (current) {
                 plan.upToDateAudio.push_back(source);
                 continue;
@@ -1302,19 +1314,20 @@ int FolderConvert::PrepareConversion(
             return -1;
         }
         const auto target = outputRoot / relative;
+        const bool lossyCopy = lossyCopySources.contains(entry.path());
+        if (lossyCopy && plan.playlists) playlistTracks[target.parent_path()].push_back({ entry.path(), target });
+        if (!selectRetryTarget(target)) continue;
         bool targetExisted = false;
         if (!preflight(target, entry.path(), targetExisted)) {
             return -1;
         }
-        const bool lossyCopy = lossyCopySources.contains(entry.path());
-        if (lossyCopy && plan.playlists) playlistTracks[target.parent_path()].push_back({ entry.path(), target });
-        bool replace = false;
+        bool replace = !retryItems.empty() && targetExisted;
         if (resuming && targetExisted && journaled(entry.path(), target)) {
             ++plan.resumedInstalled;
             plan.upToDateCompanions.push_back(entry.path());
             continue;
         }
-        if (plan.update && targetExisted) {
+        if (plan.update && targetExisted && retryItems.empty()) {
             if (isUpToDate(entry.path(), target, true)) {
                 plan.upToDateCompanions.push_back(entry.path());
                 continue;
@@ -1334,6 +1347,7 @@ int FolderConvert::PrepareConversion(
         if (name.empty()) name = "playlist";
         fs::path target = folder / name;
         target += ".m3u8";
+        if (!selectRetryTarget(target)) continue;
         const auto canonicalTarget = fs::weakly_canonical(target, ec);
         if (ec) {
             spdlog::error("Cannot resolve playlist destination: {}", CommonUtils::path_to_utf8(target));
@@ -1348,8 +1362,8 @@ int FolderConvert::PrepareConversion(
         const fs::path sourceFolder = relativeFolder == "." ? inputRoot : inputRoot / relativeFolder;
         bool existed = false;
         if (!preflight(target, sourceFolder, existed)) return -1;
-        bool replace = false;
-        if ((plan.update || resuming) && existed) {
+        bool replace = !retryItems.empty() && existed;
+        if ((plan.update || resuming) && existed && retryItems.empty()) {
             std::ifstream current(target, std::ios::binary);
             const std::string contents{ std::istreambuf_iterator<char>(current), std::istreambuf_iterator<char>() };
             if (current.is_open() && contents == playlistText(tracks, {})) {
@@ -1360,6 +1374,15 @@ int FolderConvert::PrepareConversion(
         }
         plan.playlistFiles.push_back({ { sourceFolder, target,
             makeTemporaryOutputPath(target, ++nextTemporaryId), replace }, std::move(tracks) });
+    }
+    if (matchedRetryItems.size() != retryItems.size()) {
+        for (const auto& item : retryItems) {
+            if (!matchedRetryItems.contains(item)) {
+                spdlog::error("Cannot retry recorded failed destination '{}': it no longer maps to a source item.",
+                    item);
+            }
+        }
+        return -1;
     }
     planning.Finish();
     return 0;
@@ -1467,12 +1490,17 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 markerPresent = fs::exists(outputPath(markerFilename), ec) && !ec;
             }
             else {
-                jobRun.ReleaseMarker();
+                const bool failedItems = failedFiles > 0 || !plan.skippedSuspects.empty();
+                if (!jobRun.Finished(failedItems ? "failed-items" : "completed")) {
+                    spdlog::error("Cannot persist terminal job state; retaining the conversion marker and outputs.");
+                    writeAudit(plan, outputPath("."), actualOutput, files, "IO");
+                    if (localProgress) localProgress->Finish(false);
+                    return -1;
+                }
                 if (fs::remove(outputPath(markerFilename), ec) && !ec) {
                     overallProgress->SetDetail({});
                     if (progress) progress->failed += failedFiles + plan.skippedSuspects.size();
-                    if (failedFiles > 0 || !plan.skippedSuspects.empty()) {
-                        jobRun.Finished("failed-items");
+                    if (failedItems) {
                         // The output is consistent: every installed file is verified and failures are
                         // listed in the audit. An update run can retry them, so the folder keeps its name.
                         if (localProgress) localProgress->Finish(false);
@@ -1491,7 +1519,6 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                         }
                         return 1;
                     }
-                    jobRun.Finished("completed");
                     if (localProgress) localProgress->Finish();
                     spdlog::info("Conversion completed: {} audio files converted, {} companion files copied; output '{}'; audit '{}'.",
                         plan.audio.size(), plan.companions.size(),
@@ -1562,7 +1589,10 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     const auto pause = [&]() {
         const auto reason = Jobs::PauseController::Reason();
         writeAudit(plan, outputPath("."), actualOutput, files, std::string(pausedAuditType));
-        jobRun.Paused(reason);
+        if (!jobRun.Paused(reason)) {
+            spdlog::error("Cannot persist paused job state; the output marker is retained for recovery.");
+            return -1;
+        }
         if (progress) progress->failed += failedFiles;
         overallProgress->SetDetail({});
         if (localProgress) localProgress->Finish(false);

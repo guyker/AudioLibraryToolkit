@@ -3,7 +3,8 @@ id: UI-K-007
 kind: trap
 title: "Hold a pause requested before the worker's started event and send it on started"
 area: ["Worker Client"]
-status: active
+status: superseded
+superseded_by: UI-K-008
 created: 2026-12-03
 reviewed: 2026-12-03
 cites:
