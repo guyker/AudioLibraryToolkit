@@ -222,6 +222,17 @@ void checkStructuredProgress()
         RunLogging::PhaseProgress discovery("Discovery", std::nullopt, "entries", "", "scan.discovery");
         require(events.back().overallFraction == 0 && !events.back().total && events.back().sequence == 1,
             "A new request retained old progress or invented a discovery denominator.");
+        discovery.SetEstimatedFraction(.5);
+        discovery.SetEstimatedFraction(.2);
+        {
+            std::unique_lock lock(mutex);
+            require(wake.wait_for(lock, std::chrono::seconds(3), [&] {
+                return events.back().estimatedFraction == .5;
+            }), "A layout estimate was not reported or regressed.");
+            require(!events.back().total && events.back().overallFraction > .024 &&
+                events.back().overallFraction < .026,
+                "A discovery estimate did not advance its weighted budget without inventing a total.");
+        }
         discovery.Finish();
     }
     {

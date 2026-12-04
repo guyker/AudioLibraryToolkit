@@ -666,6 +666,9 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
                 if (progress.total) writer.Uint64(*progress.total); else writer.Null();
                 writer.Key("etaMs");
                 if (progress.etaMs) writer.Uint64(*progress.etaMs); else writer.Null();
+                if (progress.estimatedFraction) {
+                    writer.Key("estimatedFraction"); writer.Double(*progress.estimatedFraction);
+                }
                 writer.Key("overallFraction"); writer.Double(progress.overallFraction);
                 if (progress.item) {
                     const auto& item = *progress.item;

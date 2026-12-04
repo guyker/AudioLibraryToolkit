@@ -22,8 +22,10 @@ export function progressPresentation(progress, state, message, operation, elapse
     : progress ? Math.floor(progress.overallFraction * 100 + Number.EPSILON * 100) : structuredAvailable ? 0 : null;
   const pausePending = running && typeof message === "string" &&
     (message.startsWith("Pausing") || message.startsWith("Pause queued"));
+  const estimated = running && progress?.total === null && Number.isFinite(progress?.estimatedFraction);
   const summary = pausePending ? message : running && progress
-    ? `${progress.label}: ${progress.completed}${progress.total === null ? "" : `/${progress.total}`} ${progress.unit}`
+    ? `${progress.label}: ${progress.completed}${progress.total === null ? "" : `/${progress.total}`} ${progress.unit}` +
+      (estimated ? ` (~${Math.floor(progress.estimatedFraction * 100)}% estimated)` : "")
     : message;
   const item = running ? progress?.item : undefined;
   const conversionExecution = progress?.phase === "conversion.execution";
@@ -49,6 +51,6 @@ export function progressPresentation(progress, state, message, operation, elapse
       !conversionExecution && progress.detail].filter(Boolean).join(" | ") : detail,
     elapsed: formatProgressTime(elapsedMs),
     eta: running && progress?.etaMs !== null && progress?.etaMs !== undefined
-      ? formatProgressTime(progress.etaMs) : null,
+      ? `${estimated ? "~" : ""}${formatProgressTime(progress.etaMs)}` : null,
   };
 }

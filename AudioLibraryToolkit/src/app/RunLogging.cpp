@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
@@ -356,7 +357,8 @@ void emitProgressEvent(std::string message, RunLogging::ProgressSnapshot snapsho
         snapshot.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - operationProgressStarted).count();
         double fraction = snapshot.total && *snapshot.total > 0
-            ? static_cast<double>(snapshot.completed) / *snapshot.total : 0;
+            ? static_cast<double>(snapshot.completed) / *snapshot.total
+            : snapshot.estimatedFraction.value_or(0);
         if (snapshot.phase == "conversion.execution" && snapshot.total && *snapshot.total > 0 &&
             snapshot.item && snapshot.item->fraction) {
             fraction = (snapshot.completed + .8 * *snapshot.item->fraction) / *snapshot.total;
@@ -616,6 +618,15 @@ void RunLogging::PhaseProgress::SetDetail(std::string detail)
     _wake.notify_all();
 }
 
+void RunLogging::PhaseProgress::SetEstimatedFraction(double fraction)
+{
+    if (_total || !std::isfinite(fraction)) return;
+    fraction = std::clamp(fraction, 0.0, 1.0);
+    auto current = _estimate.load(std::memory_order_relaxed);
+    while (fraction > current &&
+        !_estimate.compare_exchange_weak(current, fraction, std::memory_order_relaxed)) {}
+}
+
 void RunLogging::PhaseProgress::SetItem(ProgressItem item)
 {
     std::lock_guard lock(_detailMutex);
@@ -649,6 +660,13 @@ void RunLogging::PhaseProgress::Emit(std::string state) const
     if (_total && snapshot.completed > 0 && snapshot.completed < *_total && snapshot.phaseElapsedMs >= 5000) {
         snapshot.etaMs = static_cast<std::uint64_t>(
             static_cast<long double>(snapshot.phaseElapsedMs) * (*_total - snapshot.completed) / snapshot.completed);
+    }
+    if (const auto estimate = _estimate.load(std::memory_order_relaxed); !_total && estimate >= 0) {
+        snapshot.estimatedFraction = estimate;
+        if (estimate > 0 && estimate < 1 && snapshot.phaseElapsedMs >= 5000) {
+            snapshot.etaMs = static_cast<std::uint64_t>(
+                static_cast<long double>(snapshot.phaseElapsedMs) * (1 - estimate) / estimate);
+        }
     }
     {
         std::lock_guard lock(_detailMutex);
@@ -687,11 +705,13 @@ std::string RunLogging::PhaseProgress::Message() const
     std::string message = _label + ": " + std::to_string(count);
     if (_total) message += "/" + std::to_string(*_total);
     message += " " + _unit;
+    const auto estimate = _estimate.load(std::memory_order_relaxed);
     if (_total) {
         const auto percent = *_total == 0 ? 100 :
             static_cast<unsigned>(static_cast<long double>((std::min)(count, *_total)) * 100 / *_total);
         message += " (" + std::to_string(percent) + "%)";
     }
+    else if (estimate >= 0 && !_finished) message += " (~" + std::to_string(static_cast<unsigned>(estimate * 100)) + "% estimated)";
     else message += " (total unknown)";
     if (!_secondaryUnit.empty()) {
         message += ", " + std::to_string(_secondary.load(std::memory_order_relaxed)) + " " + _secondaryUnit;
@@ -710,6 +730,9 @@ std::string RunLogging::PhaseProgress::Message() const
         const auto remaining = static_cast<long long>(
             static_cast<long double>(elapsed) * (*_total - count) / count);
         message += ", ETA " + formatElapsed(remaining);
+    }
+    else if (!_total && estimate > 0 && estimate < 1 && elapsed >= 5) {
+        message += ", ~ETA " + formatElapsed(static_cast<long long>(elapsed * (1 - estimate) / estimate));
     }
     return message;
 }

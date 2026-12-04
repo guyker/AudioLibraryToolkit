@@ -38,6 +38,8 @@ namespace RunLogging
         std::size_t completed{};
         std::optional<std::size_t> total;
         std::optional<std::uint64_t> etaMs;
+        // Layout-based stage estimate in [0,1] for stages whose total is unknown.
+        std::optional<double> estimatedFraction;
         double overallFraction{};
         std::optional<ProgressItem> item;
     };
@@ -63,7 +65,7 @@ namespace RunLogging
 
     // Phase progress: redraws one interactive line every second or when detail changes,
     // logs a snapshot every five seconds when redirected, and logs a final line. Counters are thread-safe.
-    // Message: "<label>: <count>[/<total>] <unit> (<percent>% | total unknown)[, <n> <secondaryUnit>][ | detail], <elapsed>[, ETA]".
+    // Message: "<label>: <count>[/<total>] <unit> (<percent>% | ~<percent>% estimated | total unknown)[, <n> <secondaryUnit>][ | detail], <elapsed>[, [~]ETA]".
     class PhaseProgress
     {
     public:
@@ -75,6 +77,8 @@ namespace RunLogging
 
         void Advance(std::size_t count = 1) { _completed.fetch_add(count, std::memory_order_relaxed); }
         void AdvanceSecondary(std::size_t count = 1) { _secondary.fetch_add(count, std::memory_order_relaxed); }
+        // Only used while the total is unknown; values are clamped to [0,1] and never decrease.
+        void SetEstimatedFraction(double fraction);
         void SetDetail(std::string detail);
         void SetItem(ProgressItem item);
         // For parallel workers: an item reporting a fraction stays displayed while its updates
@@ -95,6 +99,7 @@ namespace RunLogging
         std::string _secondaryUnit;
         std::atomic_size_t _completed{ 0 };
         std::atomic_size_t _secondary{ 0 };
+        std::atomic<double> _estimate{ -1.0 };
         std::chrono::steady_clock::time_point _started{ std::chrono::steady_clock::now() };
         bool _finished = false;
         std::mutex _mutex;

@@ -186,7 +186,8 @@ do not extract counts or percentages from `message`. Configuration requests need
 | `state` | `running`, `finished` or `stopped`; finishing a stage is not whole-operation success |
 | `completed`, `total` | Nonnegative processed-work count and known total, or `null` when unknown |
 | `elapsedMs`, `phaseElapsedMs` | Request and stage elapsed milliseconds; elapsed time does not advance counters |
-| `etaMs` | Current-stage count-based estimate, or `null`; available after five seconds with nonzero completed work and known remaining work |
+| `etaMs` | Current-stage estimate, or `null`; available after five seconds with nonzero completed work and known remaining work, or (unknown total) a nonzero `estimatedFraction` below 1 |
+| `estimatedFraction` | Optional, only while `total` is `null`: monotonic coarse layout estimate in `[0,1]` (scan discovery: share of sibling library folders entered; not a count). Absent when no estimate exists |
 | `overallFraction` | Monotonic weighted-stage **estimate** in `[0, 0.99]`, not a measured time/completion percentage |
 | `item` | Optional `{path, stage, index?, total?, fraction?}`; the fraction is measured encoding work, or repair strict-decode input bytes, in `[0,1]`, not installation |
 

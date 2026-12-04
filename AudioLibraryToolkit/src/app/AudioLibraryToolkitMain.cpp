@@ -1145,6 +1145,7 @@ std::map<std::string, MediaRecord> loadCatalogCache(
     const auto normalizedRoot = fs::absolute(libraryRoot).lexically_normal();
     AlbumCollection collection;
     auto allAlbums = std::make_shared<DirectoryContentEntryList>();
+    RunLogging::PhaseProgress reading("Reading previous catalog", files.size(), "files", "", "scan.preparation");
     for (const auto& file : files) {
         const auto albums = collection.LoadAlbumsFromJSON(file);
         if (!albums) {
@@ -1153,7 +1154,9 @@ std::map<std::string, MediaRecord> loadCatalogCache(
             return {};
         }
         allAlbums->insert(allAlbums->end(), albums->begin(), albums->end());
+        reading.Advance();
     }
+    reading.Finish();
     if (!validateScanManifest(cacheDirectory, files, allAlbums.get())) {
         spdlog::warn("Ignoring the incremental metadata cache because its scan manifest is incomplete.");
         return {};

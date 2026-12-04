@@ -40,6 +40,14 @@ test("unknown totals and verification do not invent an ETA", () => {
   assert.equal(display.elapsed, "1m 5s");
 });
 
+test("unknown-total stages show a labelled layout estimate and approximate ETA", () => {
+  const display = progressPresentation({ ...progress, phase: "scan.discovery", label: "Scan discovery",
+    unit: "entries", total: null, completed: 52000, estimatedFraction: .4, etaMs: 90000, item: undefined },
+  "running", "", "Scan", 60000, true);
+  assert.equal(display.summary, "Scan discovery: 52000 entries (~40% estimated)");
+  assert.equal(display.eta, "~1m 30s");
+});
+
 test("legacy messages never become percentages, and terminal errors preserve their full text", () => {
   const legacy = progressPresentation(null, "running", "Processing (50%)", "Scan", 1000, false);
   assert.equal(legacy.percent, null);

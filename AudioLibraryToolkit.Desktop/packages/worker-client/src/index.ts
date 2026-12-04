@@ -235,6 +235,8 @@ export interface WorkerProgressSnapshot {
   completed: number;
   total: number | null;
   etaMs: number | null;
+  /** Layout-based stage estimate in [0,1] when `total` is unknown; `etaMs` is then estimate-based. */
+  estimatedFraction?: number;
   overallFraction: number;
   item?: {
     path: string;
@@ -357,6 +359,7 @@ function isProgress(value: unknown): value is WorkerProgressSnapshot {
       !["phaseId", "sequence", "elapsedMs", "phaseElapsedMs", "completed"].every((key) => isCount(value[key])) ||
       value.phaseId === 0 || value.sequence === 0 ||
       !isFraction(value.overallFraction) ||
+      (value.estimatedFraction !== undefined && !isFraction(value.estimatedFraction)) ||
       (value.total !== null && !isCount(value.total)) ||
       (value.etaMs !== null && !isCount(value.etaMs))) return false;
   if (typeof value.total === "number" && typeof value.completed === "number" &&

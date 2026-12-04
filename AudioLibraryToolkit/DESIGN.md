@@ -137,8 +137,11 @@ Workers advertise `progress.structured.v1` and attach typed snapshots to the exi
 v1 or removing informational messages. `RunLogging::ConfigureOperationProgress` resets request-local sequence, stage
 instances and weighted estimation; `PhaseProgress` supplies measured counters, phase timing, optional item detail and
 final stage states. The public protocol owns fields and fixed stage budgets. Estimates are monotonic and capped below
-100% until authoritative request success; elapsed time alone never advances them. Unknown work stays unknown, and
-nested-stage heartbeats cannot overwrite a newer active stage. These are client-neutral observations, not new safety,
+100% until authoritative request success; elapsed time alone never advances them. Unknown work stays unknown: no
+counting pre-pass is added. An unknown-total stage may report a separate monotonic `estimatedFraction` from layout
+already being walked (`AlbumCollection.cpp#DiscoveryEstimate`: sibling folders entered under the library root or its
+single-folder chain), which advances its weighted budget and a `~` ETA without inventing a total. Nested-stage
+heartbeats cannot overwrite a newer active stage. These are client-neutral observations, not new safety,
 transaction, audio or matching policies.
 
 All worker operations are application capabilities independent of any client implementation. The native build,

@@ -10,7 +10,10 @@ platform-specific location is unavailable. The console remains concise: informat
 source album folder during FLAC conversion), completion, application warnings, and errors; per-file details and
 expected generated-field normalization are reserved for the session log. Redirected output contains no animated
 progress control sequences. Scan folder discovery and track collection report counts, discovered folders/albums,
-elapsed time and (for track collection) an ETA on one updating line, with periodic snapshots when redirected; scan
+elapsed time and (for track collection) an ETA on one updating line, with periodic snapshots when redirected. Folder
+discovery has no counting pre-pass; it shows a coarse `~N% estimated` and `~` ETA from the share of sibling library
+folders already entered (descending through single-folder roots). Reading a previous catalog shows files read of
+the known JSON file count. Scan
 metadata progress spans all batches of a library on one updating line. Intermediate metadata batches do not
 print completion lines; only the final metadata batch logs completion, separate from catalog installation.
 Conversion uses the same updating-line mechanism for overall installed-file progress across libraries and the

@@ -170,7 +170,9 @@ test("validates structured progress without interpreting informational text", ()
   }));
   assert.deepEqual(parse(progress).progress, progress);
   assert.equal(parse({ ...progress, total: null }).progress.total, null);
+  assert.equal(parse({ ...progress, total: null, estimatedFraction: .4 }).progress.estimatedFraction, .4);
   for (const invalid of [
+    { ...progress, estimatedFraction: 1.5 }, { ...progress, estimatedFraction: "x" },
     null, [], { ...progress, completed: -1 }, { ...progress, completed: 11 },
     { ...progress, overallFraction: 1.1 }, { ...progress, overallFraction: null },
     { ...progress, sequence: 0 }, { ...progress, elapsedMs: 1.5 },

@@ -223,7 +223,7 @@ rather than an invented cause.
 - [ ] Stopping/failed work never displays unverified success or promises rollback.
 - [x] No docked console; the fixed two-row status strip shows structured progress, **View logs** and **Stop worker**.
 - [x] Presentation/protocol tests cover measured counts, unknown totals, legacy fallback, filename/full path,
-      phase ETA and failure/cancellation without simulated progress; conversion fractions never produce a second bar,
+      phase ETA, coarse unknown-total estimates (`~N% estimated`, `~` ETA) and failure/cancellation without simulated progress; conversion fractions never produce a second bar,
       while long repair items display a measured fraction.
 - [x] **View logs** opens an overlay (Escape/backdrop close, copy, follow latest); **Open in new window** shows the same
       operation log in a single auxiliary window that closes with the main window. Logs never open automatically.

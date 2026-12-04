@@ -327,6 +327,42 @@ void validateAlbumTags(TrackInfoList& tracks)
     }
 }
 
+// Estimates discovery progress from the library layout without another traversal: one listing of the root
+// (plus a few when the root holds a single folder) gives the sibling folders the walk will enter in turn.
+struct DiscoveryEstimate
+{
+    int depth = -1;
+    std::size_t total = 0, started = 0;
+
+    DiscoveryEstimate(const fs::path& root, int maxDepth)
+    {
+        fs::path base = root;
+        for (int level = 0; level < 4 && level < maxDepth; ++level) {
+            std::size_t folders = 0;
+            fs::path only;
+            std::error_code ec;
+            for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code typeError;
+                if (it->is_directory(typeError) && !PlatformUtils::IsLinkOrReparsePoint(it->path())) {
+                    if (++folders == 1) only = it->path();
+                }
+            }
+            if (ec || folders == 0) return;
+            depth = level;
+            total = folders;
+            if (folders > 1) return;
+            base = only;
+        }
+    }
+
+    // Returns the estimated completed fraction after the walk enters a directory at iterator depth `entryDepth`.
+    std::optional<double> Enter(int entryDepth)
+    {
+        if (entryDepth != depth || total == 0) return std::nullopt;
+        return static_cast<double>((std::min)(started++, total)) / total;
+    }
+};
+
 }
 
 
@@ -357,6 +393,8 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
         RunLogging::PhaseProgress discovery(resuming ? "Checking folders for resume" : "Scan discovery",
             std::nullopt, "entries", "folders", "scan.discovery");
         const int maxDepth = AppSettingsJson::AppSetting()->RecursionDirectorySearchDepth;
+        DiscoveryEstimate estimate(albumCollectionDirPath, maxDepth);
+        if (estimate.total != 0) discovery.SetEstimatedFraction(0);
         for (auto it = fs::recursive_directory_iterator(albumCollectionDirPath);
             it != fs::recursive_directory_iterator(); ++it) {
             if (shouldStop && shouldStop()) {
@@ -384,6 +422,7 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
             }
             albumMap[entry.path()];
             discovery.AdvanceSecondary();
+            if (const auto fraction = estimate.Enter(it.depth())) discovery.SetEstimatedFraction(*fraction);
         }
         discovery.Finish();
     }
