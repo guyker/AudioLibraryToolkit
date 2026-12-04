@@ -1520,7 +1520,7 @@ export function App() {
           </div>
         </header>
 
-        {(unfinishedWork.length > 0 || unfinishedMessage) && (
+        {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage) && (
           <section className="unfinished-work" aria-label="Unfinished work">
             <div className="unfinished-head">
               <strong>Unfinished work</strong>
@@ -1534,6 +1534,9 @@ export function App() {
                     <strong>{operationInfo[work.operation as WorkerOperation]?.title ?? work.operation}</strong>
                     <span title={work.input}>{work.input}</span>
                     <span>{describeUnfinishedWork(work)}{work.updated ? ` Last saved ${work.updated}.` : ""}</span>
+                    {work.operation === "scan" && (
+                      <span>Resume reloads saved results and checks the folder and track inventory again, then fetches only unfinished or changed records.</span>
+                    )}
                     {work.lastItem && work.status !== "failed-items" && (
                       <span title={work.lastItem}>Will restart at: {work.lastItem}</span>
                     )}

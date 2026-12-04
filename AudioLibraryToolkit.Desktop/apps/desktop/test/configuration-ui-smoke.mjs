@@ -65,6 +65,7 @@ function installBridge(profiles, repeatedSources = false) {
       return structuredClone(settings);
     },
     pauseOperation: async () => window.pauseAccepted !== false,
+    listUnfinishedWork: async () => structuredClone(window.unfinishedJobs ?? []),
     getDuplicateSelectionProfiles: async () => {
       const edited = structuredClone(profiles);
       edited.profiles[0].scoreMargin = 15;
@@ -110,6 +111,7 @@ function installBridge(profiles, repeatedSources = false) {
     onOperationError: () => () => {},
     onOperationResult: (handler) => { operationResult = handler; return () => {}; },
     startOperation: async (request) => {
+      if (window.rejectStartOperation) throw Error("Fixture worker launch failed");
       window.operation = request;
       window.operations.push(request);
       window.emitEvent = (event) => operationEvent({ requestId: request.requestId, event });
@@ -230,8 +232,24 @@ async function exercisePauseSettings() {
   window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
   await new Promise((resolve) => setTimeout(resolve, 10));
   const previewNotPausable = !button("Pause");
+  window.unfinishedJobs = [{ jobId: "scan-fixture", operation: "scan", status: "paused", state: "paused",
+    input: "C:\\fixture\\First", output: "C:\\generated-output", created: "", updated: "", pauseReason: "user",
+    lastItem: "", pid: 0, sessions: 1, total: 12, completed: 5, failed: 0, suspects: [], invocation: {} }];
   window.completeOperation();
-  return { draftOnly, singlePause, savedTrackPolicy, rejectionIsExplicit, pendingSurvivesProgress, previewNotPausable };
+  await until(() => button("Resume"));
+  const scanResumeExplained = document.body.innerText.includes("checks the folder and track inventory again");
+  button("Resume").click();
+  await until(() => window.operation.operation === "resume" &&
+    !document.querySelector('[aria-label="Unfinished work"]'));
+  const hiddenDuringResume = !document.querySelector('[aria-label="Unfinished work"]');
+  window.completeOperation();
+  await until(() => button("Resume"));
+  window.rejectStartOperation = true;
+  button("Resume").click();
+  await until(() => document.body.innerText.includes("Fixture worker launch failed") && button("Resume"));
+  const restoredAfterLaunchFailure = !!document.querySelector('[aria-label="Unfinished work"]');
+  return { draftOnly, singlePause, savedTrackPolicy, rejectionIsExplicit, pendingSurvivesProgress, previewNotPausable,
+    scanResumeExplained, hiddenDuringResume, restoredAfterLaunchFailure };
 }
 
 function assertSettingsTabsFit(layout) {

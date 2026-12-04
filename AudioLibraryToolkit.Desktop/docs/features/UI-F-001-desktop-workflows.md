@@ -38,7 +38,9 @@ Convert, repair and scan runs offer one **Pause** action. **Settings > Library w
 The pending pause message survives progress events, and a rejected IPC request reports an error instead of pretending
 to pause. Paused and interrupted runs appear under
 **Unfinished work** with Resume, Resume skipping problem files, Retry failed items and Dismiss; pausing a multi-source
-batch does not start later sources. The computer is kept awake while an operation runs.
+batch does not start later sources. The panel hides during an active run and reappears if work remains after
+completion or launch failure. Scan entries explain the repeated inventory check and reuse of saved results.
+The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
 No audio is decoded, links are skipped, late results are discarded, and read errors are explicit instead of zero counts.
 Convert audio offers **Existing output files** (stop before writing, update - keep current files and convert new

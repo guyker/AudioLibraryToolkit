@@ -205,6 +205,9 @@ counts, suspects) and offers Resume (also skipping suspect files), Retry failed 
 for running or stale jobs, and Retry is offered only for failed-items jobs. Older workers without the feature yield an
 empty list. Main holds an Electron `powerSaveBlocker` while any operation runs. The backend owns job state; the
 desktop stores no job state.
+The panel is hidden while an operation is active, including immediately after Resume or Retry. Completion or
+launch failure reveals it again if unfinished work remains. Scan entries explain that resume reloads saved
+results and repeats folder/track inventory before fetching unfinished or changed records.
 Failed operations show an `OperationFailure` panel with validated backend diagnostics, full affected paths and known
 resolution steps instead of only a generic status. Older workers fall back to retained stderr/stdout; no log wording
 is parsed into an error code or recovery authorization. Startup/protocol failures keep their real message and raw
