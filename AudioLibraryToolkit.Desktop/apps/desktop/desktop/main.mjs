@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createAlbumFolderGate, openReportedAlbumFolder } from "./album-folders.mjs";
 import { createDuplicateReportReader } from "./duplicate-report-reader.mjs";
+import { createDuplicateSessionStore } from "./duplicate-sessions.mjs";
 import { getOperationPaths } from "./operation-paths.mjs";
 import { sourceBatchPaths, runSourceBatch } from "./source-batch.mjs";
 import { estimateSourceAlbums } from "./album-estimates.mjs";
@@ -161,6 +162,10 @@ function settingsFile() {
 
 function duplicateSelectionProfilesFile() {
   return path.join(app.getPath("userData"), "duplicate-selection-profiles.json");
+}
+
+function duplicateSessions() {
+  return createDuplicateSessionStore(path.join(app.getPath("userData"), "duplicate-sessions.json"));
 }
 
 async function migrateLegacySettings() {
@@ -469,6 +474,18 @@ ipcMain.handle("dialog:save-duplicate-report", async () => {
   });
   return result.canceled ? null : result.filePath;
 });
+ipcMain.handle("dialog:open-duplicate-report", async () => {
+  const result = await dialog.showOpenDialog({
+    title: "Open completed duplicate report",
+    properties: ["openFile"],
+    filters: [{ name: "JSON report", extensions: ["json"] }],
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+ipcMain.handle("duplicates:last-session", async (_event, catalogDirectory) => {
+  const settings = await getSettings();
+  return duplicateSessions().get({ ...settings, catalogDirectory });
+});
 ipcMain.handle("duplicates:read-report", (_event, reportPath) => duplicateReports.load(reportPath));
 ipcMain.handle("duplicates:read-groups", (_event, id, offset) => duplicateReports.readGroups(id, offset));
 ipcMain.handle("duplicates:open-album-folder", (_event, albumPath) => openAlbumFolder(albumPath));
@@ -564,7 +581,20 @@ ipcMain.handle("operation:start", async (event, request) => {
           })
           : await run({ operation: request.operation, parameters, mode: request.mode }, forwardEvent);
         if (result.stderr) publishLog("\n" + result.stderr);
-        notifyMainRenderer("operation:result", result);
+        let duplicateSessionError;
+        if (request.operation === "duplicates" && request.mode !== "preview" &&
+            result.status === "succeeded" && parameters.reportPath &&
+            !parameters.duplicateSelectionAction && !parameters.duplicateQuarantinePaths?.length) {
+          try {
+            await duplicateSessions().remember(
+              { ...settings, catalogDirectory: parameters.jsonDirectory }, parameters.reportPath);
+          } catch (error) {
+            duplicateSessionError = `The search completed, but its last-session shortcut could not be saved: ${error.message}`;
+            publishLog("\n" + duplicateSessionError);
+          }
+        }
+        notifyMainRenderer("operation:result", { ...result,
+          ...(duplicateSessionError ? { duplicateSessionError } : {}) });
       } catch (error) {
         const failure = {
           requestId,

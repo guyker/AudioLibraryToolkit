@@ -27,6 +27,8 @@ function installBridge(reports, profiles) {
   let result;
   window.movePrompts = [];
   window.moveAttempts = 0;
+  window.findRuns = 0;
+  window.lastSession = null;
   window.confirm = (message) => {
     if (message.startsWith("Move ")) window.movePrompts.push(message);
     return message.includes("No album is copied, moved or deleted");
@@ -37,6 +39,8 @@ function installBridge(reports, profiles) {
       window.finishLoadingProfile = () => resolve(profiles);
     }),
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
+    getLastDuplicateSession: async () => window.lastSession,
+    openDuplicateReportPath: async () => "out/report.json",
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: () => () => {}, onOperationEvent: () => () => {}, onOperationError: () => () => {},
@@ -47,7 +51,10 @@ function installBridge(reports, profiles) {
         throw Error("Unexpected move");
       }
       runs++;
-      result({ requestId, status: "succeeded", exitCode: 0 });
+      window.findRuns = runs;
+      if (window.deferNextResult) {
+        window.completeFind = () => result({ requestId, status: "succeeded", exitCode: 0 });
+      } else result({ requestId, status: "succeeded", exitCode: 0 });
       return requestId;
     },
     loadDuplicateReport: async () => {
@@ -99,7 +106,10 @@ async function exercise() {
   await until(() => summary().textContent.includes("0 auto-selected"), "manual override");
   const afterUncheck = checks();
   find.click();
-  await until(() => summary()?.textContent.includes("Needs review"), "review-only report");
+  await until(() => window.findRuns === 2 && summary()?.textContent.includes("Needs review") &&
+    !document.querySelector(".duplicate-preparation"), "review-only report");
+  if (!summary().parentElement.open) summary().click();
+  await until(() => checks().length === 2, "review-only album checkboxes");
   const review = checks();
   const evidenceDeferred = !document.querySelector(".pair-difference-review");
   document.querySelector(".duplicate-evidence > summary").click();
@@ -134,9 +144,29 @@ async function exercise() {
   window.releaseReport();
   await new Promise((resolve) => setTimeout(resolve, 50));
   const staleReportIgnored = !summary() && !document.querySelector(".duplicate-preparation") && !document.querySelector(".alert");
+  window.deferNextReport = false;
+  window.deferNextResult = true;
+  find.click();
+  await until(() => window.completeFind, "pending Find");
+  button("Repair metadata").click();
+  await until(() => document.querySelector(".page-head h1")?.textContent === "Repair metadata", "navigate during Find");
+  window.completeFind();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  button("Find duplicates").click();
+  await until(() => summary(), "completed Find survives page navigation");
+  const resultSurvivesNavigation = !!summary();
+  const runsBeforeReopen = window.findRuns;
+  window.lastSession = { reportPath: "out/report.json", completedAt: "2026-12-04T10:00:00Z" };
+  button("Repair metadata").click();
+  await until(() => !button("Find duplicate albums"), "leave Find page");
+  button("Find duplicates").click();
+  await until(() => button("Open last completed session") && button("Start a fresh session"), "saved session choices");
+  button("Open last completed session").click();
+  await until(() => summary() && !document.querySelector(".duplicate-preparation"), "reopened saved results");
+  const reopenDidNotRun = window.findRuns === runsBeforeReopen;
   return { waitingForProfile, findBeforeResults, tooltipVisible, keptFocus, initial, label, lastCopyProtected,
     afterUncheck, review, evidenceDeferred, differenceText, dates, scopeVisible, loadingProtected, staleReportIgnored,
-    prompts: window.movePrompts, attempts: window.moveAttempts };
+    resultSurvivesNavigation, reopenDidNotRun, prompts: window.movePrompts, attempts: window.moveAttempts };
 }
 
 let phase = "Electron startup";
@@ -146,7 +176,7 @@ app.whenReady().then(async () => {
   const dir = mkdtempSync(join(tmpdir(), "duplicate-selection-smoke-"));
   const preload = join(dir, "fixture.cjs");
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
-    func: ${installBridge}, args: ${JSON.stringify([[eligible, reviewOnly, eligible], profiles])}
+    func: ${installBridge}, args: ${JSON.stringify([[eligible, reviewOnly, eligible, eligible], profiles])}
   });`);
   process.on("exit", () => { unlinkSync(preload); rmdirSync(dir); });
   const window = new BrowserWindow({ show: false, webPreferences: { preload, partition: "duplicate-smoke", backgroundThrottling: false } });
@@ -180,6 +210,8 @@ app.whenReady().then(async () => {
   assert.equal(ui.attempts, 0);
   assert.equal(ui.loadingProtected, true);
   assert.equal(ui.staleReportIgnored, true);
+  assert.equal(ui.resultSurvivesNavigation, true);
+  assert.equal(ui.reopenDidNotRun, true);
   phase = "path field layout";
   for (const width of [1920, 1440, 1280, 980, 400]) {
     await window.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride",

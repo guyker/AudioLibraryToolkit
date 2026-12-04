@@ -22,6 +22,11 @@ output override is sent. Duplicate review and SQLite import prefill the catalog 
 by a worker scan of the selected source.
 Duplicate review also suggests a fresh report filename under the output root for each run. Manual path edits are
 preserved; suggesting paths writes nothing.
+The Find page offers **Open last completed session** and **Start a fresh session** when a successful report-only
+Find was recorded for the current backend/configuration/catalog. The shortcut survives restarts; failed/cancelled
+searches and moves do not replace it. Reopening validates the saved JSON without rerunning detection and labels
+it as a snapshot whose albums may have changed. **Open existing report** can recover an older report directly.
+Unavailable or corrupt saved files produce an explicit error and leave the fresh-run choice available.
 Library & paths lists and edits every source's media name, folder and active state, with add/remove/browse controls,
 compact responsive rows, a minimum-width path field and visible Enabled/Disabled switches.
 Unknown entry members survive edits, and removing an entry never removes its source folder. Convert audio and
@@ -69,7 +74,10 @@ when they change, and **Use saved values** clears them. The panel is not gated o
 because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
 Duplicate review is report-first. **Find duplicate albums** only writes a new report file: it never copies, moves or
-deletes albums and never re-sends earlier checkbox selections. The report stays on screen and each matching album has
+deletes albums and never re-sends earlier checkbox selections. Results are brought into view after loading.
+Navigation away during Find and edits to the next output filename do
+not discard pending/loaded results; changing the duplicate catalog or backend connection does. Advisory selection
+errors leave validated groups available for manual review. Each matching album has
 **Open folder** (each group **Open remaining folders**) to compare editions in the file manager; only albums of the current
 report can be opened. To remove unwanted editions the user selects them individually (at least one album per group
 stays unmarked) and confirms **Move selected**: the backend copies and verifies each album to
@@ -212,6 +220,13 @@ rather than an invented cause.
 - [ ] Conversion/repair require preview then execute; the move sends only confirmed selected album paths.
 - [x] **Find duplicate albums** sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
       the report stays visible after a run and after a move.
+- [x] Find completing while another page is open retains its groups when returning to duplicates; changing the next
+      report filename does not clear reviewed results (`test:duplicate-ui`).
+- [x] A generated real-worker Find displays groups through main/preload/renderer IPC, reopens its saved results after
+      renderer reload without launching a worker, and starts a fresh report without replacing the old JSON.
+      A failed Find preserves the last completed shortcut and generated source audio (`test:duplicate-worker-ui`).
+- [x] Last-completed pointers persist across store restarts and stay isolated by backend/configuration/catalog;
+      corrupt preferences fail explicitly without replacement (`duplicate-sessions.test.mjs`).
 - [x] **Open folder**/**Open remaining folders** open only existing directories of albums in the latest validated report;
       other paths are refused. Only the confirmed move removes albums from a source library.
 - [x] Move names `<output root>/removed-duplicates`, needs an output root, keeps one album per group (albums already

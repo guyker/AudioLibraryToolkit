@@ -39,6 +39,7 @@ function installBridge(profiles) {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
     getDuplicateSelectionProfiles: async () => profiles,
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
+    getLastDuplicateSession: async () => null,
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: (handler) => { logHandler = handler; return () => { logHandler = undefined; }; },

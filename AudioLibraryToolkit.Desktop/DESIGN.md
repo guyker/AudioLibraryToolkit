@@ -16,6 +16,7 @@ console wording are not APIs.
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
 | Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Duplicate report reader | `apps/desktop/desktop/duplicate-report-reader.mjs`, `duplicate-report-worker.mjs` | Background file parsing/validation, one validated snapshot and bounded group transfers to the renderer |
+| Completed duplicate sessions | `apps/desktop/desktop/duplicate-sessions.mjs` | Atomic Desktop-owned last-completed report pointers scoped to backend, configuration path and catalog directory |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
 | Source batches and estimates | `apps/desktop/desktop/source-batch.mjs`, `album-estimates.mjs` | Sequential Desktop-only source batches and asynchronous read-only album-folder estimates |
 
@@ -110,6 +111,8 @@ Duplicate reports default to a unique JSON file in the output root, refreshed af
 so another run does not overwrite the previous report. Manual catalog/report choices (including cleared fields) are
 preserved when defaults refresh. Configuration loading updates audio inputs, never catalog inputs with audio paths.
 Computing defaults creates no files or directories; backend path validation remains authoritative.
+Catalog suggestions use the selected source independently of the visible operation page; navigating to another
+page does not change the duplicate catalog or discard pending results.
 
 Conversion/repair first request `preview`, display the textual summary, then require execution confirmation.
 Execution sends a fresh request; a preview is not a persisted plan or authorization to bypass backend preflight.
@@ -124,6 +127,16 @@ are rejected. This avoids copying the full metadata graph or one large string th
 The renderer decodes groups and scores suggestions in short batches that yield for input and paint. A visible
 loading status disables Find and selection/move actions until preparation finishes. Changing the input invalidates
 pending preparation; a late result cannot restore stale groups or selections. Reader failures remain visible errors.
+Only a change to the duplicate catalog or backend connection invalidates duplicate results, not page navigation
+or editing the next report's output filename (UI-K-009). Validated groups become available before advisory scoring,
+so a scoring failure cannot hide the report. Loaded results identify their report path and scroll into view.
+Successful report-only Find runs save a path and completion timestamp in `duplicate-sessions.json` in Electron
+user data, keeping only the latest entry for each backend/configuration/catalog-path combination. Failed,
+cancelled and move requests never replace it. The Find page offers **Open last completed session** or
+**Start a fresh session**; reopening uses the same validated reader without starting a worker or restoring move
+selections. Saved results are explicitly snapshots, not fresh verification. **Open existing report** also opens
+reports made before session tracking existed. Missing/corrupt reports and preference-write failures remain
+explicit errors; reports are neither deleted nor silently regenerated. A fresh default report path remains unique.
 **Find** is report-only: its request carries no `duplicateQuarantinePaths`, so earlier checkbox selections are never
 re-sent, and the report stays visible afterwards, also after a move (UI-K-005). The main process remembers the
 albums of the latest validated report; **Open folder**/**Open all folders** (`duplicates:open-album-folder`) open only

@@ -15,6 +15,11 @@ export interface DuplicateSelectionProfiles {
   profiles: DuplicateSelectionProfile[];
 }
 
+export interface DuplicateSession {
+  reportPath: string;
+  completedAt: string;
+}
+
 interface DesktopSettings {
   backendPath: string;
   configPath: string;
@@ -68,6 +73,8 @@ interface AudioLibraryBridge {
   ): Promise<BackendConfigurationSnapshot>;
   createDefaultBackendConfiguration(): Promise<BackendConfigurationSnapshot>;
   saveDuplicateReportPath(): Promise<string | null>;
+  openDuplicateReportPath(): Promise<string | null>;
+  getLastDuplicateSession(catalogDirectory: string): Promise<DuplicateSession | null>;
   /** Validated off the main thread; a new report replaces the previous snapshot. */
   loadDuplicateReport(reportPath: string): Promise<{
     id: number;
@@ -96,6 +103,7 @@ interface AudioLibraryBridge {
   onOperationEvent(handler: (payload: { requestId: string; event: WorkerEvent;
     source?: { index: number; total: number; inputPath: string } }) => void): () => void;
   onOperationResult(handler: (result: WorkerResult & {
+    duplicateSessionError?: string;
     sourceBatch?: {
       completed: number; failed?: number; total: number; pausedBeforeNextSource?: boolean;
     };

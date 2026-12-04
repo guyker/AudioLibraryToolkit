@@ -106,6 +106,7 @@ function installBridge(profiles, repeatedSources = false) {
     },
     pickDirectory: async () => "C:\\fixture\\Third",
     getOperationPaths: async () => ({ catalogDirectory: "C:\\generated-output\\catalog", reportPath: "report.json" }),
+    getLastDuplicateSession: async () => null,
     estimateSourceAlbums: async (paths) => {
       window.estimateRequests.push(paths);
       if (paths.includes("C:\\fixture\\Obsolete"))

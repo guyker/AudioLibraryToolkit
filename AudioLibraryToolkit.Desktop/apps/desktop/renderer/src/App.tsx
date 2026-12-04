@@ -11,7 +11,7 @@ import type {
   WorkerOperationParameters,
   WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
-import type { BackendConfigurationSnapshot, DuplicateSelectionProfiles } from "./bridge";
+import type { BackendConfigurationSnapshot, DuplicateSelectionProfiles, DuplicateSession } from "./bridge";
 import { LogViewer } from "./LogViewer";
 import { RunProgress } from "./RunProgress";
 import { OperationFailure, type OperationFailureDetails } from "./OperationFailure";
@@ -350,6 +350,11 @@ export function App() {
   const [tagIssueResolutions, setTagIssueResolutions] =
     useState<Partial<Record<TagIssueKind, TagIssueAction>>>({});
   const [duplicateReport, setDuplicateReport] = useState<DuplicateReport | null>(null);
+  const [loadedDuplicateReportPath, setLoadedDuplicateReportPath] = useState("");
+  const duplicateResultsRef = useRef<HTMLDivElement>(null);
+  const [lastDuplicateSession, setLastDuplicateSession] = useState<DuplicateSession | null>(null);
+  const [checkingDuplicateSession, setCheckingDuplicateSession] = useState(false);
+  const [duplicateSessionMessage, setDuplicateSessionMessage] = useState("");
   // Remounts the review when the report's groups change; computed once per report, not on every log update.
   const duplicateReportKey = useMemo(
     () => duplicateReport?.groups.map((group) => group.albums.join("\n")).join("\n\n") ?? "",
@@ -450,7 +455,9 @@ export function App() {
     ...configuredLibraries(configurationDraft.MediaDirectoryList),
   ].flatMap((library) => library.mediaPath?.trim() ? [library.mediaPath] : []))]);
   const operationSourcePath = usesConfiguredSources ? selectedSources[0] ?? "" : audioInputPath;
-  const inputPath = usesCatalogInput ? catalogInputPath ?? operationPaths.catalogDirectory : operationSourcePath;
+  const catalogSourcePath = selectedSources[0] ?? audioInputPath;
+  const duplicateCatalogPath = catalogInputPath ?? operationPaths.catalogDirectory;
+  const inputPath = usesCatalogInput ? duplicateCatalogPath : operationSourcePath;
   const reportPath = typeof options.reportPath === "string" ? options.reportPath : operationPaths.reportPath;
   const metadata = selectedOperation ? operationInfo[selectedOperation] : null;
   const inputLabel = usesCatalogInput
@@ -523,7 +530,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void window.audioLibrary.getOperationPaths(operationSourcePath, outputDirectory)
+    void window.audioLibrary.getOperationPaths(catalogSourcePath, outputDirectory)
       .then((paths) => {
         if (active) setOperationPaths(paths);
       })
@@ -534,7 +541,25 @@ export function App() {
         }
       });
     return () => { active = false; };
-  }, [operationSourcePath, outputDirectory, reportRevision]);
+  }, [catalogSourcePath, outputDirectory, reportRevision]);
+
+  useEffect(() => {
+    let active = true;
+    setLastDuplicateSession(null);
+    setDuplicateSessionMessage("");
+    setCheckingDuplicateSession(false);
+    if (selectedOperation !== "duplicates" || !duplicateCatalogPath.trim()) return;
+    setCheckingDuplicateSession(true);
+    void window.audioLibrary.getLastDuplicateSession(duplicateCatalogPath.trim()).then((session) => {
+      if (active) setLastDuplicateSession(session);
+    }).catch((error: unknown) => {
+      if (active) setDuplicateSessionMessage(
+        `Could not read the last completed session: ${error instanceof Error ? error.message : String(error)}`);
+    }).finally(() => {
+      if (active) setCheckingDuplicateSession(false);
+    });
+    return () => { active = false; };
+  }, [selectedOperation, duplicateCatalogPath, settings.backendPath, settings.configPath, reportRevision]);
 
   useEffect(() => {
     const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event, source }) => {
@@ -603,6 +628,7 @@ export function App() {
         }
       }
       if (activeOperationRef.current === "duplicates") {
+        if (result.duplicateSessionError) setErrorMessage(result.duplicateSessionError);
         setReportRevision((current) => current + 1);
       }
       const duplicateNote = activeOperationRef.current !== "duplicates" ? ""
@@ -713,9 +739,14 @@ export function App() {
     setDuplicateAutoSelection(null);
     setAutoSelectedDuplicatePaths([]);
     setManuallyChangedDuplicatePaths([]);
-  }, [inputPath, options.reportPath]);
+  }, [duplicateCatalogPath, settings.backendPath, settings.configPath]);
 
   const isRunning = runState === "running" && activeRequest.length > 0;
+  useEffect(() => {
+    if (selectedOperation === "duplicates" && duplicateReport)
+      duplicateResultsRef.current?.scrollIntoView({ block: "start" });
+  }, [selectedOperation, duplicateReport]);
+
   useEffect(() => {
     if (!isRunning) return;
     const timer = window.setInterval(() => setElapsedMs(performance.now() - runStartedAtRef.current), 1000);
@@ -1160,6 +1191,18 @@ export function App() {
     }
   }
 
+  async function openDuplicateSession(session?: DuplicateSession) {
+    setErrorMessage("");
+    try {
+      const savedPath = session?.reportPath ?? await window.audioLibrary.openDuplicateReportPath();
+      if (!savedPath) return;
+      const find = { profile: savedDuplicateProfile ?? null };
+      await prepareDuplicateReport(savedPath, find);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function cancelDuplicatePreparation() {
     duplicatePreparationRef.current?.abort();
     duplicatePreparationRef.current = null;
@@ -1168,12 +1211,16 @@ export function App() {
 
   async function prepareDuplicateReport(reportPath: string, find: { profile: DuplicateSelectionProfile | null }) {
     cancelDuplicatePreparation();
+    setDuplicateReport(null);
+    setLoadedDuplicateReportPath("");
+    pendingFind.current = find;
     const controller = new AbortController();
     duplicatePreparationRef.current = controller;
     setDuplicatePreparation("Loading duplicate groups...");
     try {
       const transfer = await window.audioLibrary.loadDuplicateReport(reportPath);
       controller.signal.throwIfAborted();
+      if (transfer.status !== "completed") throw new Error("This duplicate report did not complete. Start a fresh session.");
       const groups: DuplicateReviewGroup[] = [];
       while (groups.length < transfer.groupCount) {
         controller.signal.throwIfAborted();
@@ -1186,20 +1233,28 @@ export function App() {
         statistics: transfer.statistics,
         groups,
       };
+      if (pendingFind.current !== find) return;
+      setDuplicateReport(report);
+      setLoadedDuplicateReportPath(reportPath);
+      setDuplicateAutoSelection(null);
+      setAutoSelectedDuplicatePaths([]);
+      setSelectedDuplicatePaths([]);
+      setManuallyChangedDuplicatePaths([]);
+      setMovedAlbums([]);
       setDuplicatePreparation("Preparing album suggestions...");
       const select = createDuplicateAutoSelector(report);
       const selection = find.profile ? await select(find.profile, controller.signal) : null;
       if (controller.signal.aborted || pendingFind.current !== find) return;
       duplicateSelector.current = { report, select };
-      setDuplicateReport(report);
       setDuplicateAutoSelection(selection);
       setAutoSelectedDuplicatePaths(selection?.selectedAlbums ?? []);
       setSelectedDuplicatePaths(selection?.selectedAlbums ?? []);
       setManuallyChangedDuplicatePaths([]);
-      setMovedAlbums([]);
     } catch (error) {
       if (!controller.signal.aborted) {
-        setErrorMessage(error instanceof Error ? error.message : String(error));
+        setErrorMessage(`Could not prepare duplicate results from ${reportPath}: ` +
+          `${error instanceof Error ? error.message : String(error)}. ` +
+          "The report is kept on disk; try Open existing report or start a fresh session.");
       }
     } finally {
       if (duplicatePreparationRef.current === controller) cancelDuplicatePreparation();
@@ -1944,6 +1999,32 @@ export function App() {
                 {selectedOperation !== "duplicates" &&
                   <p>Choose the paths and settings for this run. The backend checks them again before writing.</p>}
               </div>
+              {selectedOperation === "duplicates" && (
+                <div className="duplicate-session">
+                  {checkingDuplicateSession && <p role="status">Checking for a completed session…</p>}
+                  {duplicateSessionMessage && <p className="inline-message" role="alert">{duplicateSessionMessage}</p>}
+                  {lastDuplicateSession && (
+                    <div className="notice-line">
+                      <div>
+                        <strong>A completed duplicate session is available.</strong>
+                        <p>Completed {lastDuplicateSession.completedAt}. Open its saved results without rerunning the search,
+                          or start a fresh session below. Saved results are a snapshot; albums may have changed since then.</p>
+                        <p>{lastDuplicateSession.reportPath}</p>
+                        <button className="quiet-button" type="button"
+                          disabled={isRunning || !!duplicatePreparation || savedDuplicateProfile === undefined}
+                          onClick={() => void openDuplicateSession(lastDuplicateSession)}>
+                          Open last completed session
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <button className="quiet-button" type="button"
+                    disabled={isRunning || !!duplicatePreparation || savedDuplicateProfile === undefined}
+                    onClick={() => void openDuplicateSession()}>
+                    Open existing report
+                  </button>
+                </div>
+              )}
               {(usesConfiguredSources || (!usesCatalogInput && sourceLibraries.length > 0)) && (
                 <div className="configured-source-field">
                   {usesConfiguredSources ? (
@@ -2212,12 +2293,14 @@ export function App() {
               <div className="form-actions">
                 <button className="primary-button" disabled={isRunning || !!duplicatePreparation ||
                   (usesConfiguredSources && selectedSources.length === 0) ||
+                  (selectedOperation === "duplicates" && checkingDuplicateSession) ||
                   (selectedOperation === "duplicates" && !!reportPath.trim() && savedDuplicateProfile === undefined)}
                   onClick={() => void startOperation()} type="button">
                   {selectedOperation === "duplicates" && <DuplicateIcon name="search" />}
                   {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair") && !previewReady
                     ? "Preview operation"
-                    : metadata?.verb ?? "Start operation"}
+                    : selectedOperation === "duplicates" && lastDuplicateSession
+                      ? "Start a fresh session" : metadata?.verb ?? "Start operation"}
                 </button>
                 <span className="safety-note">
                   {selectedOperation === "duplicates"
@@ -2232,26 +2315,29 @@ export function App() {
               <p className="inline-message duplicate-preparation" role="status">{duplicatePreparation}</p>
             )}
             {selectedOperation === "duplicates" && duplicateReport && (
-              <DuplicateGroups
-                key={duplicateReportKey}
-                report={duplicateReport}
-                selected={selectedDuplicatePaths}
-                moved={movedAlbums}
-                autoSelected={autoSelectedDuplicatePaths}
-                manuallyChanged={manuallyChangedDuplicatePaths}
-                selection={duplicateAutoSelection}
-                profiles={duplicateSelectionProfiles?.profiles ?? []}
-                activeProfileId={activeDuplicateProfileId}
-                isRunning={isRunning || !!duplicatePreparation}
-                outputDirectory={outputDirectory}
-                onSelect={setAlbumSelected}
-                onOpen={openAlbumFolders}
-                onMove={moveSelectedAlbums}
-                onProfileChange={(profileId) => void selectDuplicateProfile(profileId)}
-                onApplyAutoSelection={() => void applyDuplicateAutoSelection()}
-                onClearAutoSelection={clearDuplicateAutoSelection}
-                onResetGroup={resetDuplicateGroup}
-              />
+              <div ref={duplicateResultsRef}>
+                <p className="duplicate-result-path">Reviewing saved report: {loadedDuplicateReportPath}</p>
+                <DuplicateGroups
+                  key={duplicateReportKey}
+                  report={duplicateReport}
+                  selected={selectedDuplicatePaths}
+                  moved={movedAlbums}
+                  autoSelected={autoSelectedDuplicatePaths}
+                  manuallyChanged={manuallyChangedDuplicatePaths}
+                  selection={duplicateAutoSelection}
+                  profiles={duplicateSelectionProfiles?.profiles ?? []}
+                  activeProfileId={activeDuplicateProfileId}
+                  isRunning={isRunning || !!duplicatePreparation}
+                  outputDirectory={outputDirectory}
+                  onSelect={setAlbumSelected}
+                  onOpen={openAlbumFolders}
+                  onMove={moveSelectedAlbums}
+                  onProfileChange={(profileId) => void selectDuplicateProfile(profileId)}
+                  onApplyAutoSelection={() => void applyDuplicateAutoSelection()}
+                  onClearAutoSelection={clearDuplicateAutoSelection}
+                  onResetGroup={resetDuplicateGroup}
+                />
+              </div>
             )}
           </div>
         )}

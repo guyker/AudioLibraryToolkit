@@ -44,6 +44,10 @@ Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
 lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to
 `<output root>/removed-duplicates` (verified copy first; at least one album per group is always kept).
+Find duplicates remembers the last completed report for each catalog/backend/configuration. Choose
+**Open last completed session** to review it without searching again, or **Start a fresh session** for new results.
+**Open existing report** also opens older JSON reports already on disk. Saved results are snapshots; review changed
+albums before confirming a move. Results remain available when navigating between Library work pages.
 After loading the report, Desktop can pre-check candidates using a configurable profile; each suggestion explains its
 evidence, and you can change selections before separately confirming a move. Weak matches, edition differences,
 incomplete evidence and unique companion files stay for review. The toolkit CLI/menu do not perform this automatic

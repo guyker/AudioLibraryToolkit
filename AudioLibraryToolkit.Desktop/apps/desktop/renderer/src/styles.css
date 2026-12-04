@@ -102,6 +102,8 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .duplicate-search .path-field { flex: 1 1 max-content; grid-template-columns: minmax(0, 1fr); margin: 0; }
 /* Wrap using the preferred input width plus each browse button's actual width. */
 .duplicate-search .path-control input { flex: 1 1 auto; width: 26rem; }
+.duplicate-session p, .duplicate-result-path { overflow-wrap: anywhere; }
+.duplicate-result-path { color: var(--muted); font-size: 12px; }
 .duplicate-icon { display: inline-block; flex: none; vertical-align: -.22em; }
 .duplicate-workspace button:has(> .duplicate-icon) { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 .duplicate-workspace .quiet-button:disabled { opacity: .48; cursor: not-allowed; background: transparent; }
