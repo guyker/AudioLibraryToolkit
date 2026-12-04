@@ -51,7 +51,10 @@ do not block conversion.
 The console reports conversion start, overall and current-track progress, and completion, along with meaningful warnings/errors. Before
 the preview, preparation reports per-library `Conversion discovery` progress (entries visited and convertible audio
 found, total unknown) and `Conversion planning` progress (destinations checked of the known total, with ETA), updated
-every second on an interactive console and every five seconds when redirected. Execution uses the same shared
+every second on an interactive console and every five seconds when redirected. Discovery estimates progress from the
+sibling folders already entered under the library root (or its single-folder chain), without a counting traversal.
+The estimate is labeled `~`; after five seconds it provides an approximate ETA while strictly between 0 and 100%.
+Execution uses the same shared
 updating line: overall installed-file counts span all selected libraries; the current track shows an encoding bar
 and percentage, followed by verification/install stages. Real encoding measurements update the interactive line
 immediately, without waiting for the one-second phase timer. Until the first measurement, the track shows

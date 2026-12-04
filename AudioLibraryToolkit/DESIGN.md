@@ -242,8 +242,8 @@ and actionable preservation warnings and errors remain visible.
    (`FolderConvert::PrepareConversion`, `FolderConversionPlan::embeddedCueImages`). The CLI/worker cue flags override
    `Flac.Cue`; the config `Conversion.SplitCueSheets` stays lossy-only.
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total
-   unknown) and `Conversion planning` (destinations checked out of the known total, with ETA); an early planning
-   failure logs the phase as `[stopped]`.
+   unknown, with a coarse layout estimate and ETA when available) and `Conversion planning` (destinations checked
+   out of the known total, with ETA); an early planning failure logs the phase as `[stopped]`.
 2. **Preview** (menu only) – `ConvertConfiguredLibraries` plans *all* active libraries, checks cross-library overlap,
    prints `ShowConversionPreview`, and requires `RUN` (`ConfirmPreview`). Duplicate destinations or existing targets
    without overwrite block the whole run; `FolderConvert::ReportDestinationConflicts` provides the same

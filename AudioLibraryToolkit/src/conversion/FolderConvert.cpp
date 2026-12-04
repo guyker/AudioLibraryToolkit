@@ -6,6 +6,7 @@
 #include "FlacMetadata.h"
 #include "PlatformUtils.h"
 #include "PreservationAudit.h"
+#include "DirectoryProgressEstimate.h"
 
 #include <iostream>
 #include <algorithm>
@@ -894,7 +895,11 @@ int FolderConvert::PrepareConversion(
         };
         try {
             ScopedPhaseProgress discovery("Conversion discovery", std::nullopt, "entries", "audio files", "conversion.discovery");
-            for (const auto& entry : fs::recursive_directory_iterator(inputRoot)) {
+            CommonUtils::DirectoryProgressEstimate estimate(inputRoot);
+            if (estimate.HasEstimate()) discovery.SetEstimatedFraction(0);
+            for (auto it = fs::recursive_directory_iterator(inputRoot);
+                it != fs::recursive_directory_iterator(); ++it) {
+                const auto& entry = *it;
                 discovery.Advance();
                 if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
                     spdlog::error("Conversion source contains a link or reparse point: '{}'.",
@@ -910,6 +915,8 @@ int FolderConvert::PrepareConversion(
                     }
                 }
                 if (entry.is_directory()) {
+                    if (const auto fraction = estimate.Enter(it.depth()))
+                        discovery.SetEstimatedFraction(*fraction);
                     const auto relative = entry.path().lexically_relative(inputRoot);
                     if (completeTree) {
                         const auto canonicalDirectory = fs::weakly_canonical(entry.path(), ec);

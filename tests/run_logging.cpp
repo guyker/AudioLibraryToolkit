@@ -232,6 +232,9 @@ void checkStructuredProgress()
             require(!events.back().total && events.back().overallFraction > .024 &&
                 events.back().overallFraction < .026,
                 "A discovery estimate did not advance its weighted budget without inventing a total.");
+            require(wake.wait_for(lock, std::chrono::seconds(6), [&] {
+                return events.back().estimatedFraction == .5 && events.back().etaMs.has_value();
+            }), "An unknown-total phase did not report an ETA from its layout estimate.");
         }
         discovery.Finish();
     }

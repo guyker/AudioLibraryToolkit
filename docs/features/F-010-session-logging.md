@@ -17,9 +17,10 @@ the known JSON file count. Scan
 metadata progress spans all batches of a library on one updating line. Intermediate metadata batches do not
 print completion lines; only the final metadata batch logs completion, separate from catalog installation.
 Conversion uses the same updating-line mechanism for overall installed-file progress across libraries and the
-current track's encoding percentage/verification stage (F-001/F-002). Track detail changes wake the interactive
-display immediately instead of waiting for its one-second timer; redirected snapshots keep their five-second
-cadence. Long names are clipped safely to the terminal
+current track's encoding percentage/verification stage (F-001/F-002). Conversion discovery reports a coarse
+layout-based estimate and approximate ETA when available, without adding a full counting pass. Track detail changes
+wake the interactive display immediately instead of waiting for its one-second timer; redirected snapshots keep their
+five-second cadence. Long names are clipped safely to the terminal
 width instead of wrapping, and errors clear the transient line before printing. Redirected conversion output uses
 five-second snapshots and a final `[done]`/`[stopped]` record, not a line for every track or percentage change.
 The same phase mechanism now covers scan metadata/decode, duplicate indexing/candidate matching/comparison,

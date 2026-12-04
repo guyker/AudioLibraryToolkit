@@ -376,6 +376,12 @@ class ConversionTests(unittest.TestCase):
                 for target in ("flac", "mp3"):
                     parameters = {"inputPath": str(source), "target": target}
                     preview = request("convert", parameters, "preview")
+                    discovery = [p for p in preview if p["phase"] == "conversion.discovery"]
+                    self.assertTrue(discovery)
+                    self.assertTrue(all(p["total"] is None for p in discovery))
+                    estimates = [p["estimatedFraction"] for p in discovery if "estimatedFraction" in p]
+                    self.assertTrue(estimates, "Conversion discovery did not report its layout estimate")
+                    self.assertEqual(estimates[-1], 1.0)
                     self.assertFalse((output / ("normalized-flac" if target == "flac" else "converted-mp3")).exists())
                     self.assertTrue(any(p["phase"] == "conversion.planning" for p in preview))
                     converted = request("convert", parameters)
