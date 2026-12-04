@@ -634,7 +634,13 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         emit(requestId, "started");
         std::string operation;
         getString(request, "operation", operation, true, error);
-        RunLogging::ConfigureOperationProgress(operation, options.preview,
+        std::string progressOperation = operation;
+        if (options.action == CommandAction::Resume) {
+            if (const auto record = Jobs::LoadRecord(options.jobId)) {
+                progressOperation = record->operation;
+            }
+        }
+        RunLogging::ConfigureOperationProgress(progressOperation, options.preview,
             options.duplicateQuarantinePaths.size());
         RunLogging::SetProgressEventHandler([&output, &outputMutex, requestId](
             std::string message, RunLogging::ProgressSnapshot progress) {

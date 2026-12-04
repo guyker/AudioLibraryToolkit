@@ -5,7 +5,7 @@ title: "Use work-driven estimates rather than simulated progress"
 area: [Desktop]
 status: active
 created: 2026-11-30
-reviewed: 2026-11-30
+reviewed: 2026-12-04
 cites:
   - path: apps/desktop/renderer/src/progressPresentation.mjs
     symbol: progressPresentation

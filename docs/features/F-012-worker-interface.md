@@ -28,7 +28,8 @@ values, reject stale revisions, and atomically replace the file. Replacing an ex
 `progress.structured.v1` adds optional typed phase counts, timing, representative item context and a labeled
 weighted-stage overall estimate to progress events, retaining `message` and protocol v1. Estimates advance from work,
 not a timer, and reserve 100% for successful request completion. The public protocol owns the schema and budgets.
-Long stages emit heartbeats; a finished stage, encoded track or staged database record is not installed-operation success.
+Resumed requests use the original operation's stage weights. Long stages emit heartbeats; a finished stage, encoded
+track or staged database record is not installed-operation success.
 Failed completions include optional typed diagnostics with the actual error, affected path and known remediation.
 Configuration errors retain their ordinary CLI stderr text and also become worker diagnostics. The public protocol
 owns the additive schema; clients need not parse log wording. Recovery hints authorize only selecting a different
@@ -67,6 +68,8 @@ output root followed by a fresh preview, never deleting or moving source/output 
 - [x] Generated-fixture worker integration consumes events while stdin remains open for conversion/repair previews
       and runs, serial/parallel/cached multi-batch scans, duplicate matching/reporting, repeated import and selected
       multi-album quarantine. It checks ordered request-local estimates/counts and unchanged source bytes/timestamps.
+- [ ] Resumed conversion, scan and repair progress uses the original operation's stage weights and advances before
+      success.
 
 ## Known limitations
 - Conversion and repair previews are textual summaries, not persisted plan tokens; execution re-runs preflight before

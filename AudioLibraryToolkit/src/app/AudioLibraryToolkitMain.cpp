@@ -2476,6 +2476,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         std::optional<Jobs::ScopedJobActivity> jobActivity;
         std::size_t checkpointBatches = 0;
         bool paused = false;
+        bool discoveryStoppedEarly = false;
         fs::path stagingRoot;
         try {
             stagingRoot = makeScanStagingDirectory(libraryIoPath);
@@ -2532,17 +2533,25 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         std::size_t processedAlbums = 0;
         std::unique_ptr<RunLogging::PhaseProgress> metadataProgress;
         try {
+            if (!job.id.empty()) {
+                std::string jobError;
+                if (!jobRun.Begin(job, "scan", libraryIoPath, targetDirectory,
+                        static_cast<std::size_t>(scanReport.discovery.albums), 0, jobError)) {
+                    throw std::runtime_error("Cannot start job " + job.id + ": " + jobError);
+                }
+                jobActivity.emplace();
+            }
+            std::size_t discoveryPolls = 0;
+            const auto pauseRequested = [&] {
+                if (!jobRun.Active()) return false;
+                if ((++discoveryPolls % 256 == 0) &&
+                    Jobs::PauseController::Requested() == Jobs::PauseScope::None) {
+                    Jobs::CheckOutputResources(Jobs::ScanCheckpointDirectory(job.id).parent_path());
+                }
+                return Jobs::PauseController::Requested() != Jobs::PauseScope::None;
+            };
             const auto writeBatch = [&](const MediaAlbumListPtr& albumListPtr) {
                 spdlog::debug("Received batch with {} albums", albumListPtr->size());
-                if (!job.id.empty() && !jobRun.Active()) {
-                    // Discovery has counted every album before the first batch arrives.
-                    std::string jobError;
-                    if (!jobRun.Begin(job, "scan", libraryIoPath, targetDirectory,
-                            static_cast<std::size_t>(scanReport.discovery.albums), 0, jobError)) {
-                        throw std::runtime_error("Cannot start job " + job.id + ": " + jobError);
-                    }
-                    jobActivity.emplace();
-                }
                 const int countBefore = count;
                 if (bIncludeMetadata) {
                     if (!metadataProgress) {
@@ -2722,13 +2731,6 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     }
                 }
             };
-            const auto pauseRequested = [&] {
-                if (!jobRun.Active()) return false;
-                if (Jobs::PauseController::Requested() == Jobs::PauseScope::None) {
-                    Jobs::CheckOutputResources(Jobs::ScanCheckpointDirectory(job.id).parent_path());
-                }
-                return Jobs::PauseController::Requested() != Jobs::PauseScope::None;
-            };
             if (preview) {
                 scanReport.discovery.skippedDepthFolders =
                     std::move(preparedDiscovery[libraryIndex].skippedDepthFolders);
@@ -2751,7 +2753,11 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             }
             else {
                 for (auto albums : ac.LoadAlbumsCo(
-                    libraryIoPath, false, settings->AlbumsSplitThreshold, &scanReport.discovery)) {
+                    libraryIoPath, false, settings->AlbumsSplitThreshold, &scanReport.discovery,
+                    pauseRequested, &discoveryStoppedEarly, job.resume)) {
+                    if (jobRun.Active() && !jobRun.SetTotal(scanReport.discovery.albums)) {
+                        throw std::runtime_error("Cannot persist scan discovery total for job " + job.id);
+                    }
                     // Pause only when another batch remains, so a paused job always has work left.
                     if (pauseRequested()) {
                         paused = true;
@@ -2760,6 +2766,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     writeBatch(albums);
                     if (paused) break;
                 }
+                if (discoveryStoppedEarly) paused = true;
             }
             if (metadataProgress) metadataProgress->Finish(!paused);
         }

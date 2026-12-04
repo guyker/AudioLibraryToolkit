@@ -273,7 +273,15 @@ function operationParameters(
   }
 }
 
-function eventText(event: WorkerEvent): string {
+function pauseMessage(scope: PauseScope, phase?: string): string {
+  if (phase === "scan.preparation") return "Pause queued until scan preparation finishes…";
+  if (phase === "scan.discovery" || phase === "scan.collection") return "Pausing scan inventory…";
+  return scope === "item"
+    ? "Pausing after the current file…"
+    : "Pausing after the current album…";
+}
+
+function eventText(event: WorkerEvent, progressPhase?: string): string {
   switch (event.type) {
     case "started":
       return "Backend accepted the operation.";
@@ -288,9 +296,7 @@ function eventText(event: WorkerEvent): string {
     case "job":
       return event.resumed ? "Resuming saved work…" : "Progress is being saved; this run can be paused and resumed.";
     case "pauseRequested":
-      return event.scope === "item"
-        ? "Pausing after the current file…"
-        : "Pausing after the current album…";
+      return pauseMessage(event.scope, progressPhase);
     case "error":
       return event.message;
     case "ready":
@@ -374,6 +380,7 @@ export function App() {
   const [runMessage, setRunMessage] = useState("Choose an operation to begin.");
   const [runOutput, setRunOutput] = useState("");
   const [runProgress, setRunProgress] = useState<WorkerProgressSnapshot | null>(null);
+  const runProgressRef = useRef<WorkerProgressSnapshot | null>(null);
   const [structuredAvailable, setStructuredAvailable] = useState<boolean | null>(null);
   const [runOperationLabel, setRunOperationLabel] = useState("Run status");
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -529,6 +536,7 @@ export function App() {
       if (requestId !== activeRequestRef.current) return;
       if (source && source.index !== activeSourceRef.current) {
         activeSourceRef.current = source.index;
+        runProgressRef.current = null;
         setRunProgress(null);
         setStructuredAvailable(null);
         const operation = activeOperationRef.current;
@@ -552,11 +560,15 @@ export function App() {
         const progress = source ? { ...event.progress,
           overallFraction: (source.index - 1 + event.progress.overallFraction) / source.total,
         } : event.progress;
-        setRunProgress((current) => !current || progress.sequence > current.sequence ? progress : current);
+        const current = runProgressRef.current;
+        if (!current || progress.sequence > current.sequence) {
+          runProgressRef.current = progress;
+          setRunProgress(progress);
+        }
       }
       if (event.type !== "output" && event.type !== "ready" &&
           !(pauseRequestedRef.current && ["started", "progress", "job"].includes(event.type))) {
-        setRunMessage(eventText(event));
+        setRunMessage(eventText(event, runProgressRef.current?.phase));
       }
     });
     const unsubscribeResult = window.audioLibrary.onOperationResult((result) => {
@@ -1053,6 +1065,7 @@ export function App() {
     setPreviewReady(false);
     setOperationFailure(null);
     setRunState("running");
+    runProgressRef.current = null;
     setRunProgress(null);
     setStructuredAvailable(null);
     setPauseAvailable(false);
@@ -1287,6 +1300,7 @@ export function App() {
     setOperationFailure(null);
     setRunState("running");
     setRunMessage("Starting duplicate review…");
+    runProgressRef.current = null;
     setRunProgress(null);
     setStructuredAvailable(null);
     setElapsedMs(0);
@@ -1346,7 +1360,7 @@ export function App() {
     const scope = activePauseScopeRef.current;
     setPauseRequested(scope);
     pauseRequestedRef.current = scope;
-    setRunMessage(scope === "item" ? "Pausing after the current file…" : "Pausing after the current album…");
+    setRunMessage(pauseMessage(scope, runProgressRef.current?.phase));
     try {
       const accepted = await window.audioLibrary.pauseOperation(requestId);
       if (activeRequestRef.current !== requestId) return;
@@ -1373,6 +1387,7 @@ export function App() {
     setOperationFailure(null);
     setPreviewReady(false);
     setRunState("running");
+    runProgressRef.current = null;
     setRunProgress(null);
     setStructuredAvailable(null);
     setPauseAvailable(false);

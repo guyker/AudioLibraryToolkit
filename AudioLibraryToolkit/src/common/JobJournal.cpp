@@ -968,6 +968,20 @@ bool JobRun::SaveLocked()
     return true;
 }
 
+bool JobRun::SetTotal(std::size_t total)
+{
+    if (!Active()) return true;
+    std::lock_guard lock(_mutex);
+    if (_record.total != total) {
+        _record.total = total;
+        if (!SaveLocked()) return false;
+    }
+    if (testHook("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_DISCOVERY")) {
+        PauseController::Request(PauseScope::Album, "user");
+    }
+    return true;
+}
+
 namespace {
 // Test-only hooks: pause or terminate abruptly after N items of a session, for deterministic regression tests.
 std::size_t testHook(const char* name)

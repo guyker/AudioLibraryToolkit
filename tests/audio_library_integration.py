@@ -521,7 +521,8 @@ class ConversionTests(unittest.TestCase):
         env["LOCALAPPDATA"] = str(self.work / "local-app-data")
         env["AUDIOLIBRARYTOOLKIT_STATE_DIR"] = str(self.work / "job-state")
         for key in ("AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_ITEMS", "AUDIOLIBRARYTOOLKIT_TEST_EXIT_AFTER_ITEMS",
-                    "AUDIOLIBRARYTOOLKIT_TEST_PAUSE_ON_BEGIN"):
+                    "AUDIOLIBRARYTOOLKIT_TEST_PAUSE_ON_BEGIN",
+                    "AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_DISCOVERY"):
             env.pop(key, None)
         env.update({f"AUDIOLIBRARYTOOLKIT_TEST_{name}": str(value) for name, value in hooks.items()})
         return env
@@ -761,7 +762,7 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 
-    def test_job_scan_pause_stops_cached_record_reuse(self):
+    def test_job_scan_pause_after_discovery_keeps_catalog_unpublished(self):
         library, sources = self.job_library(albums=3, tracks=2)
         config = self.work / "scan-cache-config.json"
         settings = json.loads(self.config.read_text(encoding="utf-8"))
@@ -771,7 +772,8 @@ class ConversionTests(unittest.TestCase):
         first = run(ARGS.converter, "scan", library, *common, env=self.job_environment())
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         # Every track is now cached; an album-boundary pause must not walk the rest of the batch.
-        paused = run(ARGS.converter, "scan", library, *common, env=self.job_environment(PAUSE_ON_BEGIN=1))
+        paused = run(ARGS.converter, "scan", library, *common,
+                     env=self.job_environment(PAUSE_AFTER_DISCOVERY=1))
         self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
         env = self.job_environment()
         [record] = self.job_records(env)
@@ -782,6 +784,28 @@ class ConversionTests(unittest.TestCase):
         albums = [album for part in catalog.glob("media_out_*.json")
                   for album in json.loads(part.read_text(encoding="utf-8"))]
         self.assertEqual(sum(len(album["Tracks"]) for album in albums), 6)
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_scan_pause_during_discovery_is_resumable(self):
+        library, sources = self.job_library(albums=3, tracks=1)
+        for folder in range(2048):
+            (library / f"empty folder {folder:04d}").mkdir()
+        paused = run(ARGS.converter, "scan", library, "--output-dir", self.output, "--config", self.config,
+                     env=self.job_environment(PAUSE_ON_BEGIN=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        self.assertNotIn("First pass: Completed", paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["operation"], record["status"], record["completed"]),
+                         ("scan", "paused", 0), record)
+        catalog = self.output / "catalog-json" / library.name
+        self.assertFalse(catalog.exists() and any(catalog.glob("media_out_*.json")))
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        albums = [album for part in catalog.glob("media_out_*.json")
+                  for album in json.loads(part.read_text(encoding="utf-8"))]
+        self.assertEqual(sum(len(album["Tracks"]) for album in albums), 3)
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 
@@ -876,8 +900,10 @@ class ConversionTests(unittest.TestCase):
                   "parameters": {"jobId": job["jobId"]}})
             resumed_job, _ = until("resume", "job")
             self.assertEqual((resumed_job["jobId"], resumed_job["resumed"]), (job["jobId"], True))
-            resumed, _ = until("resume")
+            resumed, resume_events = until("resume")
             self.assertEqual(resumed["status"], "succeeded", resumed)
+            self.assertGreater(max(event["progress"]["overallFraction"]
+                for event in resume_events if event["type"] == "progress"), 0)
             send({"requestId": "dismiss-missing", "type": "run", "operation": "dismissUnfinishedWork",
                   "parameters": {"jobId": job["jobId"]}})
             self.assertEqual(until("dismiss-missing")[0]["status"], "failed")

@@ -331,9 +331,13 @@ void validateAlbumTags(TrackInfoList& tracks)
 
 
 
-CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(std::filesystem::path albumCollectionDirPath, bool bIncludeMetadata, size_t batchSize, ScanDiscoveryCounts* counts) {
+CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
+    std::filesystem::path albumCollectionDirPath, bool bIncludeMetadata, size_t batchSize,
+    ScanDiscoveryCounts* counts, std::function<bool()> shouldStop, bool* stoppedEarly,
+    bool resuming) {
 
     std::chrono::steady_clock::time_point startTimePoint = std::chrono::steady_clock::now();
+    if (stoppedEarly) *stoppedEarly = false;
     spdlog::debug("===Loading album collection from storage===");
     if (PlatformUtils::IsLinkOrReparsePoint(albumCollectionDirPath)) {
         throw fs::filesystem_error("Source library is a link or reparse point; scan stopped.",
@@ -344,14 +348,22 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(std::fil
     std::map<fs::path, TrackInfoList> albumMap;
     albumMap[albumCollectionDirPath];
 
-    spdlog::info("First pass: Find all folders, Please wait (might take a few minutes)...");
+    spdlog::info(resuming
+        ? "Checking folders for scan resume..."
+        : "First pass: Find all folders, Please wait (might take a few minutes)...");
 
     {
         // First pass: discover folders (the count of entries is unknown until the walk completes)
-        RunLogging::PhaseProgress discovery("Scan discovery", std::nullopt, "entries", "folders", "scan.discovery");
+        RunLogging::PhaseProgress discovery(resuming ? "Checking folders for resume" : "Scan discovery",
+            std::nullopt, "entries", "folders", "scan.discovery");
         const int maxDepth = AppSettingsJson::AppSetting()->RecursionDirectorySearchDepth;
         for (auto it = fs::recursive_directory_iterator(albumCollectionDirPath);
             it != fs::recursive_directory_iterator(); ++it) {
+            if (shouldStop && shouldStop()) {
+                discovery.Finish(false);
+                if (stoppedEarly) *stoppedEarly = true;
+                co_return;
+            }
             const auto& entry = *it;
             discovery.Advance();
             if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
@@ -384,7 +396,17 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(std::fil
         // Second pass: collect audio files one level deep in each discovered folder
         RunLogging::PhaseProgress collection("Scan track collection", albumMap.size(), "folders", "albums", "scan.collection");
         for (auto& [folderPath, trackList] : albumMap) {
+            if (shouldStop && shouldStop()) {
+                collection.Finish(false);
+                if (stoppedEarly) *stoppedEarly = true;
+                co_return;
+            }
             for (const auto& entry : fs::directory_iterator(folderPath)) {
+                if (shouldStop && shouldStop()) {
+                    collection.Finish(false);
+                    if (stoppedEarly) *stoppedEarly = true;
+                    co_return;
+                }
                 if (entry.is_regular_file() && MediaTrack::IsFileAcceptedAudioFile(entry)) {
                     if (counts) {
                         if (trackList.empty()) ++counts->albums;

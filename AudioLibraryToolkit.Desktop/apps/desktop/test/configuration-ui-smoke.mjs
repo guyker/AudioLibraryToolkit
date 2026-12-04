@@ -206,6 +206,9 @@ async function exercisePauseSettings() {
   const singlePause = [...document.querySelectorAll("button")]
     .filter((item) => item.textContent.trim().startsWith("Pause")).length === 1;
   const savedTrackPolicy = button("Pause").title.includes("track");
+  window.emitEvent({ type: "progress", progress: { sequence: 1, overallFraction: 0.1,
+    label: "Scan discovery", completed: 1, total: 10, unit: "folders", phaseElapsedMs: 1,
+    phase: "scan.discovery", phaseId: "scan.discovery" } });
   window.pauseAccepted = false;
   button("Pause").click();
   await until(() => document.body.innerText.includes("Could not pause:"));
@@ -217,7 +220,7 @@ async function exercisePauseSettings() {
   window.emitEvent({ type: "started" });
   window.emitEvent({ type: "progress", message: "Must not replace the pause message" });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const pendingSurvivesProgress = document.body.innerText.includes("Pausing after the current file");
+  const pendingSurvivesProgress = document.body.innerText.includes("Pausing scan inventory");
   window.completeOperation();
   await until(() => !button("Pausing…"));
   button("Convert audio").click();

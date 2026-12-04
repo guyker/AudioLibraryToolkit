@@ -37,11 +37,14 @@ async function runIntegration() {
     console.log("Preparing generated UI fixture");
     const inputPath = path.join(root, "library");
     const fixture = path.join(root, "fixture.flac");
+    await mkdir(inputPath, { recursive: true });
     const generated = spawnSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi",
       "-i", "sine=frequency=440:duration=5", "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
       "-c:a", "flac", fixture], { encoding: "utf8", windowsHide: true });
     assert.equal(generated.status, 0, generated.stderr);
     const audio = await readFile(fixture);
+    for (let folder = 0; folder < 2048; folder++)
+      await mkdir(path.join(inputPath, `empty-${folder}`));
     for (let album = 0; album < 4; album++) {
       const directory = path.join(inputPath, `album-${album}`);
       await mkdir(directory, { recursive: true });
@@ -94,7 +97,7 @@ async function runIntegration() {
       let requested = false;
       window.audioLibrary.onOperationEvent(({ event }) => {
         if (requested || event.type !== "progress" || !event.progress?.completed ||
-            !["scan.metadata", "conversion.execution"].includes(event.progress.phase)) return;
+            !["scan.discovery", "scan.metadata", "conversion.execution"].includes(event.progress.phase)) return;
         requested = true;
         setTimeout(() => button(mode === "pause" ? "Pause" : "Stop worker")?.click(), 0);
       });
@@ -182,7 +185,8 @@ async function runIntegration() {
     assert.equal(result.recovered, "succeeded");
     assert.equal(result.initialPolicy, "item");
     assert.equal(result.savedPolicy, "album");
-    assert.equal((await readdir(inputPath, { recursive: true })).length, 24, "Source tree gained or lost entries");
+    assert.equal((await readdir(inputPath, { recursive: true })).length, 2072,
+      "Source tree gained or lost entries");
     for (let album = 0; album < 4; album++) {
       for (let track = 0; track < 5; track++)
         assert.deepEqual(await readFile(path.join(inputPath, `album-${album}`, `${track}.flac`)), audio);

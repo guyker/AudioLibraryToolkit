@@ -247,8 +247,11 @@ for a request that has already completed is ignored. Only `convert`, `repair`, `
 `retryFailedItems` runs can be paused. The run then ends with `completed.status: "paused"`, exit code 3 and its
 `jobId`; completed outputs and the conversion in-progress marker are kept, and nothing is renamed or rolled back.
 A scan publishes nothing until it completes; completed tracks are journaled at the requested tier and finished
-batches checkpointed in the job state. Pause checks do not depend on the discovery batch threshold. Paused runs
-carry no `diagnostics`. The backend also pauses on its own (same completion) when the output folder becomes
+batches checkpointed in the job state. The scan job is registered before folder discovery, and pause is checked
+between filesystem entries during discovery and track collection as well as at metadata/decode work boundaries,
+independently of the discovery batch threshold. Resuming a scan repeats folder and track inventory; valid checkpointed
+records are reused. Resume progress events use the original operation's stage weights. Paused runs carry no
+`diagnostics`. The backend also pauses on its own (same completion) when the output folder becomes
 unreachable or its drive has less than 1 GiB free; the job's `pauseReason` is then `output-unavailable` or
 `low-disk-space` instead of `user`. Journal/registry write failures log an error and request a safe stop with
 `pauseReason: "job-state-write-failed"`; completed items whose evidence could not be saved may need to run again.

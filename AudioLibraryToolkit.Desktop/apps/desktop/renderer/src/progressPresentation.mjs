@@ -20,7 +20,9 @@ export function progressPresentation(progress, state, message, operation, elapse
   const running = state === "running";
   const percent = state === "succeeded" ? 100
     : progress ? Math.floor(progress.overallFraction * 100 + Number.EPSILON * 100) : structuredAvailable ? 0 : null;
-  const summary = running && progress
+  const pausePending = running && typeof message === "string" &&
+    (message.startsWith("Pausing") || message.startsWith("Pause queued"));
+  const summary = pausePending ? message : running && progress
     ? `${progress.label}: ${progress.completed}${progress.total === null ? "" : `/${progress.total}`} ${progress.unit}`
     : message;
   const item = running ? progress?.item : undefined;

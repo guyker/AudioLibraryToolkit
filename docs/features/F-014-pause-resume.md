@@ -22,7 +22,10 @@ written to source libraries. Job state has two parts:
   3 (worker status `paused`); its completed outputs and the conversion in-progress marker remain, and nothing is
   renamed. A paused scan publishes nothing; completed tracks are journaled and finished batches checkpointed.
   Resume reuses unchanged tracks at the requested scan tier, including those from a partially processed album.
-  Pause is checked within metadata/decode work, independently of the discovery batch size.
+  Scan jobs are registered before folder discovery; pause is checked between discovered filesystem entries, track
+  collection entries, metadata reads and decode claims. Pausing during discovery publishes nothing; resume repeats
+  folder discovery/collection, then reuses valid checkpointed track records. Resume progress uses the original
+  operation's stage weights.
 - **Automatic pause.** Before claiming each item the run pauses when the output folder is unreachable (drive removed)
   or its drive has less than 1 GiB free (`output-unavailable` / `low-disk-space`).
   Job-state write failures also stop new work and log the cause (`job-state-write-failed`); initial persistence
@@ -56,11 +59,12 @@ written to source libraries. Job state has two parts:
   `AudioLibraryToolkit/src/app/WorkerProtocol.cpp`; [worker protocol](../api/worker-protocol-v1.md#pause-and-unfinished-work)
 - Job state, journal, pause controller → `AudioLibraryToolkit/src/common/JobJournal.cpp`
 - Item skipping and pause points → `conversion/FolderConvert.cpp#ExecuteConversion`, `repair/AudioRepair.cpp`,
-  the scan batch loop in `app/AudioLibraryToolkitMain.cpp` and `catalog/AlbumCollection.cpp#ImportMetadata`
+  `app/AudioLibraryToolkitMain.cpp#ScanFolderAndCreateJSON`,
+  `catalog/AlbumCollection.cpp#AlbumCollection::LoadAlbumsCo` and `#AlbumCollection::ImportMetadata`
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Persistent jobs (pause/resume)
-- K-097 (pause keeps output and marker; resume adopts it), supersedes K-030; K-083 (source libraries read-only)
+- K-097 (pause preserves verified output and its job journal); K-083 (source libraries read-only)
 
 ## Acceptance checks
 - [ ] `ctest --preset windows-debug` passes, including `test_job_*` in `tests/audio_library_integration.py`.
@@ -72,6 +76,8 @@ written to source libraries. Job state has two parts:
 - [ ] A paused scan leaves the previous catalog JSON byte-for-byte unchanged until the resumed scan completes.
 - [ ] With the default batch threshold (1000), a scan paused while reading/decoding stops before unclaimed tracks;
       album scope finishes the active album. Repeated pause/resume publishes every track exactly once.
+- [ ] A scan paused during folder discovery is listed as resumable, stops before completing the folder walk, and
+      resumes to a complete catalog; scan resume progress retains the scan stage weights.
 - [ ] A torn journal tail followed by another interruption preserves the new session and still resumes.
 
 ## Known limitations
@@ -79,5 +85,7 @@ written to source libraries. Job state has two parts:
 - When a desktop multi-source batch is paused, later sources are not started and are not part of the job; rerun them
   after resuming.
 - An item is redone rather than resumed mid-file; long single files restart from the beginning.
+- A resumed scan repeats the folder and track inventory passes; it reuses valid saved metadata/decode records rather
+  than repeating their work.
 - Journal flushing protects against process termination; sudden power loss may also lose device/OS write-cache data.
 - If a failed conversion renamed its output folder (`ERROR_*`/`INCOMPLETE_`), the job becomes `stale` and cannot resume.

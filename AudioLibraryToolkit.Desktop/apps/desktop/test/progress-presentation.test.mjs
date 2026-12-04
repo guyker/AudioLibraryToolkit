@@ -22,6 +22,15 @@ test("shows overall progress and track context without exposing the per-file per
   assert.equal(display.eta, "1m 57s");
 });
 
+test("shows a pending pause message without losing current progress details", () => {
+  const display = progressPresentation(progress, "running", "Pausing after the current file…",
+    "Conversion", 34000, true);
+  assert.equal(display.summary, "Pausing after the current file…");
+  assert.equal(display.percent, 29);
+  assert.equal(display.detail, "Encoding | Track 44/150");
+  assert.equal(display.filename, "06__Langsam-Ruhevoll_音.flac");
+});
+
 test("unknown totals and verification do not invent an ETA", () => {
   const display = progressPresentation({ ...progress, total: null, etaMs: null,
     item: { path: "album/track.flac", stage: "Verifying audio" } },

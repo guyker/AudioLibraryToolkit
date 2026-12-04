@@ -190,6 +190,8 @@ public:
     bool Active() const { return _active; }
     Journal& Log() { return _journal; }
     const JobRecord& Record() const { return _record; }
+    // Update the discovered item count when an operation cannot know its total before enumeration.
+    bool SetTotal(std::size_t total);
     // Thread-safe progress; persists the record at most every few seconds for crash reporting.
     void Progress(const std::string& lastItem, bool failed);
     void Paused(const std::string& reason);
