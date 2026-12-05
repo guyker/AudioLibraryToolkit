@@ -43,11 +43,28 @@ int main()
         }
     }
 
+    BoundedTaskRunner::Executor executor(maxWorkers);
+    std::vector<unsigned int> repeatedExecutions(taskCount, 0);
+    for (int batch = 0; batch < 2; ++batch)
+    {
+        executor.ForEach(taskCount, [&](std::size_t taskIndex) {
+            ++repeatedExecutions[taskIndex];
+        });
+    }
+    for (const auto executionCount : repeatedExecutions)
+    {
+        if (executionCount != 2)
+        {
+            std::cerr << "The reusable executor skipped or repeated a task.\n";
+            return 1;
+        }
+    }
+
     std::atomic_size_t completedTasks{ 0 };
     bool exceptionPropagated = false;
     try
     {
-        BoundedTaskRunner::ForEach(100, maxWorkers, [&](std::size_t taskIndex) {
+        executor.ForEach(100, [&](std::size_t taskIndex) {
             if (taskIndex == 23)
             {
                 throw std::runtime_error("expected task failure");
@@ -62,6 +79,16 @@ int main()
     if (!exceptionPropagated || completedTasks.load() != 99)
     {
         std::cerr << "Task exceptions were not rethrown after all tasks completed.\n";
+        return 1;
+    }
+
+    std::atomic_size_t recoveredTasks{ 0 };
+    executor.ForEach(17, [&](std::size_t) {
+        recoveredTasks.fetch_add(1, std::memory_order_relaxed);
+    });
+    if (recoveredTasks.load() != 17)
+    {
+        std::cerr << "The reusable executor did not recover after a task exception.\n";
         return 1;
     }
 

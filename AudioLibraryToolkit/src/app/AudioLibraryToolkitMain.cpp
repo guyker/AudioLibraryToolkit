@@ -7,6 +7,7 @@
 #include <cwctype>
 #include <fstream>
 #include <filesystem>
+#include <iterator>
 #include <array>
 #include <algorithm>
 #include <mutex>
@@ -31,6 +32,7 @@
 #include <memory>
 #include <system_error>
 #include <any>
+#include <string_view>
 
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -300,6 +302,9 @@ struct ScanManifestData
     std::map<std::string, std::size_t> unsupportedFormats;
 };
 
+using ScanBatchFingerprint = std::pair<std::uintmax_t, std::string>;
+using ScanBatchFingerprints = std::map<std::string, ScanBatchFingerprint>;
+
 std::optional<std::string> sha256File(const fs::path& path)
 {
     std::unique_ptr<AVSHA, decltype(&av_free)> hash(av_sha_alloc(), &av_free);
@@ -328,12 +333,17 @@ std::optional<std::string> sha256File(const fs::path& path)
     return result;
 }
 
-std::optional<std::string> sha256Text(const std::string& value)
+std::optional<std::string> sha256Text(std::string_view value)
 {
     std::unique_ptr<AVSHA, decltype(&av_free)> hash(av_sha_alloc(), &av_free);
     if (!hash || av_sha_init(hash.get(), 256) < 0) return std::nullopt;
-    av_sha_update(hash.get(), reinterpret_cast<const std::uint8_t*>(value.data()),
-        static_cast<unsigned int>(value.size()));
+    constexpr std::size_t chunkSize = 64 * 1024;
+    for (std::size_t offset = 0; offset < value.size(); offset += chunkSize) {
+        const auto count = (std::min)(chunkSize, value.size() - offset);
+        av_sha_update(hash.get(),
+            reinterpret_cast<const std::uint8_t*>(value.data() + offset),
+            static_cast<unsigned int>(count));
+    }
     std::array<std::uint8_t, 32> digest{};
     av_sha_final(hash.get(), digest.data());
     static constexpr char hex[] = "0123456789abcdef";
@@ -551,7 +561,8 @@ bool writeScanManifest(const fs::path& stagedDirectory, ScanManifestData& manife
 }
 
 bool validateScanManifest(const fs::path& inputDirectory,
-    const std::vector<fs::path>& jsonFiles, const DirectoryContentEntryList* albums)
+    const std::vector<fs::path>& jsonFiles, const DirectoryContentEntryList* albums,
+    const ScanBatchFingerprints* verifiedBatchFingerprints = nullptr)
 {
     const auto path = inputDirectory / "scan-manifest.json";
     std::error_code ec;
@@ -593,8 +604,21 @@ bool validateScanManifest(const fs::path& inputDirectory,
             spdlog::error("Scan batch '{}' is missing.", batch.file);
             return false;
         }
-        const auto size = fs::file_size(*found->second, ec);
-        const auto digest = ec ? std::nullopt : sha256File(*found->second);
+        std::uintmax_t size = 0;
+        std::optional<std::string> digest;
+        if (verifiedBatchFingerprints != nullptr) {
+            const auto fingerprint = verifiedBatchFingerprints->find(batch.file);
+            if (fingerprint == verifiedBatchFingerprints->end()) {
+                spdlog::error("Scan batch '{}' was not fingerprinted while loading the cache.", batch.file);
+                return false;
+            }
+            size = fingerprint->second.first;
+            digest = fingerprint->second.second;
+        }
+        else {
+            size = fs::file_size(*found->second, ec);
+            digest = ec ? std::nullopt : sha256File(*found->second);
+        }
         if (ec || !digest || size != batch.sizeBytes || *digest != batch.sha256) {
             spdlog::error("Scan batch '{}' does not match its manifest.", batch.file);
             return false;
@@ -1143,21 +1167,56 @@ std::map<std::string, MediaRecord> loadCatalogCache(
     }
 
     const auto normalizedRoot = fs::absolute(libraryRoot).lexically_normal();
+    const auto manifestPath = cacheDirectory / "scan-manifest.json";
+    std::error_code manifestError;
+    const auto manifestStatus = fs::symlink_status(manifestPath, manifestError);
+    const bool manifestExists = !manifestError && fs::exists(manifestStatus);
+    if (manifestError && manifestError != std::errc::no_such_file_or_directory) {
+        spdlog::warn("Ignoring the incremental metadata cache because its manifest cannot be inspected.");
+        return {};
+    }
+
     AlbumCollection collection;
     auto allAlbums = std::make_shared<DirectoryContentEntryList>();
+    ScanBatchFingerprints batchFingerprints;
     RunLogging::PhaseProgress reading("Reading previous catalog", files.size(), "files", "", "scan.preparation");
     for (const auto& file : files) {
-        const auto albums = collection.LoadAlbumsFromJSON(file);
+        std::ifstream input(file, std::ios::binary);
+        if (!input) {
+            spdlog::warn("Ignoring the incremental metadata cache because '{}' could not be read.",
+                pathToUtf8(file));
+            return {};
+        }
+        const std::istreambuf_iterator<char> end;
+        std::string contents(std::istreambuf_iterator<char>(input), end);
+        if (input.bad()) {
+            spdlog::warn("Ignoring the incremental metadata cache because '{}' could not be read completely.",
+                pathToUtf8(file));
+            return {};
+        }
+        auto albums = collection.LoadAlbumsFromJSON(file, contents);
         if (!albums) {
             spdlog::warn("Ignoring the incremental metadata cache because '{}' could not be read.",
                 pathToUtf8(file));
             return {};
         }
-        allAlbums->insert(allAlbums->end(), albums->begin(), albums->end());
+        if (manifestExists) {
+            const auto digest = sha256Text(contents);
+            if (!digest) {
+                spdlog::warn("Ignoring the incremental metadata cache because '{}' could not be hashed.",
+                    pathToUtf8(file));
+                return {};
+            }
+            batchFingerprints.emplace(pathToUtf8(file.filename()),
+                ScanBatchFingerprint{ static_cast<std::uintmax_t>(contents.size()), *digest });
+        }
+        allAlbums->insert(allAlbums->end(),
+            std::make_move_iterator(albums->begin()), std::make_move_iterator(albums->end()));
         reading.Advance();
     }
     reading.Finish();
-    if (!validateScanManifest(cacheDirectory, files, allAlbums.get())) {
+    if (!validateScanManifest(cacheDirectory, files, allAlbums.get(),
+            manifestExists ? &batchFingerprints : nullptr)) {
         spdlog::warn("Ignoring the incremental metadata cache because its scan manifest is incomplete.");
         return {};
     }
@@ -1165,8 +1224,8 @@ std::map<std::string, MediaRecord> loadCatalogCache(
         spdlog::warn("Ignoring the incremental metadata cache because its albums are incomplete.");
         return {};
     }
-    for (const auto& album : *allAlbums) {
-        for (const auto& track : album.trackList) {
+    for (auto& album : *allAlbums) {
+        for (auto& track : album.trackList) {
             if (!track.catalogRecord || !track.libraryRoot ||
                 fs::absolute(*track.libraryRoot).lexically_normal() != normalizedRoot) {
                 spdlog::warn("Ignoring the incremental metadata cache because its library identity does not match.");
@@ -1174,7 +1233,7 @@ std::map<std::string, MediaRecord> loadCatalogCache(
             }
             const auto sourcePath = fs::absolute(
                 album.path.path() / track.trackPath).lexically_normal();
-            if (!cache.emplace(pathToUtf8(sourcePath), *track.catalogRecord).second) {
+            if (!cache.emplace(pathToUtf8(sourcePath), std::move(*track.catalogRecord)).second) {
                 spdlog::warn("Ignoring the incremental metadata cache because it contains duplicate file identities.");
                 return {};
             }

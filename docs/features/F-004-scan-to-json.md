@@ -47,7 +47,11 @@ rescan retires archives owned by the previous manifest even when archiving is di
 The reader records findings for missing title/artist/album tags, malformed track/disc numbers, non-ISO dates,
 malformed MusicBrainz UUIDs, ISRCs and EAN/UPC/GTIN check digits, inconsistent album-level tags within a directory,
 and duplicate/gapped per-disc track numbering or inconsistent/mismatched declared totals. These findings do not
-discard otherwise usable records or claim that a folder is a complete album. When asynchronous metadata reads are enabled, each album uses a bounded worker group. A positive
+discard otherwise usable records or claim that a folder is a complete album. When asynchronous metadata reads are enabled,
+a bounded worker pool is reused across albums within each metadata batch. Integrity and analysis reads can decode each
+track after its metadata read completes, with decode concurrency limited independently by `DecodeWorkers`; when
+asynchronous reads are disabled, metadata remains serial and requested decodes still use their bounded worker pool.
+A positive
 `MetadataScanMaxThreads` sets the cap; the default value `0` selects hardware concurrency (falling back to 4).
 The scan writes batches of up to `AlbumsSplitThreshold` albums to
 `OutDirectory/catalog-json/<name>/media_out_<name>[_<n>].json`. Previous generated JSON is replaced per library through staging,

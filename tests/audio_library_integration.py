@@ -388,7 +388,12 @@ class ConversionTests(unittest.TestCase):
                     installed = [p for p in converted if p["phase"] == "conversion.execution"]
                     self.assertEqual(installed[-1]["completed"], 3)
                     self.assertTrue(any(p["phase"] == "conversion.finalization" for p in converted))
-                for asynchronous, tier in ((False, "catalog"), (True, "catalog"), (True, "analysis")):
+                for asynchronous, tier in (
+                    (False, "catalog"),
+                    (True, "catalog"),
+                    (False, "analysis"),
+                    (True, "analysis"),
+                ):
                     settings["UseAsyncMetadataReads"] = asynchronous
                     config.write_text(json.dumps(settings), encoding="utf-8")
                     scanned = request("scan", {"inputPath": str(source), "tier": tier, "fullRescan": True,
@@ -3443,9 +3448,9 @@ class ConversionTests(unittest.TestCase):
         result = self.legacy(libraries, "2\n\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Completed", 1, "JSON batch files")
-        self.assertEqual(result.stdout.count("First pass: Find all folders"), 1)
+        self.assertEqual(result.stdout.count("Discovering folders and collecting tracks..."), 1)
         self.assertRegex(result.stdout, r"Scan discovery: \d+ entries \(total unknown\), \d+ folders, .* \[done\]")
-        self.assertRegex(result.stdout, r"Scan track collection: (\d+)/\1 folders \(100%\), 1 albums, .* \[done\]")
+        self.assertRegex(result.stdout, r"Scan track collection: 1 tracks \(total unknown\), 1 albums, .* \[done\]")
         json_path = self.output / "catalog-json" / "Library" / "media_out_Library_1.json"
         self.assertTrue(json_path.exists())
         before = json_path.read_bytes()
@@ -5148,7 +5153,7 @@ class ConversionTests(unittest.TestCase):
             result = self.legacy(libraries, "2\n\nRUN\n", AlbumsSplitThreshold=2,
                                  UseAsyncFFmpegCalls=asynchronous)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.count("First pass: Find all folders"), 1)
+            self.assertEqual(result.stdout.count("Discovering folders and collecting tracks..."), 1)
             menu_files = sorted((self.output / "catalog-json" / self.source.name).glob("media_out_*_[12].json"))
             self.assertEqual(len(menu_files), 2)
             expected = [json.loads(path.read_text(encoding="utf-8")) for path in menu_files]

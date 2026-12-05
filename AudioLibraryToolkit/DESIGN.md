@@ -502,13 +502,17 @@ still race ordinary filesystem operations.
 entry is a symlink or reparse point, including regular-file links; the scan does not follow or silently omit links.
 Discovery also does not descend below `RecursionDirectorySearchDepth`; each depth-limited folder is logged, counted
 in the menu preview and recorded as a `scan_depth_limit_skipped` warning with `affectedPath` in `scan-report.json`.
-Discovery then
+One bounded-depth recursive walk collects both folders and accepted audio files; it avoids a separate full-tree
+folder pass followed by per-folder enumeration. Discovery then
 reuses prior records for unchanged `(path, size, full-precision mtime)`
-when `Incremental=true` (unless CLI `--full-rescan` is specified), recompute album-level findings from current tracks,
-read remaining accepted formats from `CatalogExtensions` with `TagLibReader`, then read container chapters through
+when `Incremental=true` (unless CLI `--full-rescan` is specified), and recomputes album-level findings from current tracks.
+It then reads remaining accepted formats from `CatalogExtensions` with `TagLibReader`, and container chapters through
 the linked FFmpeg libraries
-(`AlbumCollection::ImportMetadata`, optionally using bounded workers controlled by `UseAsyncMetadataReads`),
-sort by normalized album artist, write schema-v2 records to a staging sibling directory
+(`AlbumCollection::ImportMetadata`). When asynchronous metadata reads are enabled, a bounded worker pool is reused
+across albums within each metadata batch, and each track's requested integrity or analysis decode starts after its
+metadata read completes; decode concurrency is independently limited by `DecodeWorkers`. With asynchronous reads
+disabled, metadata remains serial and requested decodes use their bounded worker pool. The scan then sorts
+by normalized album artist and writes schema-v2 records to a staging sibling directory
 (`AlbumCollection::SaveAlbumsToJSON`), optionally archive and verify native FLAC metadata without copying audio, then
 write a `scan-manifest.json` containing the complete batch set, byte sizes, SHA-256 digests, archive policy and references.
 Archive export defaults to off (`ScanFlacMetadataArchives=false`); the menu asks per run and CLI archive flags override
@@ -925,8 +929,8 @@ as usable audio metadata.
   atomically. A new convert/repair run reserves its marker exclusively before taking the job lock inside it; a resume
   checks the marker's `run.json` identity, takes the lock, and only then discards abandoned temporaries. A failed
   conversion closes the journal and lock before renaming its owned folder (open handles block the rename on Windows).
-  Scan jobs are registered before discovery. Directory discovery and track collection poll the pause controller
-  between filesystem entries; a scan stopped there has no partial catalog and resumes by rebuilding the inventory.
+  Scan jobs are registered before discovery. The combined directory and track inventory walk polls the pause
+  controller between filesystem entries; a scan stopped there has no partial catalog and resumes by rebuilding the inventory.
   Metadata/decode claims, including reuse of cached records, also poll independently of `AlbumsSplitThreshold`:
   album scope finishes the active album, item scope starts no further reads, decodes or cache reuse. Each completed
   track at the requested tier is journaled before its progress event; resume overlays those records on batch checkpoints,

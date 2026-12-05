@@ -22,9 +22,9 @@ written to source libraries. Job state has two parts:
   3 (worker status `paused`); its completed outputs and the conversion in-progress marker remain, and nothing is
   renamed. A paused scan publishes nothing; completed tracks are journaled and finished batches checkpointed.
   Resume reuses unchanged tracks at the requested scan tier, including those from a partially processed album.
-  Scan jobs are registered before folder discovery; pause is checked between discovered filesystem entries, track
-  collection entries, metadata reads and decode claims. Pausing during discovery publishes nothing; resume repeats
-  folder discovery/collection, then reuses valid checkpointed track records. Resume progress uses the original
+  Scan jobs are registered before folder discovery; pause is checked between entries in the combined folder/track
+  inventory walk, metadata reads and decode claims. Pausing during discovery publishes nothing; resume repeats
+  the inventory walk, then reuses valid checkpointed track records. Resume progress uses the original
   operation's stage weights.
 - **Automatic pause.** Before claiming each item the run pauses when the output folder is unreachable (drive removed)
   or its drive has less than 1 GiB free (`output-unavailable` / `low-disk-space`).
@@ -93,7 +93,7 @@ written to source libraries. Job state has two parts:
 - When a desktop multi-source batch is paused, later sources are not started and are not part of the job; rerun them
   after resuming.
 - An item is redone rather than resumed mid-file; long single files restart from the beginning.
-- A resumed scan repeats the folder and track inventory passes; it reuses valid saved metadata/decode records rather
-  than repeating their work.
+- A resumed scan repeats the combined folder/track inventory walk; it reuses valid saved metadata/decode records
+  rather than repeating their work.
 - Journal flushing protects against process termination; sudden power loss may also lose device/OS write-cache data.
 - If a failed conversion renamed its output folder (`ERROR_*`/`INCOMPLETE_`), the job becomes `stale` and cannot resume.

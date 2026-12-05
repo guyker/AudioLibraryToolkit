@@ -40,7 +40,7 @@
 #include "rapidjson/stringbuffer.h"
 #include <set>
 #include <string>
-
+#include <string_view>
 #include <filesystem>
 #include "MediaAlbum.h"
 #include "CommonUtils.h"
@@ -90,6 +90,8 @@ public:
 
 	// load albums from a Json file
 	std::shared_ptr<DirectoryContentEntryList> LoadAlbumsFromJSON(std::filesystem::path dirPath);
+	std::shared_ptr<DirectoryContentEntryList> LoadAlbumsFromJSON(
+		std::filesystem::path dirPath, std::string_view json);
 	bool ReassembleAlbums(std::shared_ptr<DirectoryContentEntryList> albumListPtr);
 	//Save album list and metadata to JSON file
 	bool SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList> albumListPtr,

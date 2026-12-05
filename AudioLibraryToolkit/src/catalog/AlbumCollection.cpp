@@ -16,6 +16,7 @@
 #include <charconv>
 #include <cstdint>
 #include <limits>
+#include <semaphore>
 #include <ranges>
 #include <format>
 #include <spdlog/spdlog.h>
@@ -30,7 +31,6 @@
 #include "AlbumCollection.h"
 #include "CatalogDatabase.h"
 #include "BoundedTaskRunner.h"
-#include "DirectoryProgressEstimate.h"
 #include "MediaTrack.h"
 #include "FolderConvert.h"
 #include "JsonUtils.h"
@@ -350,33 +350,32 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
     albumMap[albumCollectionDirPath];
 
     spdlog::info(resuming
-        ? "Checking folders for scan resume..."
-        : "First pass: Find all folders, Please wait (might take a few minutes)...");
+        ? "Checking folders and tracks for scan resume..."
+        : "Discovering folders and collecting tracks...");
 
-    {
-        // First pass: discover folders (the count of entries is unknown until the walk completes)
-        RunLogging::PhaseProgress discovery(resuming ? "Checking folders for resume" : "Scan discovery",
-            std::nullopt, "entries", "folders", "scan.discovery");
-        const int maxDepth = AppSettingsJson::AppSetting()->RecursionDirectorySearchDepth;
-        CommonUtils::DirectoryProgressEstimate estimate(albumCollectionDirPath, maxDepth);
-        if (estimate.HasEstimate()) discovery.SetEstimatedFraction(0);
-        for (auto it = fs::recursive_directory_iterator(albumCollectionDirPath);
-            it != fs::recursive_directory_iterator(); ++it) {
-            if (shouldStop && shouldStop()) {
-                discovery.Finish(false);
-                if (stoppedEarly) *stoppedEarly = true;
-                co_return;
-            }
-            const auto& entry = *it;
-            discovery.Advance();
-            if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
-                it.disable_recursion_pending();
-                throw fs::filesystem_error("Source library contains a link or reparse point; scan stopped.",
-                    entry.path(), std::make_error_code(std::errc::too_many_symbolic_link_levels));
-            }
-            if (!entry.is_directory()) {
-                continue;
-            }
+    int albumCount = 0;
+    const int maxDepth = AppSettingsJson::AppSetting()->RecursionDirectorySearchDepth;
+    RunLogging::PhaseProgress discovery(resuming ? "Checking folders for resume" : "Scan discovery",
+        std::nullopt, "entries", "folders", "scan.discovery");
+    RunLogging::PhaseProgress collection("Scan track collection", std::nullopt,
+        "tracks", "albums", "scan.collection");
+    for (auto it = fs::recursive_directory_iterator(albumCollectionDirPath);
+        it != fs::recursive_directory_iterator(); ++it) {
+        if (shouldStop && shouldStop()) {
+            discovery.Finish(false);
+            collection.Finish(false);
+            if (stoppedEarly) *stoppedEarly = true;
+            co_return;
+        }
+
+        const auto& entry = *it;
+        discovery.Advance();
+        if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
+            it.disable_recursion_pending();
+            throw fs::filesystem_error("Source library contains a link or reparse point; scan stopped.",
+                entry.path(), std::make_error_code(std::errc::too_many_symbolic_link_levels));
+        }
+        if (entry.is_directory()) {
             // Library-root children have depth 1; deeper folders are neither cataloged nor traversed.
             if (it.depth() + 1 > maxDepth) {
                 spdlog::warn("Skipping folder beyond RecursionDirectorySearchDepth {}: '{}'.",
@@ -387,48 +386,27 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
             }
             albumMap[entry.path()];
             discovery.AdvanceSecondary();
-            if (const auto fraction = estimate.Enter(it.depth())) discovery.SetEstimatedFraction(*fraction);
+            continue;
         }
-        discovery.Finish();
-    }
-    spdlog::info("First pass: Completed, found {} folders [{}]", albumMap.size(), CommonUtils::GetDurationinString(startTimePoint, std::chrono::steady_clock::now()));
-    startTimePoint = std::chrono::steady_clock::now();
+        if (!entry.is_regular_file() || !MediaTrack::IsFileAcceptedAudioFile(entry.path())) {
+            continue;
+        }
 
-    int albumCount = 0;
-    spdlog::info("Second pass: Collect tracks one level deep...");
-    {
-        // Second pass: collect audio files one level deep in each discovered folder
-        RunLogging::PhaseProgress collection("Scan track collection", albumMap.size(), "folders", "albums", "scan.collection");
-        for (auto& [folderPath, trackList] : albumMap) {
-            if (shouldStop && shouldStop()) {
-                collection.Finish(false);
-                if (stoppedEarly) *stoppedEarly = true;
-                co_return;
-            }
-            for (const auto& entry : fs::directory_iterator(folderPath)) {
-                if (shouldStop && shouldStop()) {
-                    collection.Finish(false);
-                    if (stoppedEarly) *stoppedEarly = true;
-                    co_return;
-                }
-                if (entry.is_regular_file() && MediaTrack::IsFileAcceptedAudioFile(entry)) {
-                    if (counts) {
-                        if (trackList.empty()) ++counts->albums;
-                        ++counts->tracks;
-                    }
-                    uintmax_t fileSize = fs::file_size(entry.path());
-                    trackList.push_back({ entry.path().filename(), fileSize, FFprobeOutput{}, std::nullopt, std::nullopt });
-                }
-            }
-            if (!trackList.empty()) {
-                ++albumCount;
-                collection.AdvanceSecondary();
-            }
-            collection.Advance();
+        auto& trackList = albumMap[entry.path().parent_path()];
+        if (trackList.empty()) {
+            ++albumCount;
+            if (counts) ++counts->albums;
+            collection.AdvanceSecondary();
         }
-        collection.Finish();
+        if (counts) ++counts->tracks;
+        trackList.push_back({ entry.path().filename(), entry.file_size(),
+            FFprobeOutput{}, std::nullopt, std::nullopt });
+        collection.Advance();
     }
-    spdlog::info("Second pass: Completed, found {} albums [{}]", albumCount, CommonUtils::GetDurationinString(startTimePoint, std::chrono::steady_clock::now()));
+    discovery.Finish();
+    collection.Finish();
+    spdlog::info("Discovery and track collection completed, found {} albums [{}]", albumCount,
+        CommonUtils::GetDurationinString(startTimePoint, std::chrono::steady_clock::now()));
     startTimePoint = std::chrono::steady_clock::now();
 
     // Convert map to std::shared_ptr<std::vector<MediaAlbum>> in batches
@@ -666,6 +644,27 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
     const auto progressPath = [&](const std::filesystem::path& path) {
         return CommonUtils::path_to_utf8(progressRoot.empty() ? path : path.lexically_relative(progressRoot));
     };
+    const auto settings = AppSettingsJson::AppSetting();
+    const int requestedTier = scanTierRank(settings->ScanTier);
+    const unsigned int hardwareConcurrency = std::thread::hardware_concurrency();
+    const size_t automaticMetadataLimit = hardwareConcurrency == 0 ? 4 : hardwareConcurrency;
+    const size_t metadataLimit = settings->MetadataScanMaxThreads > 0
+        ? static_cast<size_t>(settings->MetadataScanMaxThreads)
+        : automaticMetadataLimit;
+    const size_t automaticDecodeLimit = hardwareConcurrency <= 1
+        ? 1 : std::min<std::size_t>(4, hardwareConcurrency / 2);
+    const size_t configuredDecodeLimit = settings->DecodeWorkers > 0
+        ? static_cast<size_t>(settings->DecodeWorkers)
+        : automaticDecodeLimit;
+    const auto semaphoreLimit = (std::min)(configuredDecodeLimit,
+        static_cast<size_t>((std::numeric_limits<std::ptrdiff_t>::max)()));
+    std::counting_semaphore<> decodeSlots(static_cast<std::ptrdiff_t>(semaphoreLimit));
+    size_t maximumAlbumTrackCount = 0;
+    for (const auto& album : *albumListPtr) {
+        maximumAlbumTrackCount = (std::max)(maximumAlbumTrackCount, album.trackList.size());
+    }
+    std::unique_ptr<BoundedTaskRunner::Executor> metadataExecutor;
+    std::unique_ptr<BoundedTaskRunner::Executor> decodeExecutor;
     size_t albumCount = 0;
        
     for (auto& album : *albumListPtr)
@@ -682,7 +681,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
 			spdlog::error("{}", CommonUtils::utf8string_to_string(albumPath.path().generic_u8string()));
         }
         std::shared_ptr<CommonUtils::ProgressBarInfo> subProgressInfoPtr{ nullptr };
-        if (AppSettingsJson::AppSetting()->AlbumsSplitThreshold < totalCount)
+        if (settings->AlbumsSplitThreshold < totalCount)
         {
             subProgressInfoPtr = std::make_shared<CommonUtils::ProgressBarInfo>("Processing...", albumCount++, albumListPtr->size(), name, 20);
         }
@@ -717,15 +716,14 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                 if (cachedRecords != nullptr && cached != cachedRecords->end() &&
                     cached->second.metadataInventoryVersion >= 1 &&
                     cached->second.relativePath == CommonUtils::path_to_utf8(track.trackPath) &&
-                    scanTierRank(cached->second.scanTier) >=
-                        scanTierRank(AppSettingsJson::AppSetting()->ScanTier) &&
-                    (AppSettingsJson::AppSetting()->ScanTier != "analysis" ||
+                    scanTierRank(cached->second.scanTier) >= requestedTier &&
+                    (settings->ScanTier != "analysis" ||
                         (cached->second.signal.measurements.contains("silenceThresholdDbfs") &&
                             cached->second.signal.measurements.at("silenceThresholdDbfs") ==
-                                AppSettingsJson::AppSetting()->FFmpeg.AnalysisSilenceThresholdDbfs &&
+                                settings->FFmpeg.AnalysisSilenceThresholdDbfs &&
                             cached->second.signal.measurements.contains("truePeakEnabled") &&
                             cached->second.signal.measurements.at("truePeakEnabled") ==
-                                (AppSettingsJson::AppSetting()->FFmpeg.AnalysisTruePeak ? 1.0 : 0.0))) &&
+                                (settings->FFmpeg.AnalysisTruePeak ? 1.0 : 0.0))) &&
                     cacheRecordMatches(trackPath, cached->second)) {
                     track.catalogRecord = cached->second;
                     track.LastErroString.reset();
@@ -749,110 +747,108 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
         // Later albums cannot start either; the caller drops incomplete tracks before checkpointing.
         if (pauseReached) break;
         if (!metadataTargets.empty()) {
-            const auto settings = AppSettingsJson::AppSetting();
-            if (bAsync) {
-                const unsigned int hardwareConcurrency = std::thread::hardware_concurrency();
-                const size_t automaticLimit = hardwareConcurrency == 0 ? 4 : hardwareConcurrency;
-                const size_t threadLimit = settings->MetadataScanMaxThreads > 0
-                    ? static_cast<size_t>(settings->MetadataScanMaxThreads)
-                    : automaticLimit;
-                BoundedTaskRunner::ForEach(metadataTargets.size(), threadLimit, [&](size_t targetIndex) {
-                    auto& target = metadataTargets[targetIndex];
+            if (bAsync && !metadataExecutor) {
+                metadataExecutor = std::make_unique<BoundedTaskRunner::Executor>(
+                    (std::min)(metadataLimit, maximumAlbumTrackCount));
+            }
+            const auto processTarget = [&](MetadataTarget& target, bool alreadyClaimed,
+                bool pipelineDecode) {
+                if (!alreadyClaimed && mayStart && !mayStart(target.path)) return;
+                if (progress) progress->SetItem({ progressPath(target.path),
+                    bAsync ? "Reading metadata (latest active file)" : "Reading metadata",
+                    std::nullopt, std::nullopt, std::nullopt });
+                auto result = TagLibReader::Read(target.path,
+                    CommonUtils::path_to_utf8(target.track->trackPath));
+                target.track->catalogRecord = std::move(result.record);
+                target.track->LastErroString = std::move(result.error);
+                target.track->diagnostics = std::move(result.diagnostics);
+                if (target.track->catalogRecord) {
+                    target.track->catalogRecord->diagnostics.insert(
+                        target.track->catalogRecord->diagnostics.end(),
+                        std::make_move_iterator(target.track->diagnostics.begin()),
+                        std::make_move_iterator(target.track->diagnostics.end()));
+                    target.track->diagnostics.clear();
+                }
+                else if (target.track->LastErroString && target.track->diagnostics.empty()) {
+                    target.track->diagnostics.push_back({
+                        "metadata", "taglib", DiagnosticCode::MetadataReadFailed, DiagnosticSeverity::Error,
+                        *target.track->LastErroString
+                    });
+                }
+
+                if (pipelineDecode && target.track->catalogRecord &&
+                    scanTierRank(target.track->catalogRecord->scanTier) < requestedTier) {
                     if (mayStart && !mayStart(target.path)) return;
                     if (progress) progress->SetItem({ progressPath(target.path),
-                        "Reading metadata (latest active file)", std::nullopt, std::nullopt, std::nullopt });
-                    auto result = TagLibReader::Read(target.path,
-                        CommonUtils::path_to_utf8(target.track->trackPath));
-                    target.track->catalogRecord = std::move(result.record);
-                    target.track->LastErroString = std::move(result.error);
-                    target.track->diagnostics = std::move(result.diagnostics);
-                    if (target.track->catalogRecord) {
-                        target.track->catalogRecord->diagnostics.insert(
-                            target.track->catalogRecord->diagnostics.end(),
-                            std::make_move_iterator(target.track->diagnostics.begin()),
-                            std::make_move_iterator(target.track->diagnostics.end()));
-                        target.track->diagnostics.clear();
-                        target.track->formatInfo = makeLegacyProjection(*target.track->catalogRecord);
+                        "Decoding (latest active file)", std::nullopt, std::nullopt, std::nullopt });
+                    decodeSlots.acquire();
+                    try {
+                        applyScanTier(target.path, *target.track->catalogRecord);
                     }
-                    else if (target.track->LastErroString && target.track->diagnostics.empty()) {
-                        target.track->diagnostics.push_back({
-                            "metadata", "taglib", DiagnosticCode::MetadataReadFailed, DiagnosticSeverity::Error,
-                            *target.track->LastErroString
-                        });
+                    catch (...) {
+                        decodeSlots.release();
+                        throw;
                     }
-                    if (completed && target.track->catalogRecord && scanTierRank(settings->ScanTier) == 0)
+                    decodeSlots.release();
+                }
+
+                if (target.track->catalogRecord && (requestedTier == 0 || pipelineDecode)) {
+                    target.track->formatInfo = makeLegacyProjection(*target.track->catalogRecord);
+                    if (completed &&
+                        scanTierRank(target.track->catalogRecord->scanTier) >= requestedTier) {
                         completed(target.path, *target.track->catalogRecord);
-                    if (progress && (scanTierRank(settings->ScanTier) == 0 || !target.track->catalogRecord))
-                        progress->Advance();
+                    }
+                }
+                if (progress && (!target.track->catalogRecord ||
+                    scanTierRank(target.track->catalogRecord->scanTier) >= requestedTier)) {
+                    progress->Advance();
+                }
+                if (!bAsync) {
+                    CommonUtils::show_progress_bar(progressInfoPtr, CommonUtils::ProgressBarType::SubProgress);
+                }
+            };
+
+            if (bAsync) {
+                metadataExecutor->ForEach(metadataTargets.size(), [&](size_t targetIndex) {
+                    processTarget(metadataTargets[targetIndex], false, true);
                 });
             }
             else {
                 for (auto& target : metadataTargets) {
                     if (mayStart && !mayStart(target.path)) break;
-                    if (progress) progress->SetItem({ progressPath(target.path),
-                        "Reading metadata", std::nullopt, std::nullopt, std::nullopt });
-                    auto result = TagLibReader::Read(target.path,
-                        CommonUtils::path_to_utf8(target.track->trackPath));
-                    target.track->catalogRecord = std::move(result.record);
-                    target.track->LastErroString = std::move(result.error);
-                    target.track->diagnostics = std::move(result.diagnostics);
-                    if (target.track->catalogRecord) {
-                        target.track->catalogRecord->diagnostics.insert(
-                            target.track->catalogRecord->diagnostics.end(),
-                            std::make_move_iterator(target.track->diagnostics.begin()),
-                            std::make_move_iterator(target.track->diagnostics.end()));
-                        target.track->diagnostics.clear();
-                        target.track->formatInfo = makeLegacyProjection(*target.track->catalogRecord);
-                    }
-                    else if (target.track->LastErroString && target.track->diagnostics.empty()) {
-                        target.track->diagnostics.push_back({
-                            "metadata", "taglib", DiagnosticCode::MetadataReadFailed, DiagnosticSeverity::Error,
-                            *target.track->LastErroString
+                    processTarget(target, true, false);
+                }
+                if (requestedTier > 0) {
+                    std::vector<MetadataTarget> decodeTargets;
+                    decodeTargets.reserve(trackList.size());
+                    for (auto& track : trackList) {
+                        if (!track.catalogRecord ||
+                            scanTierRank(track.catalogRecord->scanTier) >= requestedTier) {
+                            continue;
+                        }
+                        decodeTargets.push_back({
+                            albumPath.path() / track.trackPath,
+                            &track
                         });
                     }
-                    CommonUtils::show_progress_bar(progressInfoPtr, CommonUtils::ProgressBarType::SubProgress);
-                    if (completed && target.track->catalogRecord && scanTierRank(settings->ScanTier) == 0)
-                        completed(target.path, *target.track->catalogRecord);
-                    if (progress && (scanTierRank(settings->ScanTier) == 0 || !target.track->catalogRecord))
-                        progress->Advance();
+                    if (!decodeTargets.empty()) {
+                        if (!decodeExecutor) {
+                            decodeExecutor = std::make_unique<BoundedTaskRunner::Executor>(
+                                (std::min)(configuredDecodeLimit, maximumAlbumTrackCount));
+                        }
+                        decodeExecutor->ForEach(decodeTargets.size(), [&](size_t targetIndex) {
+                            auto& target = decodeTargets[targetIndex];
+                            if (mayStart && !mayStart(target.path)) return;
+                            if (progress) progress->SetItem({ progressPath(target.path),
+                                "Decoding (latest active file)", std::nullopt, std::nullopt, std::nullopt });
+                            applyScanTier(target.path, *target.track->catalogRecord);
+                            target.track->formatInfo =
+                                makeLegacyProjection(*target.track->catalogRecord);
+                            if (completed) completed(target.path, *target.track->catalogRecord);
+                            if (progress) progress->Advance();
+                        });
+                    }
                 }
-            }
-        }
-
-        const auto settings = AppSettingsJson::AppSetting();
-        const int requestedTier = scanTierRank(settings->ScanTier);
-        if (requestedTier > 0) {
-            std::vector<MetadataTarget> decodeTargets;
-            decodeTargets.reserve(trackList.size());
-            for (auto& track : trackList) {
-                if (!track.catalogRecord ||
-                    scanTierRank(track.catalogRecord->scanTier) >= requestedTier) {
-                    continue;
-                }
-                decodeTargets.push_back({
-                    albumPath.path() / track.trackPath,
-                    &track
-                });
-            }
-            if (!decodeTargets.empty()) {
-                const unsigned int hardwareConcurrency = std::thread::hardware_concurrency();
-                const size_t automaticLimit = hardwareConcurrency <= 1
-                    ? 1 : std::min<std::size_t>(4, hardwareConcurrency / 2);
-                const size_t decodeLimit = settings->DecodeWorkers > 0
-                    ? static_cast<size_t>(settings->DecodeWorkers)
-                    : automaticLimit;
-                BoundedTaskRunner::ForEach(decodeTargets.size(), decodeLimit,
-                    [&](size_t targetIndex) {
-                        auto& target = decodeTargets[targetIndex];
-                        if (mayStart && !mayStart(target.path)) return;
-                        if (progress) progress->SetItem({ progressPath(target.path),
-                            "Decoding (latest active file)", std::nullopt, std::nullopt, std::nullopt });
-                        applyScanTier(target.path, *target.track->catalogRecord);
-                        target.track->formatInfo =
-                            makeLegacyProjection(*target.track->catalogRecord);
-                        if (completed) completed(target.path, *target.track->catalogRecord);
-                        if (progress) progress->Advance();
-                    });
             }
         }
         validateAlbumTags(trackList);
@@ -929,8 +925,10 @@ bool AlbumCollection::SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList
         std::size_t serializableTracks = 0;
         std::uint64_t serializedTrackBytes = 0;
 
-        for (auto& item : trackList)
+        std::vector<std::optional<std::string>> serializedTrackJson(trackList.size());
+        for (std::size_t trackIndex = 0; trackIndex < trackList.size(); ++trackIndex)
         {
+            auto& item = trackList[trackIndex];
             auto& trackName = item.trackPath;
             auto& lastError = item.LastErroString;
             std::filesystem::path trackPath = albumPath.path() / std::filesystem::path(trackName);
@@ -1001,6 +999,7 @@ bool AlbumCollection::SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList
                 }
                 else
                 {
+                    serializedTrackJson[trackIndex] = jsonString;
                     for (const auto& diagnostic : item.catalogRecord->diagnostics) {
                         reportDiagnostic(albumPath.path(), trackPath, diagnostic);
                     }
@@ -1049,11 +1048,9 @@ bool AlbumCollection::SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList
                         return false;
                     }
                     if (!writer.Key("Tracks") || !writer.StartArray()) return false;
-                    for (const auto& track : trackList) {
-                        const auto trackPath = albumPath.path() / track.trackPath;
-                        if (!MediaTrack::IsFileAcceptedAudioFile(trackPath)) continue;
-                        const auto trackJson = SerializeMediaRecord(*track.catalogRecord);
-                        if (!writer.RawValue(trackJson.data(), trackJson.size(), rapidjson::kObjectType)) {
+                    for (const auto& trackJson : serializedTrackJson) {
+                        if (!trackJson) continue;
+                        if (!writer.RawValue(trackJson->data(), trackJson->size(), rapidjson::kObjectType)) {
                             return false;
                         }
                     }
@@ -1082,14 +1079,12 @@ bool AlbumCollection::SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList
                 fragmentTracks = overhead > byteLimit || commas > byteLimit - overhead ||
                     serializedTrackBytes > byteLimit - overhead - commas;
                 if (!fragmentTracks) {
-                    for (const auto& track : trackList) {
-                        if (!MediaTrack::IsFileAcceptedAudioFile(albumPath.path() / track.trackPath)) continue;
+                    for (const auto& trackJson : serializedTrackJson) {
+                        if (!trackJson) continue;
                         rapidjson::Document trackDoc;
-                        const auto json = SerializeMediaRecord(*track.catalogRecord);
-                        trackDoc.Parse(json.data(), json.size());
+                        trackDoc.Parse(trackJson->data(), trackJson->size());
                         if (trackDoc.HasParseError()) {
-                            spdlog::error("Cannot serialize track '{}'.",
-                                CommonUtils::path_to_utf8(albumPath.path() / track.trackPath));
+                            spdlog::error("Cannot parse serialized track JSON.");
                             batchHasErrors = true;
                             albumHasErrors = true;
                             break;
@@ -1103,9 +1098,10 @@ bool AlbumCollection::SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList
             }
             if (fragmentTracks) {
                 std::size_t index = 0;
-                for (const auto& track : trackList) {
+                for (std::size_t trackIndex = 0; trackIndex < trackList.size(); ++trackIndex) {
+                    if (!serializedTrackJson[trackIndex]) continue;
+                    const auto& track = trackList[trackIndex];
                     const auto trackPath = albumPath.path() / track.trackPath;
-                    if (!MediaTrack::IsFileAcceptedAudioFile(trackPath)) continue;
                     rapidjson::Document fragment;
                     auto& fragmentAllocator = fragment.GetAllocator();
                     Value fragmentObject(kObjectType);
@@ -1137,7 +1133,7 @@ bool AlbumCollection::SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList
                         fragmentObject.AddMember("Fragment", fragmentInfo, fragmentAllocator);
                     }
                     rapidjson::Document trackDoc;
-                    const auto trackJson = SerializeMediaRecord(*track.catalogRecord);
+                    const auto& trackJson = *serializedTrackJson[trackIndex];
                     trackDoc.Parse(trackJson.data(), trackJson.size());
                     if (trackDoc.HasParseError()) {
                         spdlog::error("Cannot serialize track '{}'.", CommonUtils::path_to_utf8(trackPath));
@@ -1219,8 +1215,6 @@ private:
 //ststic function that loads album list from a Json file and returns a DirectoryContentEntryList object
 std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(std::filesystem::path path)
 {
-	std::shared_ptr<DirectoryContentEntryList> albumListPtr = std::make_shared<DirectoryContentEntryList>();
-
     if (!fs::exists(path)) {
         spdlog::error("**** no file - json file not found Error parsing JSON: ");
         return nullptr;
@@ -1235,13 +1229,18 @@ std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(s
     std::stringstream buffer;
     buffer << file.rdbuf();
     std::string utf8_data = buffer.str();
-    // Read the entire file into a string 
-    //std::wstring json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return LoadAlbumsFromJSON(std::move(path), utf8_data);
+}
+
+std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(
+    std::filesystem::path path, std::string_view utf8_data)
+{
+	std::shared_ptr<DirectoryContentEntryList> albumListPtr = std::make_shared<DirectoryContentEntryList>();
 
     rapidjson::Document doc;
 
     // Parse the JSON data 
-    doc.Parse(utf8_data.c_str());
+    doc.Parse(utf8_data.data(), utf8_data.size());
 
     // Check for parse errors 
     if (doc.HasParseError()) {
