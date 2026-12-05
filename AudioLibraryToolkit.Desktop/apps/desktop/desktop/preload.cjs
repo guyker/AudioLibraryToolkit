@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
   listCatalogCollections: () => ipcRenderer.invoke("catalogs:list"),
+  removeCatalogCollection: (catalogPath) => ipcRenderer.invoke("catalogs:remove", catalogPath),
   estimateSourceAlbums: (paths) => ipcRenderer.invoke("sources:estimate-albums", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),

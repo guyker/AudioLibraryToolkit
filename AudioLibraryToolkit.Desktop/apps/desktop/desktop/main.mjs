@@ -42,6 +42,7 @@ let WorkerClient;
 let WorkerRunControl;
 let parseUnfinishedWork;
 let parseCatalogInventory;
+let parseCatalogRemoval;
 const runControls = new Map();
 let powerSaveBlockerId = null;
 const logLimit = 200_000;
@@ -154,7 +155,8 @@ async function loadWorkerClient() {
   const moduleUrl = app.isPackaged
     ? pathToFileURL(path.join(process.resourcesPath, "worker-client", "index.js")).href
     : new URL("../../../packages/worker-client/dist/index.js", import.meta.url).href;
-  ({ WorkerClient, WorkerRunControl, parseUnfinishedWork, parseCatalogInventory } = await import(moduleUrl));
+  ({ WorkerClient, WorkerRunControl, parseUnfinishedWork, parseCatalogInventory, parseCatalogRemoval } =
+    await import(moduleUrl));
 }
 
 function settingsFile() {
@@ -352,6 +354,29 @@ async function listCatalogCollections() {
   return { supported: true, collections: parseCatalogInventory(result.stdout) };
 }
 
+async function removeCatalogCollection(catalogPath) {
+  if (typeof catalogPath !== "string" || !catalogPath.trim()) throw new Error("A catalog folder is required.");
+  const settings = await getSettings();
+  if (!settings.backendPath) throw new Error("Select the backend executable first.");
+  const parameters = {
+    catalogPath,
+    ...(settings.outputDirectory.trim() ? { outputDirectory: settings.outputDirectory.trim() } : {}),
+    ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
+  };
+  const result = await new WorkerClient(settings.backendPath).run({ operation: "removeCatalog", parameters })
+    .catch((error) => {
+      if (String(error?.message).includes('does not advertise support for operation "removeCatalog"')) {
+        throw new Error("This backend version cannot delete catalogs. Update the toolkit backend.");
+      }
+      throw error;
+    });
+  const record = parseCatalogRemoval(result.stdout);
+  if (result.status !== "succeeded" || !record?.removed) {
+    throw new Error(record?.reason || result.stderr.trim() || "The backend could not remove the catalog folder.");
+  }
+  return record;
+}
+
 function updatePowerSaveBlocker() {
   // Long library runs must not be interrupted by system sleep; display sleep stays allowed.
   if (runningOperations.size > 0 && powerSaveBlockerId === null) {
@@ -453,6 +478,7 @@ ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDupl
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("catalogs:list", listCatalogCollections);
+ipcMain.handle("catalogs:remove", (_event, catalogPath) => removeCatalogCollection(catalogPath));
 ipcMain.handle("sources:estimate-albums", async (_event, paths) => {
   albumEstimateController?.abort();
   const controller = new AbortController();

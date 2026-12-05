@@ -66,7 +66,9 @@ active, fully validated collections; incomplete, running/interrupted, missing-so
 visible with a non-ready reason and cannot be selected. The user can toggle any set of ready collections for that run.
 Worker `listCatalogs` exposes the same inventory, and `duplicates` accepts either one explicit catalog directory or
 `jsonDirectories` for a selected set; each catalog's manifest and batches validate independently before cross-catalog
-matching.
+matching. A configured entry without a `catalog-json/<mediaName>` folder resolves to the folder whose scan report
+records its source path (for example a catalog built by `scan <path>`). Worker `removeCatalog` deletes an orphan catalog
+folder that contains only generated catalog files; configured, scanning or foreign-content folders are refused.
 
 Menu option 3 pauses after each group. Press Enter (or type `CONTINUE`) for the next group, or `STOP` to finish;
 EOF also stops safely. Choose an album number (while more than one album remains) to preview copying that entire album
@@ -123,6 +125,8 @@ catalog JSON and databases are not rewritten, so scan again after a move.
       catalogs as non-selectable with a reason; the worker inventory reports ready only after complete validation.
 - [ ] `listCatalogs` reports configured and orphan catalogs without writing, and `duplicates` matches the selected
       `jsonDirectories` set while validating each directory independently.
+- [ ] A folder-named catalog whose scan report source matches a configured entry is reported under that entry, not
+      as an orphan; `removeCatalog` deletes a generated-only orphan and refuses configured or foreign-content folders.
 - [ ] Empty JSON directory exits non-zero.
 - [ ] Malformed track metadata fails loading instead of producing partial duplicate results.
 - [ ] Missing, extra, or modified manifest-marked batches and missing/corrupt referenced archives fail before matching.

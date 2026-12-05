@@ -9,6 +9,7 @@ import {
   WorkerRunControl,
   WORKER_PROTOCOL_VERSION,
   parseCatalogInventory,
+  parseCatalogRemoval,
   parseUnfinishedWork,
   parseWorkerEvent,
 } from "../dist/index.js";
@@ -44,6 +45,12 @@ test("parses catalog inventory records and ignores malformed or non-record outpu
   [ready, unavailable]);
   assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, status: "unrecognized" })}\n`), []);
   assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, albumCount: 1.5 })}\n`), []);
+});
+
+test("parses the catalog removal record", () => {
+  const record = { catalogPath: "E:\\out\\catalog-json\\old", removed: false, reason: "not an orphan" };
+  assert.deepEqual(parseCatalogRemoval(`log line\n{bad\n${JSON.stringify(record)}\n`), record);
+  assert.equal(parseCatalogRemoval(`${JSON.stringify({ ...record, removed: "yes" })}\n`), undefined);
 });
 
 test("sends a pause control line for the running request and keeps the paused job id", async () => {

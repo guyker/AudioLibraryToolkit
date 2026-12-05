@@ -106,6 +106,9 @@ Forms prefill configured scan tier/archive/MP3 quality and send selected inputs 
 separate from audio-library inputs. Find duplicates lists configured and discovered catalogs using worker
 `listCatalogs`; ready collections can be selected in any combination, while incomplete, scanning, legacy, missing-source
 and orphan entries remain visible but disabled. The initial selection follows active configuration for ready catalogs.
+A Show filter limits the list to all, ready, or not-ready/unused entries; orphan rows show their recorded source and
+offer Delete (confirmed, then worker `removeCatalog`; a backend that does not advertise it reports that deletion is
+unavailable). **Recheck catalog status** re-runs only the inventory; it never rescans audio.
 Selection changes debounce a new multi-catalog match without rescanning audio; a stale active match is cancelled.
 The prior validated report remains visible during replacement and moves are disabled until its selected-set/content key
 matches the current selection. Selection identity includes sorted catalog paths, validated manifest content keys and

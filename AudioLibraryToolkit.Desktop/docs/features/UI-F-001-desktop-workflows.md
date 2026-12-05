@@ -80,6 +80,9 @@ restarts duplicate matching after a short debounce, sends only the selected cata
 An obsolete active match is cancelled. The prior validated report remains visible during the update, but moves stay
 disabled until a report for the current selected-set/content/configuration identity is ready. Completed reports are
 reused only for that same identity. Older workers without inventory support retain the single-catalog path form.
+A **Show** filter narrows the list to ready or not-ready/unused catalogs. Unused (orphan) catalogs show the source they
+were scanned from and can be deleted after confirmation; only generated catalog files in the output folder are removed.
+**Recheck catalog status** re-reads catalog readiness without rescanning audio.
 **Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. Results are brought into view after loading.
 Navigation away during Find and edits to the next output filename do
@@ -229,6 +232,8 @@ rather than an invented cause.
       the report stays visible after a run and after a move.
 - [ ] Catalog inventory shows complete catalogs as selectable and incomplete/scanning/legacy/orphan/source-missing
       catalogs as disabled with a reason; the initial selection follows active ready collections.
+- [ ] The Show filter switches between all, ready and not-ready entries; deleting an orphan asks for confirmation,
+      removes it from the list after success and shows the backend reason on refusal.
 - [ ] Changing the selected set automatically matches only those catalogs without rescanning, cancels stale work,
       preserves the prior report while updating and blocks moves until the displayed report matches the selection.
 - [ ] Last-result reuse distinguishes catalog sets/content revisions, including changed manifests; older workers fall

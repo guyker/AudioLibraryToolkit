@@ -12,7 +12,8 @@ installation. It has no graphical, client-source or JavaScript runtime dependenc
 The worker uses the same bundled FFmpeg policy as CLI/menu (F-013); startup library diagnostics stay on stderr.
 No protocol fields are added: explicit encoder overrides remain configuration settings subject to F-007 validation.
 `listCatalogs` exposes configured and orphan scan catalogs with readiness state; `duplicates` accepts one catalog
-directory or a selected array of catalog directories, validating each before cross-catalog matching.
+directory or a selected array of catalog directories, validating each before cross-catalog matching. `removeCatalog`
+deletes an unused orphan catalog folder containing only generated catalog files.
 
 Worker requests and CLI commands share typed application-service dispatch. Conversion and repair offer non-mutating
 previews; execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature

@@ -20,6 +20,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | `scan` | `inputPath` | `fullRescan`, `tier`, `archiveFlacMetadata`, `outputDirectory`, `configPath` |
 | `duplicates` | exactly one of `jsonDirectory` or `jsonDirectories` (non-empty string array) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `duplicateSelectionAction` (`copy` default, or `move`; `move` requires non-empty `duplicateQuarantinePaths` and feature `duplicates.move.v1`), `outputDirectory`, `configPath` |
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
+| `removeCatalog` | `catalogPath` | `outputDirectory`, `configPath` |
 | `databaseImport` | `jsonDirectory` | `outputDirectory`, `configPath` |
 | `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
@@ -101,6 +102,17 @@ Each record provides `name`, `sourcePath`, `catalogPath`, `status`, `reason`, `s
 scan report and required audio properties validate. Other records remain visible with a non-ready status (`scanning`,
 `invalid`, `legacy`, `not-scanned`, `orphan` or `source-missing`) and cannot be selected as matching input.
 `contentKey` is the SHA-256 digest of the validated scan manifest and lets clients distinguish catalog revisions.
+A configured collection uses `catalog-json/<mediaName>` when that folder (or its legacy location) exists; otherwise it
+claims an unconfigured `catalog-json` folder whose `scan-report.json` `sourceRoot` matches its `mediaPath`, so
+folder-named catalogs from `scan` requests resolve to their configured entry. Each folder is claimed once, in
+configuration order; when several entries share a source path, later ones stay `not-scanned`. Remaining folders with
+catalog JSON are `orphan` records whose `sourcePath` comes from their scan report when available.
+
+Feature `catalogs.remove.v1` advertises `removeCatalog`. It deletes the `orphan` folder named by `catalogPath` and
+writes one JSON line with `catalogPath`, `removed` and `reason`; refusal completes with status `failed`. It refuses a
+folder claimed by a configured collection, targeted by an unfinished scan job, overlapping a configured source, outside
+`<OutDirectory>/catalog-json`, or containing anything other than generated catalog files (`media_out_*.json`,
+`scan-manifest.json`, `scan-report.json`, `scan_metadata_*.flac-metadata`). Source libraries are never touched.
 
 Configuration operations target that same per-user file unless `configPath` selects another path. A read returns
 `schemaVersion`, the resolved absolute path, `exists`, a content `revision`, and the parsed configuration. A missing
@@ -159,7 +171,7 @@ filenames or transitive group membership. Older reports without `recursive: true
 ## Events
 
 The worker first emits a `ready` event with `protocolVersion` and the supported operation names in `capabilities`:
-`convert`, `scan`, `duplicates`, `listCatalogs`, `databaseImport`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
+`convert`, `scan`, `duplicates`, `listCatalogs`, `removeCatalog`, `databaseImport`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
 `readConfiguration`, `validateConfiguration`, `saveConfiguration`, `checkConfigurationUpgrade`, and
 `migrateConfiguration`, plus `listUnfinishedWork`, `resume`, `dismissUnfinishedWork` and `retryFailedItems` on
 workers with `jobs.resume.v1`. Clients must check that the requested operation

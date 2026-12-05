@@ -213,6 +213,10 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
     else if (operation == "listCatalogs") {
         options.action = CommandAction::ListCatalogs;
     }
+    else if (operation == "removeCatalog") {
+        options.action = CommandAction::RemoveCatalog;
+        inputKey = "catalogPath";
+    }
     else if (operation == "databaseImport") {
         options.action = CommandAction::DatabaseImport;
         inputKey = "jsonDirectory";
@@ -510,7 +514,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.Key("capabilities");
         writer.StartArray();
         for (const auto* capability : std::array{
-                "convert", "scan", "duplicates", "listCatalogs", "databaseImport", "repair", "initializeConfig",
+                "convert", "scan", "duplicates", "listCatalogs", "removeCatalog", "databaseImport", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
                 "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
                 "listUnfinishedWork", "resume", "dismissUnfinishedWork", "retryFailedItems" }) {
@@ -524,6 +528,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("duplicates.move.v1");
         writer.String("duplicates.multiCatalog.v1");
         writer.String("catalogs.inventory.v1");
+        writer.String("catalogs.remove.v1");
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");
         writer.String("operation.pause.v1");

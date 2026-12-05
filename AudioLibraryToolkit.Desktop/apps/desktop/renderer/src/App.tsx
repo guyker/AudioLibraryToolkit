@@ -323,6 +323,8 @@ export function App() {
   const [catalogInventoryLoading, setCatalogInventoryLoading] = useState(false);
   const [catalogInventoryMessage, setCatalogInventoryMessage] = useState("");
   const [selectedCatalogPaths, setSelectedCatalogPaths] = useState<string[]>([]);
+  const [catalogFilter, setCatalogFilter] = useState<"all" | "ready" | "unavailable">("all");
+  const [removingCatalogPath, setRemovingCatalogPath] = useState("");
   const catalogSelectionInitialized = useRef(false);
   const refreshingCatalogInventory = useRef(false);
   const [reportRevision, setReportRevision] = useState(0);
@@ -479,6 +481,25 @@ export function App() {
   }
   refreshCatalogInventoryRef.current = refreshCatalogInventory;
 
+  async function removeCatalogCollection(collection: CatalogCollection) {
+    if (removingCatalogPath || !window.confirm(
+      `Delete the unused catalog folder "${collection.name}"?\n\n${collection.catalogPath}\n\n` +
+      "Only generated catalog files in this output folder are deleted; source music is never touched. " +
+      "The collection can be rebuilt by scanning its source again.")) return;
+    setRemovingCatalogPath(collection.catalogPath);
+    let failure = "";
+    try {
+      await window.audioLibrary.removeCatalogCollection(collection.catalogPath);
+    } catch (error) {
+      failure = (error instanceof Error ? error.message : String(error))
+        .replace(/^Error invoking remote method 'catalogs:remove': (?:Error: )?/, "");
+    } finally {
+      setRemovingCatalogPath("");
+    }
+    await refreshCatalogInventory();
+    if (failure) setCatalogInventoryMessage(`Could not delete ${collection.name}: ${failure}`);
+  }
+
   const selectedOperation = screen === "settings" ? null : screen;
   const usesCatalogInput = selectedOperation === "duplicates" || selectedOperation === "databaseImport";
   const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "scan";
@@ -508,6 +529,9 @@ export function App() {
   const selectedCatalogs = catalogInventory.filter((collection) =>
     collection.status === "ready" && selectedCatalogPaths.includes(collection.catalogPath));
   const selectedCatalogDirectories = selectedCatalogs.map((collection) => collection.catalogPath);
+  const readyCatalogCount = catalogInventory.filter((collection) => collection.status === "ready").length;
+  const visibleCatalogs = catalogInventory.filter((collection) => catalogFilter === "all" ||
+    (catalogFilter === "ready") === (collection.status === "ready"));
   const catalogSetKey = selectedCatalogs.length > 0
     ? JSON.stringify({
       configRevision: configurationSnapshot?.revision ?? "",
@@ -2252,38 +2276,69 @@ export function App() {
                     {catalogInventoryMessage && <p className="inline-message" role="alert">{catalogInventoryMessage}</p>}
                     {catalogInventory.length === 0 && !catalogInventoryLoading &&
                       <p>No catalog collections are available yet. Build a catalog first.</p>}
-                    {catalogInventory.map((collection, index) => {
+                    {catalogInventory.length > 0 && (
+                      <label className="catalog-picker-filter">
+                        Show
+                        <select value={catalogFilter}
+                          onChange={(event) => setCatalogFilter(event.target.value as typeof catalogFilter)}>
+                          <option value="all">All collections ({catalogInventory.length})</option>
+                          <option value="ready">Ready only ({readyCatalogCount})</option>
+                          <option value="unavailable">
+                            Not ready or unused ({catalogInventory.length - readyCatalogCount})
+                          </option>
+                        </select>
+                      </label>
+                    )}
+                    {visibleCatalogs.length === 0 && catalogInventory.length > 0 &&
+                      <p>No collections match this filter.</p>}
+                    {visibleCatalogs.map((collection, index) => {
                       const ready = collection.status === "ready";
+                      const orphan = collection.status === "orphan";
                       const name = collection.name || collection.sourcePath || "Unnamed collection";
+                      const location = orphan && collection.sourcePath
+                        ? `${collection.catalogPath} — scanned from ${collection.sourcePath}`
+                        : collection.catalogPath;
                       return (
-                        <label className="run-source-option" key={`${collection.catalogPath}-${index}`}>
-                          <input type="checkbox" name="duplicate-catalog" value={collection.catalogPath}
-                            checked={ready && selectedCatalogPaths.includes(collection.catalogPath)}
-                            disabled={!ready}
-                            onChange={(event) => {
-                              const { checked } = event.target;
-                              setSelectedCatalogPaths((current) => checked
-                                ? [...current.filter((value) => value !== collection.catalogPath), collection.catalogPath]
-                                : current.filter((value) => value !== collection.catalogPath));
-                            }} />
-                          <span className="run-source-details">
-                            <strong title={name}>{name}</strong>
-                            <span title={collection.catalogPath}>{collection.catalogPath}</span>
-                          </span>
-                          <span className={ready ? "run-source-estimate" : "run-source-unavailable"}
-                            title={ready ? `${collection.albumCount} albums, ${collection.trackCount} tracks`
-                              : collection.reason || collection.status}>
-                            {ready ? `${collection.albumCount.toLocaleString()} albums` :
-                              collection.reason || collection.status}
-                          </span>
-                        </label>
+                        <div className="catalog-picker-row" key={`${collection.catalogPath}-${index}`}>
+                          <label className="run-source-option">
+                            <input type="checkbox" name="duplicate-catalog" value={collection.catalogPath}
+                              checked={ready && selectedCatalogPaths.includes(collection.catalogPath)}
+                              disabled={!ready}
+                              onChange={(event) => {
+                                const { checked } = event.target;
+                                setSelectedCatalogPaths((current) => checked
+                                  ? [...current.filter((value) => value !== collection.catalogPath),
+                                    collection.catalogPath]
+                                  : current.filter((value) => value !== collection.catalogPath));
+                              }} />
+                            <span className="run-source-details">
+                              <strong title={name}>{name}</strong>
+                              <span title={location}>{location}</span>
+                            </span>
+                            <span className={ready ? "run-source-estimate" : "run-source-unavailable"}
+                              title={ready ? `${collection.albumCount} albums, ${collection.trackCount} tracks`
+                                : collection.reason || collection.status}>
+                              {ready ? `${collection.albumCount.toLocaleString()} albums` :
+                                orphan ? "Not configured" : collection.reason || collection.status}
+                            </span>
+                          </label>
+                          {orphan && (
+                            <button type="button" className="quiet-button compact-button"
+                              disabled={Boolean(removingCatalogPath)}
+                              title="Delete this unused generated catalog folder from the output directory"
+                              onClick={() => void removeCatalogCollection(collection)}>
+                              {removingCatalogPath === collection.catalogPath ? "Deleting…" : "Delete"}
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </fieldset>
                   <button type="button" className="quiet-button compact-button"
                     disabled={catalogInventoryLoading}
+                    title="Re-reads which catalogs are ready. It does not rescan any music."
                     onClick={() => void refreshCatalogInventory()}>
-                    Refresh collections
+                    Recheck catalog status
                   </button>
                 </div>
               )}

@@ -3592,6 +3592,73 @@ class ConversionTests(unittest.TestCase):
                 for path in source.rglob("*") if path.is_file()
             })
 
+    def test_worker_resolves_folder_named_catalogs_and_removes_only_generated_orphans(self):
+        output = self.work / "resolve-output"
+        config = self.work / "resolve-config.json"
+        configured = self.work / "music-a"
+        retired = self.work / "music-old"
+        for source in (configured, retired):
+            album = source / "album"
+            album.mkdir(parents=True)
+            (album / "track.flac").write_bytes(self.fixture.read_bytes())
+        source_before = {path: path.read_bytes() for source in (configured, retired)
+                         for path in source.rglob("*") if path.is_file()}
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), MediaDirectoryList=[
+            {"isActive": True, "mediaPath": str(configured), "mediaName": "Rock"}])
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        for source in (configured, retired):
+            scanned = run(ARGS.converter, "scan", source, "--output-dir", output, "--config", config)
+            self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
+        catalog_root = output / "catalog-json"
+        foreign = catalog_root / "foreign"
+        foreign.mkdir()
+        (foreign / "media_out_foreign_1.json").write_text("[]", encoding="utf-8")
+        (foreign / "notes.txt").write_text("user file", encoding="utf-8")
+
+        def worker_request(request_id, operation, parameters):
+            payload = {"protocolVersion": 1, "requestId": request_id, "type": "run",
+                       "operation": operation, "parameters": parameters}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    env=self.config_environment(), timeout=180)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            text = "".join(event.get("text", "") for event in events
+                           if event.get("type") == "output" and event.get("requestId") == request_id)
+            return events, [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+
+        common = {"outputDirectory": str(output), "configPath": str(config)}
+        events, records = worker_request("inventory", "listCatalogs", common)
+        ready = next(event for event in events if event["type"] == "ready")
+        self.assertIn("removeCatalog", ready["capabilities"])
+        self.assertIn("catalogs.remove.v1", ready["features"])
+        by_path = {Path(record["catalogPath"]).name: record for record in records}
+        self.assertEqual(by_path["music-a"]["name"], "Rock", records)
+        self.assertEqual(by_path["music-a"]["status"], "ready", records)
+        self.assertEqual(by_path["music-old"]["status"], "orphan", records)
+        self.assertEqual(Path(by_path["music-old"]["sourcePath"]).name, "music-old", records)
+        self.assertNotIn("Rock", by_path, records)
+
+        def remove(request_id, folder):
+            events, records = worker_request(request_id, "removeCatalog",
+                                             {**common, "catalogPath": str(catalog_root / folder)})
+            completed = next(event for event in events
+                             if event.get("type") == "completed" and event.get("requestId") == request_id)
+            return completed["status"], records[0]
+
+        status, record = remove("keep-configured", "music-a")
+        self.assertEqual((status, record["removed"]), ("failed", False), record)
+        self.assertTrue((catalog_root / "music-a").is_dir())
+        status, record = remove("keep-foreign", "foreign")
+        self.assertEqual((status, record["removed"]), ("failed", False), record)
+        self.assertTrue((foreign / "notes.txt").is_file())
+        status, record = remove("remove-orphan", "music-old")
+        self.assertEqual((status, record["removed"]), ("succeeded", True), record)
+        self.assertFalse((catalog_root / "music-old").exists())
+        self.assertEqual(source_before, {path: path.read_bytes() for source in (configured, retired)
+                                         for path in source.rglob("*") if path.is_file()})
+
     def test_worker_quarantines_only_explicitly_selected_duplicate_album(self):
         worker_source = self.work / "source-library"
         worker_source.mkdir()

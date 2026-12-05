@@ -567,7 +567,11 @@ libraries, with its path logged. If the temporary location is unsafe or unavaila
 
 ### Duplicates (menu 3, `duplicates`)
 
-`catalogInventory` reports configured collections and orphan catalog folders. A collection is `ready` only after its
+`catalogInventory` reports configured collections and orphan catalog folders. `resolveConfiguredCatalogs` maps each
+configured entry to `catalog-json/<mediaName>` (or its legacy folder) when present; otherwise it claims, in
+configuration order, an unclaimed folder whose `scan-report.json` `sourceRoot` matches the entry's source, preferring
+the folder named after the source. This resolves folder-named CLI/worker scans to their configured collection; the
+same resolution scopes duplicate quarantine/move roots. Unclaimed folders with JSON are orphans. A collection is `ready` only after its
 manifest, complete batch set and hashes, completed scan report, reassembled album records and required audio
 properties validate; an unfinished scan job, missing source, invalid/incomplete catalog or legacy catalog remains
 non-ready. Worker operation `listCatalogs` serializes this inventory as JSON-lines for clients. Menu option 3 lists
@@ -575,7 +579,9 @@ all entries, defaults to ready collections active in configuration, and lets the
 matching; non-ready collections are visible but cannot be selected. A new scan becomes available the next time option 3
 is opened. Worker `duplicates` accepts either one explicit `jsonDirectory` or a non-empty `jsonDirectories` array;
 each selected catalog is validated independently before matching, and duplicate move validation is scoped to the
-selected configured collection roots.
+selected configured collection roots. Worker `removeCatalog` (`removeOrphanCatalog`) deletes an orphan folder only
+when it is unclaimed, not targeted by an unfinished scan, outside every configured source and contains only generated
+catalog files; it is an output-tree cleanup and never touches a source library.
 
 `ScanFolderProcessJSONAndFindDuplicates`: load batches grouped by their input directory and validate each group's
 manifest against only its own batches and albums, then combine all libraries for cross-library matching, reassemble

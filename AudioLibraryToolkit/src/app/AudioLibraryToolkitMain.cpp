@@ -1412,17 +1412,19 @@ std::string normalizedCatalogPath(const fs::path& path)
 
 bool scanJobTargetsCatalog(const fs::path& sourcePath, const fs::path& catalogPath)
 {
-    if (sourcePath.empty() || catalogPath.empty()) return false;
-    const auto sourceKey = normalizedCatalogPath(sourcePath);
-    const auto catalogKey = normalizedCatalogPath(catalogPath);
+    if (sourcePath.empty() && catalogPath.empty()) return false;
+    const auto sourceKey = sourcePath.empty() ? std::string{} : normalizedCatalogPath(sourcePath);
+    const auto catalogKey = catalogPath.empty() ? std::string{} : normalizedCatalogPath(catalogPath);
     for (const auto& job : Jobs::ListRecords()) {
         if (job.operation != "scan" ||
             (job.status != "running" && job.status != "paused" && job.status != "interrupted" &&
                 job.status != "failed")) {
             continue;
         }
-        if ((!job.input.empty() && normalizedCatalogPath(pathFromUtf8(job.input)) == sourceKey) ||
-            (!job.output.empty() && normalizedCatalogPath(pathFromUtf8(job.output)) == catalogKey)) {
+        if ((!sourceKey.empty() && !job.input.empty() &&
+                normalizedCatalogPath(pathFromUtf8(job.input)) == sourceKey) ||
+            (!catalogKey.empty() && !job.output.empty() &&
+                normalizedCatalogPath(pathFromUtf8(job.output)) == catalogKey)) {
             return true;
         }
     }
@@ -1447,6 +1449,116 @@ bool scanReportCompleted(const fs::path& catalogPath)
     return !report.HasParseError() && report.IsObject() && report.HasMember("status") &&
         report["status"].IsString() && std::string_view(report["status"].GetString(),
             report["status"].GetStringLength()) == "completed";
+}
+
+// Source root recorded by the scan that produced a catalog folder; empty when unknown.
+fs::path scanReportSourceRoot(const fs::path& catalogPath)
+{
+    const auto path = catalogPath / "scan-report.json";
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::symlink_status(path, ec)) || ec) return {};
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return {};
+    rapidjson::Document report;
+    rapidjson::IStreamWrapper stream(input);
+    report.ParseStream(stream);
+    if (report.HasParseError() || !report.IsObject() || !report.HasMember("sourceRoot") ||
+        !report["sourceRoot"].IsString() || report["sourceRoot"].GetStringLength() == 0) {
+        return {};
+    }
+    return pathFromUtf8(std::string(report["sourceRoot"].GetString(), report["sourceRoot"].GetStringLength()));
+}
+
+std::string catalogSourceKey(const fs::path& path)
+{
+    return path.empty() ? std::string{} : normalizedCatalogPath(scanOutputIoPath(path));
+}
+
+struct ResolvedCatalog
+{
+    std::string name;
+    fs::path sourcePath;
+    fs::path catalogPath;
+    bool active{ false };
+    // True when the folder was linked through its scan report rather than the collection name.
+    bool matchedBySource{ false };
+};
+
+struct CatalogResolution
+{
+    std::vector<ResolvedCatalog> configured;
+    // Catalog folders under catalog-json that no configured collection uses.
+    std::vector<fs::path> unclaimed;
+};
+
+std::string configuredCatalogName(const MediaDirectoryElement& library)
+{
+    return library.mediaName && !library.mediaName->empty()
+        ? *library.mediaName : directoryNameUtf8(pathFromUtf8(library.mediaPath));
+}
+
+// Maps configured collections to catalog folders. A collection uses catalog-json/<name> when present;
+// otherwise an unclaimed folder whose scan report records the collection's source (for example a
+// folder-named catalog written by a worker or CLI scan of that source). Each folder is claimed once.
+CatalogResolution resolveConfiguredCatalogs(
+    const fs::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries)
+{
+    CatalogResolution resolution;
+    std::vector<fs::path> folders;
+    const auto catalogRoot = scanOutputIoPath(outputRoot / "catalog-json");
+    std::error_code ec;
+    if (!outputRoot.empty() && fs::is_directory(catalogRoot, ec) && !ec) {
+        for (fs::directory_iterator it(catalogRoot, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code entryError;
+            if (it->is_symlink(entryError) || entryError || !it->is_directory(entryError) || entryError) continue;
+            folders.push_back(it->path());
+        }
+    }
+    if (ec) spdlog::warn("Cannot enumerate catalog folders '{}': {}.", pathToUtf8(catalogRoot), ec.message());
+    std::ranges::sort(folders);
+
+    std::set<std::string> claimed;
+    std::vector<std::size_t> unresolved;
+    for (const auto& library : libraries) {
+        if (library.mediaPath.empty() && (!library.mediaName || library.mediaName->empty())) continue;
+        const auto name = configuredCatalogName(library);
+        if (name.empty()) continue;
+        const auto catalogPath = scanOutputIoPath(OutputLayout::Catalog(outputRoot, pathFromUtf8(name)));
+        claimed.insert(normalizedCatalogPath(catalogPath));
+        std::error_code statusError;
+        const bool exists = fs::exists(fs::symlink_status(catalogPath, statusError));
+        std::error_code legacyError;
+        const bool legacy = fs::is_directory(scanOutputIoPath(outputRoot / pathFromUtf8(name)), legacyError);
+        if (!exists && !legacy && !library.mediaPath.empty()) unresolved.push_back(resolution.configured.size());
+        resolution.configured.push_back({ name, pathFromUtf8(library.mediaPath), catalogPath, library.isActive });
+    }
+
+    std::vector<std::pair<fs::path, std::string>> candidates;
+    for (const auto& folder : folders) {
+        if (claimed.contains(normalizedCatalogPath(folder))) continue;
+        const auto sourceRoot = scanReportSourceRoot(folder);
+        if (!sourceRoot.empty()) candidates.emplace_back(folder, catalogSourceKey(sourceRoot));
+    }
+    for (const auto index : unresolved) {
+        auto& entry = resolution.configured[index];
+        const auto sourceKey = catalogSourceKey(entry.sourcePath);
+        const auto sourceFolderName = directoryNameUtf8(entry.sourcePath);
+        const std::pair<fs::path, std::string>* match = nullptr;
+        for (const auto& candidate : candidates) {
+            if (candidate.second != sourceKey || claimed.contains(normalizedCatalogPath(candidate.first))) continue;
+            if (!match || pathToUtf8(candidate.first.filename()) == sourceFolderName) match = &candidate;
+            if (pathToUtf8(candidate.first.filename()) == sourceFolderName) break;
+        }
+        if (!match) continue;
+        claimed.insert(normalizedCatalogPath(match->first));
+        entry.catalogPath = match->first;
+        entry.matchedBySource = true;
+    }
+
+    for (const auto& folder : folders) {
+        if (!claimed.contains(normalizedCatalogPath(folder))) resolution.unclaimed.push_back(folder);
+    }
+    return resolution;
 }
 
 CatalogInventoryEntry inspectCatalog(
@@ -1576,32 +1688,19 @@ std::vector<CatalogInventoryEntry> catalogInventory(
     const fs::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries)
 {
     std::vector<CatalogInventoryEntry> entries;
-    std::set<std::string> configuredNames;
-    for (const auto& library : libraries) {
-        if (library.mediaPath.empty() && (!library.mediaName || library.mediaName->empty())) continue;
-        const auto name = library.mediaName && !library.mediaName->empty()
-            ? *library.mediaName : directoryNameUtf8(pathFromUtf8(library.mediaPath));
-        if (name.empty()) continue;
-        const auto sourcePath = pathFromUtf8(library.mediaPath);
-        const auto catalogPath = scanOutputIoPath(OutputLayout::Catalog(outputRoot, pathFromUtf8(name)));
-        configuredNames.insert(normalizedCatalogPath(catalogPath));
-        entries.push_back(inspectCatalog(name, sourcePath, catalogPath, library.isActive, outputRoot));
+    auto resolution = resolveConfiguredCatalogs(outputRoot, libraries);
+    for (const auto& configured : resolution.configured) {
+        entries.push_back(inspectCatalog(
+            configured.name, configured.sourcePath, configured.catalogPath, configured.active, outputRoot));
     }
-
-    const auto catalogRoot = scanOutputIoPath(outputRoot / "catalog-json");
-    std::error_code ec;
-    if (fs::is_directory(catalogRoot, ec) && !ec) {
-        for (fs::directory_iterator it(catalogRoot, ec), end; !ec && it != end; it.increment(ec)) {
-            if (!it->is_directory(ec) || ec) continue;
-            const auto directory = it->path();
-            if (configuredNames.contains(normalizedCatalogPath(directory)) || findJsonFiles(directory).empty()) continue;
-            auto orphan = inspectCatalog(pathToUtf8(directory.filename()), {}, directory, false, outputRoot);
-            orphan.status = "orphan";
-            orphan.reason = "No configured collection uses this catalog folder.";
-            entries.push_back(std::move(orphan));
-        }
+    for (const auto& directory : resolution.unclaimed) {
+        if (findJsonFiles(directory).empty()) continue;
+        auto orphan = inspectCatalog(pathToUtf8(directory.filename()), {}, directory, false, outputRoot);
+        orphan.sourcePath = scanReportSourceRoot(directory);
+        orphan.status = "orphan";
+        orphan.reason = "No configured collection uses this catalog folder; it can be removed.";
+        entries.push_back(std::move(orphan));
     }
-    if (ec) spdlog::warn("Cannot enumerate catalog folders '{}': {}.", pathToUtf8(catalogRoot), ec.message());
     std::ranges::stable_sort(entries, {}, &CatalogInventoryEntry::name);
     return entries;
 }
@@ -1626,6 +1725,80 @@ void writeCatalogInventoryRecord(std::ostream& output, const CatalogInventoryEnt
     writer.EndObject();
     output.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
     output.put('\n');
+}
+
+bool isRemovableCatalogFile(const std::string& name)
+{
+    auto lower = name;
+    std::ranges::transform(lower, lower.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return isSafeManifestBatchName(lower) || isSafeManifestArchiveName(name) ||
+        name == "scan-manifest.json" || name == "scan-report.json";
+}
+
+// Deletes an orphan catalog folder: generated output only, never a configured collection or source.
+bool removeOrphanCatalog(const fs::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries,
+    const fs::path& requested, std::string& error)
+{
+    if (outputRoot.empty()) {
+        error = "Set OutDirectory in the configuration file or pass outputDirectory.";
+        return false;
+    }
+    const auto resolution = resolveConfiguredCatalogs(outputRoot, libraries);
+    const auto requestedKey = normalizedCatalogPath(scanOutputIoPath(requested));
+    const auto match = std::ranges::find_if(resolution.unclaimed, [&](const fs::path& folder) {
+        return normalizedCatalogPath(folder) == requestedKey;
+    });
+    if (match == resolution.unclaimed.end()) {
+        error = std::ranges::any_of(resolution.configured, [&](const ResolvedCatalog& entry) {
+                return normalizedCatalogPath(entry.catalogPath) == requestedKey;
+            }) ? "The catalog belongs to a configured collection and cannot be removed."
+               : "The path is not an orphan catalog folder under catalog-json.";
+        return false;
+    }
+    const auto directory = *match;
+    if (scanJobTargetsCatalog({}, directory)) {
+        error = "A scan job still targets this catalog; resume or dismiss it first.";
+        return false;
+    }
+    const auto directoryKey = normalizedCatalogPath(directory);
+    for (const auto& library : libraries) {
+        if (library.mediaPath.empty()) continue;
+        const auto sourceKey = catalogSourceKey(pathFromUtf8(library.mediaPath));
+        if (isSameOrChildPath(pathFromUtf8(directoryKey), pathFromUtf8(sourceKey)) ||
+            isSameOrChildPath(pathFromUtf8(sourceKey), pathFromUtf8(directoryKey))) {
+            error = "The catalog folder overlaps a configured source library.";
+            return false;
+        }
+    }
+
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entryError;
+        const auto name = pathToUtf8(it->path().filename());
+        if (it->is_symlink(entryError) || entryError || !it->is_regular_file(entryError) || entryError ||
+            !isRemovableCatalogFile(name)) {
+            error = "The catalog folder contains '" + name + "', which is not generated catalog output.";
+            return false;
+        }
+        files.push_back(it->path());
+    }
+    if (ec) {
+        error = "Cannot read the catalog folder: " + ec.message();
+        return false;
+    }
+    for (const auto& file : files) {
+        if (!fs::remove(file, ec) && ec) {
+            error = "Cannot delete '" + pathToUtf8(file.filename()) + "': " + ec.message();
+            return false;
+        }
+    }
+    if (!fs::remove(directory, ec) && ec) {
+        error = "Cannot delete the catalog folder: " + ec.message();
+        return false;
+    }
+    spdlog::info("Removed orphan catalog folder '{}' ({} files).", pathToUtf8(directory), files.size());
+    return true;
 }
 }
 
@@ -4282,6 +4455,25 @@ int ApplicationServiceOperations::ListCatalogs(const fs::path& outputRoot,
     return output ? 0 : 1;
 }
 
+int ApplicationServiceOperations::RemoveCatalog(const fs::path& outputRoot,
+    const std::vector<MediaDirectoryElement>& libraries, const fs::path& catalogPath, std::ostream& output)
+{
+    std::string error;
+    const bool removed = removeOrphanCatalog(outputRoot, libraries, catalogPath, error);
+    if (!removed) spdlog::error("Cannot remove catalog '{}': {}", pathToUtf8(catalogPath), error);
+    const auto path = pathToUtf8(catalogPath);
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    writer.StartObject();
+    writer.Key("catalogPath"); writer.String(path.data(), static_cast<rapidjson::SizeType>(path.size()));
+    writer.Key("removed"); writer.Bool(removed);
+    writer.Key("reason"); writer.String(error.data(), static_cast<rapidjson::SizeType>(error.size()));
+    writer.EndObject();
+    output.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
+    output.put('\n');
+    return removed && output ? 0 : 1;
+}
+
 int ApplicationServiceOperations::FindDuplicates(const fs::path& jsonDirectory, bool openFolders,
     const fs::path& reportPath, const std::vector<fs::path>& quarantinePaths,
     const fs::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries, bool moveSources)
@@ -4313,16 +4505,15 @@ int ApplicationServiceOperations::FindDuplicates(const std::vector<fs::path>& js
 
     if (!quarantinePaths.empty()) {
         DuplicateReview::Options review{ outputRoot, {}, moveSources };
-        for (const auto& library : libraries) {
-            if (library.mediaPath.empty()) continue;
-            const auto name = library.mediaName && !library.mediaName->empty()
-                ? *library.mediaName : directoryNameUtf8(pathFromUtf8(library.mediaPath));
-            const auto configuredDirectory = configuredCatalogDirectory(outputRoot, pathFromUtf8(name));
+        for (const auto& configured : resolveConfiguredCatalogs(outputRoot, libraries).configured) {
+            if (configured.sourcePath.empty()) continue;
+            const auto configuredDirectory = configured.matchedBySource ? configured.catalogPath
+                : configuredCatalogDirectory(outputRoot, pathFromUtf8(configured.name));
             const auto configuredKey = normalizedCatalogPath(configuredDirectory);
             if (std::ranges::any_of(jsonDirectories, [&](const fs::path& selected) {
-                    return normalizedCatalogPath(selected) == configuredKey;
+                    return normalizedCatalogPath(scanOutputIoPath(selected)) == configuredKey;
                 })) {
-                review.libraryRoots.push_back(pathFromUtf8(library.mediaPath));
+                review.libraryRoots.push_back(configured.sourcePath);
             }
         }
         if (review.libraryRoots.empty()) {
@@ -4743,6 +4934,7 @@ const char* workerOperationName(CommandAction action)
     case CommandAction::Scan: return "scan";
     case CommandAction::Duplicates: return "duplicates";
     case CommandAction::ListCatalogs: return "listCatalogs";
+    case CommandAction::RemoveCatalog: return "removeCatalog";
     case CommandAction::DatabaseImport: return "db import";
     case CommandAction::InitializeDefaultConfig: return "initialize default config";
     case CommandAction::ReadConfiguration: return "read configuration";

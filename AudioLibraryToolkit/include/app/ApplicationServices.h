@@ -38,6 +38,10 @@ int FindDuplicates(const std::vector<std::filesystem::path>& jsonDirectories, bo
     bool moveSources = false);
 int ListCatalogs(const std::filesystem::path& outputRoot,
     const std::vector<MediaDirectoryElement>& libraries, std::ostream& output);
+// Deletes an orphan catalog folder (generated files only) and writes one JSON result record.
+int RemoveCatalog(const std::filesystem::path& outputRoot,
+    const std::vector<MediaDirectoryElement>& libraries, const std::filesystem::path& catalogPath,
+    std::ostream& output);
 int ImportDatabase(const std::filesystem::path& jsonDirectory,
     const std::filesystem::path& outputRoot);
 void PrintRepairFindings(const AudioRepair::Plan& plan);

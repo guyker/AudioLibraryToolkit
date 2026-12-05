@@ -317,6 +317,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             RunLogging::SetConsoleToStderr(!(options.legacyRepairProgress && settings->RepairCategories.Legacy()));
 
         if (options.action != CommandAction::Duplicates && options.action != CommandAction::ListCatalogs &&
+            options.action != CommandAction::RemoveCatalog &&
             !options.outputDirectorySpecified &&
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
                 [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
@@ -536,6 +537,10 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         case CommandAction::ListCatalogs:
             return ApplicationServiceOperations::ListCatalogs(
                 outputRoot, settings->MediaDirectoryList, std::cout);
+
+        case CommandAction::RemoveCatalog:
+            return ApplicationServiceOperations::RemoveCatalog(
+                outputRoot, settings->MediaDirectoryList, inputPath, std::cout);
 
         case CommandAction::Duplicates:
         {

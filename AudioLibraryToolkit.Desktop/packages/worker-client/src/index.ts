@@ -14,7 +14,7 @@ export type WorkerOperation =
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
   "checkConfigurationUpgrade" | "migrateConfiguration" |
-  "listUnfinishedWork" | "listCatalogs" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
+  "listUnfinishedWork" | "listCatalogs" | "removeCatalog" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
 
 /** Where a requested pause stops: after the current album (default) or after the files already running. */
 export type PauseScope = "album" | "item";
@@ -104,6 +104,30 @@ export function parseCatalogInventory(text: string): CatalogCollection[] {
     }
   }
   return records;
+}
+
+/** The single `removeCatalog` result record. */
+export interface CatalogRemoval {
+  catalogPath: string;
+  removed: boolean;
+  reason: string;
+}
+
+/** Parses `removeCatalog` output; returns undefined when no valid record is present. */
+export function parseCatalogRemoval(text: string): CatalogRemoval | undefined {
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim().startsWith("{")) continue;
+    try {
+      const value = JSON.parse(line) as unknown;
+      if (isObject(value) && typeof value.catalogPath === "string" && typeof value.removed === "boolean" &&
+          typeof value.reason === "string") {
+        return { catalogPath: value.catalogPath, removed: value.removed, reason: value.reason };
+      }
+    } catch {
+      // Output may contain non-record text.
+    }
+  }
+  return undefined;
 }
 
 export type TagIssueKind =

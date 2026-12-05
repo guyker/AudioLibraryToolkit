@@ -15,6 +15,7 @@ enum class CommandAction
     Scan,
     Duplicates,
     ListCatalogs,
+    RemoveCatalog,
     DatabaseImport,
     InitializeConfig,
     InitializeDefaultConfig,
