@@ -5,7 +5,7 @@ import test from "node:test";
 import electron from "electron";
 import { build } from "vite";
 
-test("Find renderer gates inventory/session loading and ignores stale connection results", { timeout: 60000 }, async () => {
+test("Find renderer gates inventory, manual reports and cancelled replacement ownership", { timeout: 60000 }, async () => {
   const desktop = fileURLToPath(new URL("..", import.meta.url));
   await build({
     configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),

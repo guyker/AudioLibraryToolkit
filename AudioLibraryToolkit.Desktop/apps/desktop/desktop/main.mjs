@@ -335,14 +335,21 @@ async function runUnfinishedWorkOperation(operation, jobId) {
   return operation === "listUnfinishedWork" ? parseUnfinishedWork(result.stdout) : result.stdout.trim();
 }
 
-async function listCatalogCollections() {
+async function listCatalogCollections(event, requestId) {
   const settings = await getSettings();
   if (!settings.backendPath) return { supported: false, collections: [] };
   const parameters = {
     ...(settings.outputDirectory.trim() ? { outputDirectory: settings.outputDirectory.trim() } : {}),
     ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
   };
-  const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters })
+  const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters }, {
+    onEvent: (workerEvent) => {
+      if (workerEvent.type === "progress" && workerEvent.progress &&
+          workerEvent.progress.phase.startsWith("catalog.inventory") && !event.sender.isDestroyed()) {
+        event.sender.send("catalogs:progress", { requestId, progress: workerEvent.progress });
+      }
+    },
+  })
     .catch((error) => {
       if (String(error?.message).includes('does not advertise support for operation "listCatalogs"')) return null;
       throw error;
@@ -535,7 +542,8 @@ ipcMain.handle("duplicates:last-session", async (_event, catalogDirectory, catal
   return duplicateSessions().get({ ...settings, catalogDirectory,
     ...(typeof catalogSetKey === "string" && catalogSetKey ? { catalogSetKey } : {}) });
 });
-ipcMain.handle("duplicates:read-report", (_event, reportPath) => duplicateReports.load(reportPath));
+ipcMain.handle("duplicates:read-report", (_event, reportPath, requestId) => duplicateReports.load(reportPath, requestId));
+ipcMain.handle("duplicates:cancel-report", (_event, requestId) => duplicateReports.cancel(requestId));
 ipcMain.handle("duplicates:read-groups", (_event, id, offset) => duplicateReports.readGroups(id, offset));
 ipcMain.handle("duplicates:open-album-folder", (_event, albumPath) => openAlbumFolder(albumPath));
 ipcMain.handle("logs:get", () => ({ revision: operationLogRevision, text: operationLog }));

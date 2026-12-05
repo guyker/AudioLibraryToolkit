@@ -1233,7 +1233,8 @@ std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(s
 }
 
 std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(
-    std::filesystem::path path, std::string_view utf8_data)
+    std::filesystem::path path, std::string_view utf8_data,
+    const std::function<void(size_t, size_t)>& onProgress)
 {
 	std::shared_ptr<DirectoryContentEntryList> albumListPtr = std::make_shared<DirectoryContentEntryList>();
 
@@ -1266,6 +1267,7 @@ std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(
     //Albums
     int iAlbumCount = 0;
     const auto albumListSize = doc.Size();
+    if (onProgress) onProgress(0, albumListSize);
     InlineConsoleProgress progress;
     for (const auto& albumVal : doc.GetArray()) {
         TrackInfoList trackList;
@@ -1411,6 +1413,7 @@ std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(
                 entry, std::move(trackList), fragmentIndex, fragmentCount, fragmentSet, scanManifestId
             });
         }
+        if (onProgress) onProgress(static_cast<size_t>(iAlbumCount), albumListSize);
 
     }
 

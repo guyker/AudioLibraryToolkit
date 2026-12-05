@@ -7,6 +7,7 @@ import type {
   WorkerOperation,
   WorkerOperationParameters,
   WorkerResult,
+  WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
 import type { DuplicateSelectionProfile } from "./duplicateAutoSelect.mjs";
 
@@ -54,7 +55,8 @@ interface AudioLibraryBridge {
     catalogDirectory: string;
     reportPath: string;
   }>;
-  listCatalogCollections(): Promise<{ supported: boolean; collections: CatalogCollection[] }>;
+  listCatalogCollections(requestId: string, onProgress: (progress: WorkerProgressSnapshot) => void):
+    Promise<{ supported: boolean; collections: CatalogCollection[] }>;
   /** Deletes an orphan catalog folder (generated files only); rejects with the backend's reason. */
   removeCatalogCollection(catalogPath: string): Promise<{ catalogPath: string; removed: boolean; reason: string }>;
   estimateSourceAlbums(paths: string[]): Promise<{ path: string; count?: number; error?: string }[]>;
@@ -80,12 +82,13 @@ interface AudioLibraryBridge {
   openDuplicateReportPath(): Promise<string | null>;
   getLastDuplicateSession(catalogDirectory: string, catalogSetKey?: string): Promise<DuplicateSession | null>;
   /** Validated off the main thread; a new report replaces the previous snapshot. */
-  loadDuplicateReport(reportPath: string): Promise<{
+  loadDuplicateReport(reportPath: string, requestId: string): Promise<{
     id: number;
     status: DuplicateReport["status"];
     statistics: DuplicateReport["statistics"];
     groupCount: number;
   }>;
+  cancelDuplicateReport(requestId: string): Promise<boolean>;
   /** A bounded batch of group JSON from the validated snapshot, without copying the full metadata graph. */
   readDuplicateReportGroups(id: number, offset: number): Promise<string[]>;
   openAlbumFolder(albumPath: string): Promise<void>;

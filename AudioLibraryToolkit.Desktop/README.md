@@ -45,7 +45,10 @@ previews before execution; MP3 conversion has per-issue tag choices. Duplicate d
 lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to
 `<output root>/removed-duplicates` (verified copy first; at least one album per group is always kept).
 Find duplicates lists configured and discovered catalogs, showing incomplete or legacy catalogs as unavailable.
-It immediately shows catalog-readiness checking, then saved-session lookup and report-loading feedback.
+It immediately shows catalog-readiness checking, including current-stage counts when the backend provides them,
+then saved-session lookup and report-loading feedback. **Skip automatic loading** opts out while checks are pending;
+**Stop loading** cancels report preparation. Neither starts a fresh match automatically. Resume automatic loading,
+reopen the session or start fresh when ready.
 Catalog inputs and Find wait for those checks; inventory errors stay visible with a **Recheck catalog status** action.
 The single-catalog form appears only after the backend reports that inventory is unsupported.
 Select any ready set; Desktop updates matching after selection changes without rescanning audio, keeps the previous

@@ -33,6 +33,7 @@ weighted-stage overall estimate to progress events, retaining `message` and prot
 not a timer, and reserve 100% for successful request completion. The public protocol owns the schema and budgets.
 Resumed requests use the original operation's stage weights. Long stages emit heartbeats; a finished stage, encoded
 track or staged database record is not installed-operation success.
+Catalog inventory reports inspected collections and batch-scoped album-record progress without rescanning audio.
 Failed completions include optional typed diagnostics with the actual error, affected path and known remediation.
 Configuration errors retain their ordinary CLI stderr text and also become worker diagnostics. The public protocol
 owns the additive schema; clients need not parse log wording. Recovery hints authorize only selecting a different

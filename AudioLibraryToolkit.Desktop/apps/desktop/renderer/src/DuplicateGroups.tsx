@@ -24,6 +24,7 @@ interface Props {
   outputDirectory: string;
   onSelect(group: DuplicateReviewGroup, album: string, checked: boolean): void;
   onOpen(albums: string[]): Promise<void>;
+  reportAvailable: boolean;
   onMove(albums: string[], groupNumber?: number): Promise<void>;
   onProfileChange(profileId: string): void;
   onApplyAutoSelection(): void;
@@ -410,6 +411,7 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
           <div className="duplicate-group-tools">
             <h4>Album editions</h4>
             <button className="quiet-button compact-button" type="button"
+              disabled={!props.reportAvailable}
               onClick={() => void props.onOpen(group.albums.filter((album) => !sets.moved.has(album)))}>
               <DuplicateIcon name="folder" />Open remaining folders
             </button>
@@ -428,7 +430,7 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
                   aria-labelledby={`${editionId}-number ${editionId}-title`}>
                   <div className="duplicate-edition-head">
                     <span id={`${editionId}-number`}>Album {index + 1}</span>
-                    <button className="quiet-button compact-button" type="button" disabled={moved}
+                    <button className="quiet-button compact-button" type="button" disabled={moved || !props.reportAvailable}
                       aria-describedby={`${editionId}-path`}
                       onClick={() => void props.onOpen([album])}><DuplicateIcon name="folder" />Open folder</button>
                   </div>

@@ -10,7 +10,14 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     ipcRenderer.invoke("duplicates:selection-profiles:save", profiles),
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
-  listCatalogCollections: () => ipcRenderer.invoke("catalogs:list"),
+  listCatalogCollections: (requestId, onProgress) => {
+    const listener = (_event, payload) => {
+      if (payload.requestId === requestId) onProgress(payload.progress);
+    };
+    ipcRenderer.on("catalogs:progress", listener);
+    return ipcRenderer.invoke("catalogs:list", requestId)
+      .finally(() => ipcRenderer.removeListener("catalogs:progress", listener));
+  },
   removeCatalogCollection: (catalogPath) => ipcRenderer.invoke("catalogs:remove", catalogPath),
   estimateSourceAlbums: (paths) => ipcRenderer.invoke("sources:estimate-albums", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
@@ -30,7 +37,8 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   openDuplicateReportPath: () => ipcRenderer.invoke("dialog:open-duplicate-report"),
   getLastDuplicateSession: (catalogDirectory, catalogSetKey) =>
     ipcRenderer.invoke("duplicates:last-session", catalogDirectory, catalogSetKey),
-  loadDuplicateReport: (reportPath) => ipcRenderer.invoke("duplicates:read-report", reportPath),
+  loadDuplicateReport: (reportPath, requestId) => ipcRenderer.invoke("duplicates:read-report", reportPath, requestId),
+  cancelDuplicateReport: (requestId) => ipcRenderer.invoke("duplicates:cancel-report", requestId),
   readDuplicateReportGroups: (id, offset) => ipcRenderer.invoke("duplicates:read-groups", id, offset),
   openAlbumFolder: (albumPath) => ipcRenderer.invoke("duplicates:open-album-folder", albumPath),
   startOperation: (request) => ipcRenderer.invoke("operation:start", request),

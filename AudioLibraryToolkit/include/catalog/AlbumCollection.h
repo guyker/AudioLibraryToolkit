@@ -91,7 +91,8 @@ public:
 	// load albums from a Json file
 	std::shared_ptr<DirectoryContentEntryList> LoadAlbumsFromJSON(std::filesystem::path dirPath);
 	std::shared_ptr<DirectoryContentEntryList> LoadAlbumsFromJSON(
-		std::filesystem::path dirPath, std::string_view json);
+		std::filesystem::path dirPath, std::string_view json,
+		const std::function<void(size_t, size_t)>& progress = {});
 	bool ReassembleAlbums(std::shared_ptr<DirectoryContentEntryList> albumListPtr);
 	//Save album list and metadata to JSON file
 	bool SaveAlbumsToJSON(std::shared_ptr<DirectoryContentEntryList> albumListPtr,

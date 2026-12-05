@@ -125,6 +125,7 @@ catalog JSON and databases are not rewritten, so scan again after a move.
       catalogs as non-selectable with a reason; the worker inventory reports ready only after complete validation.
 - [ ] `listCatalogs` reports configured and orphan catalogs without writing, and `duplicates` matches the selected
       `jsonDirectories` set while validating each directory independently.
+- [ ] Catalog inventory emits structured progress for collections and batch/album-record loading without rescanning audio.
 - [ ] A folder-named catalog whose scan report source matches a configured entry is reported under that entry, not
       as an orphan; `removeCatalog` deletes a generated-only orphan and refuses configured or foreign-content folders.
 - [ ] Empty JSON directory exits non-zero.

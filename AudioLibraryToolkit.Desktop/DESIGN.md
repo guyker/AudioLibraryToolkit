@@ -113,9 +113,14 @@ Selection changes debounce a new multi-catalog match without rescanning audio; a
 The prior validated report remains visible during replacement and moves are disabled until its selected-set/content key
 matches the current selection. Selection identity includes sorted catalog paths, validated manifest content keys and
 the loaded configuration revision, so completed results are reused only when their inputs/settings still match.
+Once replacement report preparation begins, the displayed prior report remains visible but its folder, selection and
+move actions are unavailable until a report is reopened or replacement succeeds: the main-process reader may already
+own a different snapshot. A manually opened report does not inherit the selected catalog set's move authorization.
 Older backends without catalog inventory retain the single-catalog path form.
-Inventory support is initially unknown, not unsupported. Find shows indeterminate readiness checking immediately,
+Inventory support is initially unknown, not unsupported. Find shows readiness checking immediately,
 outside the picker, followed by saved-session lookup and the existing report-preparation progress/cancel flow.
+When available, request-scoped structured inventory events show the current stage, detail and completed/total units;
+these are stage counts, not a whole-operation percentage. Older workers remain indeterminate.
 Find, catalog inputs, report-open actions and moves are blocked while inventory or saved-session lookup is pending;
 an inventory error remains visible outside the picker, blocks Find and offers a recheck even without picker support.
 Only a successful unsupported inventory response enables the legacy path form. Refreshes share a pending request
@@ -141,6 +146,10 @@ Blank MP3 choices preserve the backend's configured tag policy.
 Duplicate reports are accepted only as regular files no larger than 256 MiB
 (`duplicate-report.mjs#maxDuplicateReportBytes`) with supported schema/group/pair fields. Parsing, validation and
 group serialization run in a short-lived Node worker thread, not Electron's main thread.
+Stopping preparation aborts the active reader thread or renderer scoring, invalidates late results, and does not
+automatically retry the cancelled saved session or start a fresh search. The user can reopen it or start fresh.
+Skipping automatic loading during readiness or lookup likewise suppresses both automatic restoration and matching;
+the checks continue to enable explicit actions. Resume automatic loading re-enables automatic work.
 `duplicates:read-report` returns a snapshot ID, status, statistics and group count; `duplicates:read-groups` returns
 up to eight compact group JSON strings per request. A newer validated snapshot replaces the previous one; stale IDs
 are rejected. This avoids copying the full metadata graph or one large string through IPC and contextBridge.

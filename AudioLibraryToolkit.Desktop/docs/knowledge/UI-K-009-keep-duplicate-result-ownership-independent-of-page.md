@@ -5,7 +5,7 @@ title: "Keep duplicate result ownership independent of page navigation"
 area: [Desktop]
 status: active
 created: 2026-12-04
-reviewed: 2026-12-04
+reviewed: 2026-12-05
 cites:
   - path: apps/desktop/renderer/src/App.tsx
     symbol: App

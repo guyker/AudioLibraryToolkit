@@ -422,6 +422,8 @@ void RunLogging::ConfigureOperationProgress(const std::string& operation, bool p
             {"duplicates.matching", .25 * scale}, {"duplicates.comparison", .25 * scale},
             {"duplicates.report", .09 * scale}};
         if (quarantineAlbums) progressWeights["quarantine.copy"] = .594;
+    } else if (operation == "listCatalogs") {
+        progressWeights = {{"catalog.inventory", .99}};
     } else if (operation == "databaseImport") {
         progressWeights = {{"catalog.loading", .15}, {"catalog.validation", .1},
             {"database.records", .6}, {"database.publication", .14}};

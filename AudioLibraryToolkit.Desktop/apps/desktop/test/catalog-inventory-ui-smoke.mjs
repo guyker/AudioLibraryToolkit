@@ -10,6 +10,13 @@ function installBridge(report, profiles) {
     libraryPath: "", pauseScope: "album" };
   window.inventoryRequests = [];
   window.sessionRequests = [];
+  window.reportRequests = [];
+  window.cancelledReports = [];
+  window.groupRequests = [];
+  window.holdGroups = false;
+  window.openedFolders = [];
+  window.savedReport = report;
+  window.groupData = report.groups;
   window.findRuns = 0;
   window.confirm = () => true;
   window.audioLibrary = {
@@ -21,12 +28,13 @@ function installBridge(report, profiles) {
     listUnfinishedWork: async () => [],
     getDuplicateSelectionProfiles: async () => profiles,
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
-    listCatalogCollections: () => new Promise((resolve, reject) => {
-      window.inventoryRequests.push({ resolve, reject, backend: settings.backendPath });
+    listCatalogCollections: (_id, progress) => new Promise((resolve, reject) => {
+      window.inventoryRequests.push({ resolve, reject, progress, backend: settings.backendPath });
     }),
     getLastDuplicateSession: (identity) => new Promise((resolve, reject) => {
       window.sessionRequests.push({ resolve, reject, identity });
     }),
+    openDuplicateReportPath: async () => "out/manual.json",
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: () => () => {},
@@ -34,9 +42,13 @@ function installBridge(report, profiles) {
     onOperationError: () => () => {},
     onOperationResult: () => () => {},
     startOperation: async () => { window.findRuns++; throw Error("Unexpected search"); },
-    loadDuplicateReport: async () => ({ id: 1, status: report.status, statistics: report.statistics,
-      groupCount: report.groups.length }),
-    readDuplicateReportGroups: async (_id, offset) => report.groups.slice(offset, offset + 8).map(JSON.stringify),
+    loadDuplicateReport: (_path, id) => new Promise((resolve, reject) =>
+      window.reportRequests.push({ id, resolve, reject })),
+    cancelDuplicateReport: async (id) => { window.cancelledReports.push(id); return true; },
+    readDuplicateReportGroups: (_id, offset) => window.holdGroups
+      ? new Promise((resolve) => window.groupRequests.push({ resolve }))
+      : Promise.resolve(window.groupData.slice(offset, offset + 8).map(JSON.stringify)),
+    openAlbumFolder: async (folder) => { window.openedFolders.push(folder); },
   };
 }
 
@@ -44,12 +56,15 @@ async function exercise() {
   const check = (value, message) => { if (!value) throw Error(message); };
   const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
   const until = async (probe, message) => {
-    const start = performance.now();
+    const start = Date.now();
     while (!probe()) {
-      if (performance.now() - start > 7000) throw Error(`Timed out: ${message}\n${
+      if (Date.now() - start > 12000) throw Error(`Timed out: ${message}\n${
         JSON.stringify({ inventories: window.inventoryRequests.length, sessions: window.sessionRequests.length,
           runs: window.findRuns, page: document.querySelector(".page-head")?.textContent,
-          state: document.querySelector(".duplicate-session")?.textContent, disabled: find()?.disabled })}`);
+          state: document.querySelector(".duplicate-session")?.textContent, disabled: find()?.disabled,
+          alerts: [...document.querySelectorAll('[role="alert"]')].map((item) => item.textContent),
+          preparation: document.querySelector(".duplicate-preparation")?.textContent,
+          result: document.querySelector(".duplicate-result-path")?.textContent })}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return probe();
@@ -77,6 +92,23 @@ async function exercise() {
   check(!catalogPath() && find().disabled && button("Open existing report").disabled,
     "Do not expose fallback paths or Find while capability is unknown");
   check(window.sessionRequests.length === 0 && window.findRuns === 0, "No speculative fallback lookup/search");
+  button("Skip automatic loading").click();
+  await until(() => button("Resume automatic loading"), "opt out while readiness is pending");
+  window.inventoryRequests[0].progress({ phase: "catalog.inventory.batches", label: "Checking batches",
+    detail: "Collection A", completed: 3, total: 10, unit: "batches" });
+  await until(() => document.querySelector(".duplicate-session").textContent.includes("3 / 10 batches"), "inventory counts");
+  check(!document.querySelector(".duplicate-session").textContent.includes("100%"),
+    "Stage progress must not claim whole-operation completion");
+  window.inventoryRequests[0].progress({ phase: "catalog.inventory.albums", label: "Reading album records",
+    detail: "Collection A", completed: 10, total: 10, unit: "album records", state: "finished" });
+  await until(() => document.querySelector(".duplicate-session").textContent.includes("(current batch): 10 / 10 album records"),
+    "batch-scoped album counts");
+  check(find().disabled && document.querySelector(".run-chip").textContent.trim() === "Checking",
+    "Finishing a batch must not finish readiness");
+  window.inventoryRequests[0].progress({ phase: "catalog.inventory.discovery", label: "Discovering catalogs",
+    detail: "", completed: 2, total: null, unit: "collections" });
+  await until(() => document.querySelector(".duplicate-session").textContent.includes("2 collections"),
+    "unknown total count");
 
   window.inventoryRequests[0].reject(Error("Initial catalog check failed"));
   await until(() => alerts().includes("Initial catalog check failed"), "initial inventory error");
@@ -86,6 +118,7 @@ async function exercise() {
   window.inventoryRequests.length = 0;
   button("Recheck catalog status").click();
   await until(() => window.inventoryRequests.length === 1, "initial inventory retry");
+  check(!alerts().includes("Initial catalog check failed"), "Retry clears old inventory error");
   window.inventoryRequests[0].resolve({ supported: false, collections: [] });
   await until(() => window.sessionRequests.length === 1 && catalogPath(), "legacy session lookup");
   check(catalogPath().disabled && find().disabled &&
@@ -109,6 +142,21 @@ async function exercise() {
   check(!catalogPath() && find().disabled && checks()[0].checked && checks().every((item) => item.matches(":disabled")),
     "Only ready active defaults may be checked; lookup still blocks interaction");
   window.sessionRequests[1].resolve({ reportPath: "out/saved.json", completedAt: "2026-12-05T12:00:00Z" });
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  check(window.reportRequests.length === 0 && window.findRuns === 0 && !find().disabled,
+    "Opting out during readiness must not load a report or start a fresh match");
+  button("Resume automatic loading").click();
+  await until(() => window.reportRequests.length === 1 && button("Stop loading"), "automatic report load");
+  check(find().disabled && button("Open existing report").disabled, "Report loading blocks actions");
+  button("Stop loading").click();
+  await until(() => window.cancelledReports.length === 1 && !find().disabled, "cancel automatic loading");
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  check(window.reportRequests.length === 1 && window.findRuns === 0, "Cancellation must not trigger an automatic retry");
+  button("Open last completed session").click();
+  await until(() => window.reportRequests.length === 2, "manual report restart");
+  window.reportRequests[0].resolve({ id: 99, status: window.savedReport.status, statistics: window.savedReport.statistics, groupCount: 0 });
+  window.reportRequests[1].resolve({ id: 1, status: window.savedReport.status, statistics: window.savedReport.statistics,
+    groupCount: window.savedReport.groups.length });
   await until(() => report() && !document.querySelector(".duplicate-preparation"), "saved report restored");
   check(checks()[1].disabled && !checks()[1].checked, "Incomplete catalogs cannot be selected");
   check(window.findRuns === 0, "Restoring a session must not run Find");
@@ -151,6 +199,11 @@ async function exercise() {
   await settle();
   button("Find duplicates").click();
   await until(() => window.inventoryRequests.length === 6, "new connection must not skip refresh");
+  window.inventoryRequests[4].progress({ phase: "catalog.inventory", label: "Old connection", detail: "",
+    completed: 1, total: 1, unit: "collections" });
+  await settle();
+  check(!document.querySelector(".duplicate-session").textContent.includes("Old connection"),
+    "Late progress from the old connection must be ignored");
   check(window.inventoryRequests[5].backend === "backend-b" && !catalogPath() && find().disabled,
     "New connection begins in unknown/blocked state");
   window.inventoryRequests[5].resolve({ supported: true, collections: [
@@ -177,6 +230,86 @@ async function exercise() {
   check(!resultPath()?.includes("stale.json") && !button("Open last completed session"),
     "Late saved-session results must not restore stale pointers or reports");
   check(window.findRuns === 0, "No search ran before inventory/session decisions");
+
+  button("Open existing report").click();
+  await until(() => window.reportRequests.length === 3, "manual report request");
+  window.reportRequests[2].resolve({ id: 2, status: window.savedReport.status, statistics: window.savedReport.statistics,
+    groupCount: window.savedReport.groups.length });
+  await until(() => resultPath()?.includes("manual.json") && !button("Stop loading"),
+    "manual report loaded");
+  document.querySelector(".duplicate-group-summary").click();
+  await until(() => document.querySelector(".duplicate-album-choice input"), "manual report group");
+  check(checks()[0].checked && [...document.querySelectorAll(".duplicate-album-choice input")].every((item) => item.disabled),
+    "An arbitrary report must not inherit the selected catalog's move authorization");
+  check([...document.querySelectorAll(".move-button")].every((item) => item.disabled),
+    "Manual report move actions stay disabled for a selected catalog");
+
+  button("Recheck catalog status").click();
+  await until(() => window.inventoryRequests.length === 8, "replacement inventory");
+  window.inventoryRequests[7].resolve({ supported: true, collections: [
+    { ...ready, name: "New backend collection", catalogPath: "new-catalog", contentKey: "new-content" },
+  ] });
+  await until(() => window.sessionRequests.length > supersededLookups + 1, "replacement saved session lookup");
+  window.sessionRequests.at(-1).resolve({ reportPath: "out/new-saved.json", completedAt: "new" });
+  await until(() => button("Open last completed session") && !button("Open last completed session").disabled,
+    "replacement session available");
+  button("Resume automatic loading").click();
+  await until(() => window.reportRequests.length === 4, "replacement automatic load");
+  window.holdGroups = true;
+  window.reportRequests[3].resolve({ id: 3, status: window.savedReport.status, statistics: window.savedReport.statistics,
+    groupCount: window.savedReport.groups.length });
+  await until(() => window.groupRequests.length === 1, "replacement group fetch");
+  check(resultPath()?.includes("manual.json") && document.body.textContent.includes("displayed report is unavailable"),
+    "Old report remains visible but unavailable when reader owns a replacement");
+  check([...document.querySelectorAll(".duplicate-edition-head button")].every((item) => item.disabled) &&
+    [...document.querySelectorAll(".move-button")].every((item) => item.disabled),
+    "Previous report folder and move actions must be disabled while groups are pending");
+  button("Stop loading").click();
+  window.groupRequests[0].resolve(window.savedReport.groups.map(JSON.stringify));
+  await settle();
+  check(resultPath()?.includes("manual.json") && document.body.textContent.includes("displayed report is unavailable") &&
+    [...document.querySelectorAll(".duplicate-edition-head button")].every((item) => item.disabled),
+    "Cancelled replacement must not leave the old report actionable against the new snapshot");
+  window.holdGroups = false;
+  button("Open last completed session").click();
+  await until(() => window.reportRequests.length === 5, "reopen matching report");
+  window.reportRequests[4].resolve({ id: 4, status: window.savedReport.status, statistics: window.savedReport.statistics,
+    groupCount: window.savedReport.groups.length });
+  await until(() => resultPath()?.includes("new-saved.json") && !button("Stop loading"),
+    "matching report reopened");
+  document.querySelector(".duplicate-group-summary").click();
+  await until(() => document.querySelector(".duplicate-edition-head button:not(:disabled)"), "reopened folder action");
+  document.querySelector(".duplicate-edition-head button").click();
+  await until(() => window.openedFolders.length === 1, "reopened report folder opened");
+  const selectable = await until(() => document.querySelector(".duplicate-album-choice input:not(:disabled)"),
+    "reopened matching selection");
+  if (!selectable.checked) selectable.click();
+  await until(() => [...document.querySelectorAll(".move-button")].some((item) => !item.disabled),
+    "reopened matching report permits explicit move");
+
+  window.groupData = Array.from({ length: 80 }, () => window.savedReport.groups[0]);
+  button("Open last completed session").click();
+  await until(() => window.reportRequests.length === 6, "scoring cancellation report");
+  const clock = performance.now.bind(performance);
+  const animationFrame = window.requestAnimationFrame;
+  window.requestAnimationFrame = (callback) => setTimeout(() => callback(clock()), 0);
+  let clockOffset = 0;
+  Object.defineProperty(performance, "now", { configurable: true, value: () => clock() + (clockOffset += 10) });
+  window.reportRequests[5].resolve({ id: 5, status: window.savedReport.status, statistics: window.savedReport.statistics,
+    groupCount: window.groupData.length });
+  await until(() => document.querySelector(".duplicate-preparation")?.textContent.includes("Preparing album suggestions"),
+    "suggestion scoring in progress");
+  button("Stop loading").click();
+  delete performance.now;
+  window.requestAnimationFrame = animationFrame;
+  await until(() => !button("Stop loading"), "scoring stopped");
+  check(resultPath()?.includes("new-saved.json") && !document.body.textContent.includes("displayed report is unavailable"),
+    "Stopping scoring keeps the newly displayed report and its snapshot available");
+  document.querySelector(".duplicate-group-summary").click();
+  await until(() => document.querySelector(".duplicate-edition-head button:not(:disabled)"),
+    "folder action remains available after stopping scoring");
+  document.querySelector(".duplicate-edition-head button").click();
+  await until(() => window.openedFolders.length === 2, "scoring-cancelled report folder opened");
 }
 
 const scratch = fileURLToPath(new URL("../build/catalog-inventory-fixture", import.meta.url));

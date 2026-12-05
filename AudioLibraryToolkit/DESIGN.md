@@ -576,7 +576,11 @@ manifest, complete batch set and hashes, completed scan report, reassembled albu
 properties validate; an unfinished scan job, missing source, invalid/incomplete catalog or legacy catalog remains
 non-ready. Inventory hashes the same batch bytes it parses, avoiding a second read of every batch, and moves loaded
 records into the combined catalog rather than copying their metadata. Archive integrity remains checked.
-Worker operation `listCatalogs` serializes this inventory as JSON-lines for clients. Menu option 3 lists
+Worker operation `listCatalogs` serializes this inventory as JSON-lines for clients. Its structured progress counts
+inspected collections and, within a collection, batches and
+album records being read; discovery and other validation work can leave counters temporarily unchanged.
+These progress phases do not declare a catalog ready or rescan source audio.
+Menu option 3 lists
 all entries, defaults to ready collections active in configuration, and lets the user toggle any ready set before
 matching; non-ready collections are visible but cannot be selected. A new scan becomes available the next time option 3
 is opened. Worker `duplicates` accepts either one explicit `jsonDirectory` or a non-empty `jsonDirectories` array;

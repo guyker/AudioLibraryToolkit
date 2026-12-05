@@ -1563,7 +1563,7 @@ CatalogResolution resolveConfiguredCatalogs(
 
 CatalogInventoryEntry inspectCatalog(
     const std::string& name, const fs::path& sourcePath, const fs::path& catalogPath, bool active,
-    const fs::path& outputRoot)
+    const fs::path& outputRoot, bool reportProgress = false)
 {
     CatalogInventoryEntry entry{ name, sourcePath, catalogPath, "not-scanned", {}, {}, {}, active };
     std::error_code ec;
@@ -1650,6 +1650,12 @@ CatalogInventoryEntry inspectCatalog(
     AlbumCollection collection;
     auto albums = std::make_shared<DirectoryContentEntryList>();
     ScanBatchFingerprints batchFingerprints;
+    std::unique_ptr<RunLogging::PhaseProgress> batchProgress;
+    if (reportProgress) {
+        batchProgress = std::make_unique<RunLogging::PhaseProgress>(
+            "Reading catalog batches", files.size(), "batches", "", "catalog.inventory.batches");
+        batchProgress->SetDetail(name);
+    }
     for (const auto& file : files) {
         std::ifstream input(file, std::ios::binary);
         std::ostringstream buffer;
@@ -1666,7 +1672,20 @@ CatalogInventoryEntry inspectCatalog(
             entry.reason = "A catalog batch could not be fingerprinted.";
             return entry;
         }
-        auto chunk = collection.LoadAlbumsFromJSON(file, contents);
+        std::unique_ptr<RunLogging::PhaseProgress> albumProgress;
+        std::function<void(size_t, size_t)> onAlbumProgress;
+        if (reportProgress) {
+            onAlbumProgress = [&](size_t completed, size_t total) {
+                if (!albumProgress) {
+                    albumProgress = std::make_unique<RunLogging::PhaseProgress>(
+                        "Reading catalog album records", total, "album records", "", "catalog.inventory.albums");
+                    albumProgress->SetDetail(name);
+                }
+                if (completed > 0) albumProgress->Advance();
+            };
+        }
+        auto chunk = collection.LoadAlbumsFromJSON(file, contents, onAlbumProgress);
+        if (albumProgress) albumProgress->Finish(chunk != nullptr);
         if (!chunk) {
             entry.status = "invalid";
             entry.reason = "A catalog batch could not be loaded.";
@@ -1676,6 +1695,11 @@ CatalogInventoryEntry inspectCatalog(
             ScanBatchFingerprint{ static_cast<std::uintmax_t>(contents.size()), *digest });
         albums->insert(albums->end(),
             std::make_move_iterator(chunk->begin()), std::make_move_iterator(chunk->end()));
+        if (batchProgress) batchProgress->Advance();
+    }
+    if (batchProgress) {
+        batchProgress->Finish();
+        batchProgress.reset();
     }
     if (!validateScanManifest(catalogPath, files, albums.get(), &batchFingerprints) ||
         !collection.ReassembleAlbums(albums) ||
@@ -1704,23 +1728,45 @@ CatalogInventoryEntry inspectCatalog(
 }
 
 std::vector<CatalogInventoryEntry> catalogInventory(
-    const fs::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries)
+    const fs::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries, bool reportProgress = false)
 {
     std::vector<CatalogInventoryEntry> entries;
+    std::unique_ptr<RunLogging::PhaseProgress> discovery;
+    if (reportProgress) {
+        discovery = std::make_unique<RunLogging::PhaseProgress>(
+            "Discovering catalog collections", std::nullopt, "collections", "", "catalog.inventory.discovery");
+    }
     auto resolution = resolveConfiguredCatalogs(outputRoot, libraries);
+    if (discovery) {
+        discovery->Finish();
+        discovery.reset();
+    }
+    std::unique_ptr<RunLogging::PhaseProgress> progress;
+    if (reportProgress) {
+        progress = std::make_unique<RunLogging::PhaseProgress>(
+            "Checking catalog collections", resolution.configured.size() + resolution.unclaimed.size(),
+            "collections", "", "catalog.inventory");
+    }
     for (const auto& configured : resolution.configured) {
+        if (progress) progress->SetDetail(configured.name);
         entries.push_back(inspectCatalog(
-            configured.name, configured.sourcePath, configured.catalogPath, configured.active, outputRoot));
+            configured.name, configured.sourcePath, configured.catalogPath, configured.active, outputRoot,
+            reportProgress));
+        if (progress) progress->Advance();
     }
     for (const auto& directory : resolution.unclaimed) {
-        if (findJsonFiles(directory).empty()) continue;
-        auto orphan = inspectCatalog(pathToUtf8(directory.filename()), {}, directory, false, outputRoot);
-        orphan.sourcePath = scanReportSourceRoot(directory);
-        orphan.status = "orphan";
-        orphan.reason = "No configured collection uses this catalog folder; it can be removed.";
-        entries.push_back(std::move(orphan));
+        if (progress) progress->SetDetail(pathToUtf8(directory.filename()));
+        if (!findJsonFiles(directory).empty()) {
+            auto orphan = inspectCatalog(pathToUtf8(directory.filename()), {}, directory, false, outputRoot);
+            orphan.sourcePath = scanReportSourceRoot(directory);
+            orphan.status = "orphan";
+            orphan.reason = "No configured collection uses this catalog folder; it can be removed.";
+            entries.push_back(std::move(orphan));
+        }
+        if (progress) progress->Advance();
     }
     std::ranges::stable_sort(entries, {}, &CatalogInventoryEntry::name);
+    if (progress) progress->Finish();
     return entries;
 }
 
@@ -4468,7 +4514,7 @@ int ApplicationServiceOperations::Scan(const fs::path& input, const fs::path& ou
 int ApplicationServiceOperations::ListCatalogs(const fs::path& outputRoot,
     const std::vector<MediaDirectoryElement>& libraries, std::ostream& output)
 {
-    for (const auto& entry : catalogInventory(outputRoot, libraries)) {
+    for (const auto& entry : catalogInventory(outputRoot, libraries, true)) {
         writeCatalogInventoryRecord(output, entry);
     }
     return output ? 0 : 1;

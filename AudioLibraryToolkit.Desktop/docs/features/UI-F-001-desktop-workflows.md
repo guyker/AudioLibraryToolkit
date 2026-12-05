@@ -88,7 +88,12 @@ support is known. Saved-session lookup and report restoration also show loading 
 report-open actions and moves wait for inventory/session checks. Inventory failures remain visible even when the
 picker is unavailable and offer a recheck; saved-session lookup failures leave a fresh run available.
 Navigation rechecks preserve the last report and private collection choices; late inventory/session responses cannot
-replace the current connection's selection or saved-session pointer. No numeric inventory progress is invented.
+replace the current connection's selection or saved-session pointer. Structured inventory progress shows current-stage
+counts and detail, not whole-operation percentages; older backends remain indeterminate. Skip automatic loading
+during checks suppresses restoration and automatic matching while readiness continues. Stop loading terminates the
+active report reader or scoring and ignores late results. Resume automatic loading, reopen or start fresh explicitly.
+During replacement preparation a prior report stays visible but cannot open folders or move albums; cancellation
+leaves it unavailable until reopened. A manually opened report does not authorize moves for the selected catalog set.
 **Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. Results are brought into view after loading.
 Navigation away during Find and edits to the next output filename do

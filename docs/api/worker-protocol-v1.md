@@ -235,6 +235,7 @@ unused budget can make the final successful completion jump. A client displays 1
 | Convert | `conversion.discovery` .05, `conversion.planning` .05, `conversion.execution` .85, `conversion.finalization` .04 |
 | Convert preview | discovery .20, planning .79 |
 | Scan | `scan.discovery` .05, `scan.collection` .05, `scan.metadata` .70, `scan.publication` .19 |
+| Catalog inventory | `catalog.inventory` .99 |
 | Duplicates | `catalog.loading` .10, `catalog.validation` .10, `duplicates.indexing` .10, `duplicates.candidates` .10, `duplicates.matching` .25, `duplicates.comparison` .25, `duplicates.report` .09 |
 | Selected quarantine | Duplicate budgets multiplied by .40, plus `quarantine.copy` .594, accumulated across selected albums |
 | Database import | `catalog.loading` .15, `catalog.validation` .10, `database.records` .60, `database.publication` .14 |
@@ -242,7 +243,12 @@ unused budget can make the final successful completion jump. A client displays 1
 | Repair preview | discovery .10, inspection .70, planning .19 |
 
 `scan.preparation` (cache loading) and `quarantine.inventory` provide heartbeat/activity context without an additional
-budget. Conversion execution combines installed-file counts with up to 80% of the current file's measured encoder
+budget. `listCatalogs` first emits `catalog.inventory.discovery` with an unknown total, then `catalog.inventory`
+counts configured collections and examined unclaimed folders. Nested `catalog.inventory.batches` counts batches read
+in the current collection and `catalog.inventory.albums` counts album records parsed in the current batch; these
+nested phases do not add an overall budget. Album records can be fragments and their count is not the final album count.
+Parsing JSON, hashing and archive validation can pause counters; a phase finishing does not indicate the whole
+inventory is ready. No source audio is rescanned. Conversion execution combines installed-file counts with up to 80% of the current file's measured encoder
 fraction; verification/installation remain separate and counters advance only after installation. Scan metadata/decode
 counts span all batches of one library. Database record counts describe staged transaction processing, not committed or
 published rows. Quarantine counts copy and verification file steps; successful receipts and source revalidation remain

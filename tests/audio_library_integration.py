@@ -3564,6 +3564,20 @@ class ConversionTests(unittest.TestCase):
         ready = next(event for event in inventory_events if event["type"] == "ready")
         self.assertIn("listCatalogs", ready["capabilities"])
         self.assertIn("catalogs.inventory.v1", ready["features"])
+        progress = [event["progress"] for event in inventory_events
+                    if event.get("type") == "progress" and event.get("requestId") == "inventory"
+                    and "progress" in event]
+        self.assertTrue(all(left["sequence"] < right["sequence"]
+                            for left, right in zip(progress, progress[1:])), progress)
+        collections_done = [p for p in progress if p["phase"] == "catalog.inventory"
+                            and p["state"] == "finished"]
+        self.assertEqual([(p["completed"], p["total"], p["unit"]) for p in collections_done],
+                         [(3, 3, "collections")], progress)
+        album_phases = [p for p in progress if p["phase"] == "catalog.inventory.albums"
+                        and p["state"] == "finished"]
+        self.assertEqual([(p["completed"], p["total"]) for p in album_phases], [(2, 2), (2, 2)], progress)
+        self.assertTrue(any(p["phase"] == "catalog.inventory.batches" and p["state"] == "finished"
+                            and p["completed"] == p["total"] for p in progress), progress)
         records = [json.loads(line) for line in inventory_text.splitlines() if line.startswith("{")]
         by_name = {record["name"]: record for record in records}
         self.assertEqual(set(by_name), {"A", "D", "C"}, (inventory_text, inventory_events))
@@ -3604,6 +3618,24 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(changed["D"]["contentKey"], "")
         self.assertEqual(changed["A"]["contentKey"], by_name["A"]["contentKey"])
         damaged_batch.write_bytes(original_batch)
+
+        manifest_path = damaged_batch.parent / "scan-manifest.json"
+        original_manifest = manifest_path.read_bytes()
+        malformed = json.loads(original_batch)
+        malformed[0]["Tracks"] = []
+        damaged_batch.write_text(json.dumps(malformed), encoding="utf-8")
+        refresh_manifest_batch(damaged_batch.parent, damaged_batch)
+        malformed_events, inventory_text = worker_request("malformed-inventory", "listCatalogs", {
+            "outputDirectory": str(output), "configPath": str(config),
+        })
+        changed = {record["name"]: record for record in
+                   (json.loads(line) for line in inventory_text.splitlines() if line.startswith("{"))}
+        self.assertEqual(changed["D"]["status"], "invalid")
+        self.assertTrue(any(event.get("progress", {}).get("phase") == "catalog.inventory.albums" and
+                            event["progress"]["state"] == "stopped"
+                            for event in malformed_events), malformed_events)
+        damaged_batch.write_bytes(original_batch)
+        manifest_path.write_bytes(original_manifest)
 
         damaged_archive = next((output / "catalog-json" / "D").glob("scan_metadata_*.flac-metadata"))
         original_archive = damaged_archive.read_bytes()

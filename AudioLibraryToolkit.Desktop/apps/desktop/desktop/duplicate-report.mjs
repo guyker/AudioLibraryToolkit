@@ -91,17 +91,25 @@ function albumDetails(details, albums) {
 // Bound per-report memory use while accommodating hundreds of groups with full tag inventories.
 export const maxDuplicateReportBytes = 256 * 1024 * 1024;
 
-export function readDuplicateReportTransfer(reportPath) {
+export function readDuplicateReportTransfer(reportPath, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("Duplicate report loading was cancelled."));
+      return;
+    }
     const worker = new Worker(new URL("./duplicate-report-worker.mjs", import.meta.url), {
       workerData: { reportPath },
     });
     let result;
+    const abort = () => { void worker.terminate(); };
+    signal?.addEventListener("abort", abort, { once: true });
     worker.once("message", (value) => { result = value; });
     worker.once("error", reject);
     // Wait for exit as well as a result, so no worker is left running after the request finishes.
     worker.once("exit", (code) => {
-      if (code === 0 && result) resolve(result);
+      signal?.removeEventListener("abort", abort);
+      if (signal?.aborted) reject(new Error("Duplicate report loading was cancelled."));
+      else if (code === 0 && result) resolve(result);
       else reject(new Error(`Duplicate report reader stopped without a result (exit code ${code}).`));
     });
   });
