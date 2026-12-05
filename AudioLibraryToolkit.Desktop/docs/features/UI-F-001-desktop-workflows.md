@@ -73,7 +73,14 @@ the worker `flac` object, lists them in the confirmation, never writes them to t
 when they change, and **Use saved values** clears them. The panel is not gated on the `convert.flac-settings.v1` feature
 because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
-Duplicate review is report-first. **Find duplicate albums** only writes a new report file: it never copies, moves or
+Duplicate review is report-first. **Find duplicate albums** lists configured and discovered catalogs from the worker
+inventory. It checks ready collections active in configuration by default; incomplete, scanning, legacy, missing-source
+and orphan catalogs stay visible but disabled. The user can select any ready set. Changing that set automatically
+restarts duplicate matching after a short debounce, sends only the selected catalog directories and never rescans audio.
+An obsolete active match is cancelled. The prior validated report remains visible during the update, but moves stay
+disabled until a report for the current selected-set/content/configuration identity is ready. Completed reports are
+reused only for that same identity. Older workers without inventory support retain the single-catalog path form.
+**Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. Results are brought into view after loading.
 Navigation away during Find and edits to the next output filename do
 not discard pending/loaded results; changing the duplicate catalog or backend connection does. Advisory selection
@@ -220,6 +227,12 @@ rather than an invented cause.
 - [ ] Conversion/repair require preview then execute; the move sends only confirmed selected album paths.
 - [x] **Find duplicate albums** sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
       the report stays visible after a run and after a move.
+- [ ] Catalog inventory shows complete catalogs as selectable and incomplete/scanning/legacy/orphan/source-missing
+      catalogs as disabled with a reason; the initial selection follows active ready collections.
+- [ ] Changing the selected set automatically matches only those catalogs without rescanning, cancels stale work,
+      preserves the prior report while updating and blocks moves until the displayed report matches the selection.
+- [ ] Last-result reuse distinguishes catalog sets/content revisions, including changed manifests; older workers fall
+      back to the single-catalog input.
 - [x] Find completing while another page is open retains its groups when returning to duplicates; changing the next
       report filename does not clear reviewed results (`test:duplicate-ui`).
 - [x] A generated real-worker Find displays groups through main/preload/renderer IPC, reopens its saved results after

@@ -185,7 +185,33 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
     }
     else if (operation == "duplicates") {
         options.action = CommandAction::Duplicates;
-        inputKey = "jsonDirectory";
+        if (params.HasMember("jsonDirectory") == params.HasMember("jsonDirectories")) {
+            error = "Provide exactly one of jsonDirectory or jsonDirectories.";
+            return false;
+        }
+        if (params.HasMember("jsonDirectory")) {
+            if (!getString(params, "jsonDirectory", options.inputPath, true, error)) return false;
+            options.duplicateJsonDirectories.push_back(options.inputPath);
+        }
+        else {
+            const auto& directories = params["jsonDirectories"];
+            if (!directories.IsArray() || directories.Empty()) {
+                error = "jsonDirectories must be a non-empty array of catalog directories.";
+                return false;
+            }
+            for (const auto& directory : directories.GetArray()) {
+                if (!directory.IsString() || directory.GetStringLength() == 0) {
+                    error = "jsonDirectories must contain only non-empty strings.";
+                    return false;
+                }
+                options.duplicateJsonDirectories.emplace_back(
+                    directory.GetString(), directory.GetStringLength());
+            }
+            options.inputPath = options.duplicateJsonDirectories.front();
+        }
+    }
+    else if (operation == "listCatalogs") {
+        options.action = CommandAction::ListCatalogs;
     }
     else if (operation == "databaseImport") {
         options.action = CommandAction::DatabaseImport;
@@ -484,7 +510,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.Key("capabilities");
         writer.StartArray();
         for (const auto* capability : std::array{
-                "convert", "scan", "duplicates", "databaseImport", "repair", "initializeConfig",
+                "convert", "scan", "duplicates", "listCatalogs", "databaseImport", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
                 "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
                 "listUnfinishedWork", "resume", "dismissUnfinishedWork", "retryFailedItems" }) {
@@ -496,6 +522,8 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("repair.categories.v1");
         writer.String("progress.structured.v1");
         writer.String("duplicates.move.v1");
+        writer.String("duplicates.multiCatalog.v1");
+        writer.String("catalogs.inventory.v1");
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");
         writer.String("operation.pause.v1");

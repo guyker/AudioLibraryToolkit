@@ -41,6 +41,7 @@ let safetyPromise;
 let WorkerClient;
 let WorkerRunControl;
 let parseUnfinishedWork;
+let parseCatalogInventory;
 const runControls = new Map();
 let powerSaveBlockerId = null;
 const logLimit = 200_000;
@@ -153,7 +154,7 @@ async function loadWorkerClient() {
   const moduleUrl = app.isPackaged
     ? pathToFileURL(path.join(process.resourcesPath, "worker-client", "index.js")).href
     : new URL("../../../packages/worker-client/dist/index.js", import.meta.url).href;
-  ({ WorkerClient, WorkerRunControl, parseUnfinishedWork } = await import(moduleUrl));
+  ({ WorkerClient, WorkerRunControl, parseUnfinishedWork, parseCatalogInventory } = await import(moduleUrl));
 }
 
 function settingsFile() {
@@ -332,6 +333,25 @@ async function runUnfinishedWorkOperation(operation, jobId) {
   return operation === "listUnfinishedWork" ? parseUnfinishedWork(result.stdout) : result.stdout.trim();
 }
 
+async function listCatalogCollections() {
+  const settings = await getSettings();
+  if (!settings.backendPath) return { supported: false, collections: [] };
+  const parameters = {
+    ...(settings.outputDirectory.trim() ? { outputDirectory: settings.outputDirectory.trim() } : {}),
+    ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
+  };
+  const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters })
+    .catch((error) => {
+      if (String(error?.message).includes('does not advertise support for operation "listCatalogs"')) return null;
+      throw error;
+    });
+  if (result === null) return { supported: false, collections: [] };
+  if (result.status !== "succeeded") {
+    throw new Error(result.stderr.trim() || result.stdout.trim() || "Backend catalog inventory failed.");
+  }
+  return { supported: true, collections: parseCatalogInventory(result.stdout) };
+}
+
 function updatePowerSaveBlocker() {
   // Long library runs must not be interrupted by system sleep; display sleep stays allowed.
   if (runningOperations.size > 0 && powerSaveBlockerId === null) {
@@ -389,6 +409,7 @@ function isOperationRequest(value) {
     operations.includes(value.operation) &&
     typeof value.parameters === "object" && value.parameters !== null &&
     !Array.isArray(value.parameters) &&
+    (value.catalogSetKey === undefined || typeof value.catalogSetKey === "string") &&
     (value.mode === undefined || value.mode === "preview" || value.mode === "run");
 }
 
@@ -431,6 +452,7 @@ ipcMain.handle("duplicates:selection-profiles:defaults", defaultDuplicateSelecti
 ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDuplicateSelectionProfiles(value));
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
+ipcMain.handle("catalogs:list", listCatalogCollections);
 ipcMain.handle("sources:estimate-albums", async (_event, paths) => {
   albumEstimateController?.abort();
   const controller = new AbortController();
@@ -482,9 +504,10 @@ ipcMain.handle("dialog:open-duplicate-report", async () => {
   });
   return result.canceled ? null : result.filePaths[0];
 });
-ipcMain.handle("duplicates:last-session", async (_event, catalogDirectory) => {
+ipcMain.handle("duplicates:last-session", async (_event, catalogDirectory, catalogSetKey) => {
   const settings = await getSettings();
-  return duplicateSessions().get({ ...settings, catalogDirectory });
+  return duplicateSessions().get({ ...settings, catalogDirectory,
+    ...(typeof catalogSetKey === "string" && catalogSetKey ? { catalogSetKey } : {}) });
 });
 ipcMain.handle("duplicates:read-report", (_event, reportPath) => duplicateReports.load(reportPath));
 ipcMain.handle("duplicates:read-groups", (_event, id, offset) => duplicateReports.readGroups(id, offset));
@@ -586,8 +609,12 @@ ipcMain.handle("operation:start", async (event, request) => {
             result.status === "succeeded" && parameters.reportPath &&
             !parameters.duplicateSelectionAction && !parameters.duplicateQuarantinePaths?.length) {
           try {
+              const catalogDirectory = parameters.jsonDirectory ??
+                JSON.stringify([...(parameters.jsonDirectories ?? [])].sort());
             await duplicateSessions().remember(
-              { ...settings, catalogDirectory: parameters.jsonDirectory }, parameters.reportPath);
+                { ...settings, catalogDirectory,
+                  ...(request.catalogSetKey ? { catalogSetKey: request.catalogSetKey } : {}) },
+                parameters.reportPath);
           } catch (error) {
             duplicateSessionError = `The search completed, but its last-session shortcut could not be saved: ${error.message}`;
             publishLog("\n" + duplicateSessionError);

@@ -316,7 +316,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         if (options.action == CommandAction::Repair && options.repairDryRun)
             RunLogging::SetConsoleToStderr(!(options.legacyRepairProgress && settings->RepairCategories.Legacy()));
 
-        if (options.action != CommandAction::Duplicates && !options.outputDirectorySpecified &&
+        if (options.action != CommandAction::Duplicates && options.action != CommandAction::ListCatalogs &&
+            !options.outputDirectorySpecified &&
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
                 [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
             const std::string error = "Set OutDirectory in the configuration file or pass --output-dir.";
@@ -336,8 +337,10 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             : pathFromUtf8(settings->OutDirectory);
         const bool catalogInput = options.action == CommandAction::Duplicates ||
             options.action == CommandAction::DatabaseImport;
-        spdlog::info("Source folder{}: '{}'.", catalogInput ? " (catalog JSON)" : "",
-            pathToUtf8(fs::absolute(inputPath).lexically_normal()));
+        if (!inputPath.empty()) {
+            spdlog::info("Source folder{}: '{}'.", catalogInput ? " (catalog JSON)" : "",
+                pathToUtf8(fs::absolute(inputPath).lexically_normal()));
+        }
 
         switch (options.action) {
         case CommandAction::Convert: {
@@ -530,10 +533,26 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             return result == 2 ? PausedExitCode : result;
         }
 
+        case CommandAction::ListCatalogs:
+            return ApplicationServiceOperations::ListCatalogs(
+                outputRoot, settings->MediaDirectoryList, std::cout);
+
         case CommandAction::Duplicates:
-            if (!fs::is_directory(inputPath)) {
-                spdlog::error("JSON input path is not a directory: {}", pathToUtf8(inputPath));
-                return 1;
+        {
+            std::vector<fs::path> jsonDirectories;
+            if (options.duplicateJsonDirectories.empty()) {
+                jsonDirectories.push_back(inputPath);
+            }
+            else {
+                for (const auto& directory : options.duplicateJsonDirectories) {
+                    jsonDirectories.push_back(pathFromUtf8(directory));
+                }
+            }
+            for (const auto& directory : jsonDirectories) {
+                if (!fs::is_directory(directory)) {
+                    spdlog::error("JSON input path is not a directory: {}", pathToUtf8(directory));
+                    return 1;
+                }
             }
             if (!options.duplicateQuarantinePaths.empty() && outputRoot.empty()) {
                 return configurationFailure(options.duplicateMoveSources ?
@@ -546,11 +565,12 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 for (const auto& path : options.duplicateQuarantinePaths) {
                     quarantinePaths.push_back(pathFromUtf8(path));
                 }
-            return ApplicationServiceOperations::FindDuplicates(
-                inputPath, options.openDuplicateFolders,
-                options.reportPath.empty() ? fs::path{} : pathFromUtf8(options.reportPath),
-                quarantinePaths, outputRoot, options.duplicateMoveSources);
+                return ApplicationServiceOperations::FindDuplicates(
+                    jsonDirectories, options.openDuplicateFolders,
+                    options.reportPath.empty() ? fs::path{} : pathFromUtf8(options.reportPath),
+                    quarantinePaths, outputRoot, settings->MediaDirectoryList, options.duplicateMoveSources);
             }
+        }
 
         case CommandAction::DatabaseImport:
             if (!fs::is_directory(inputPath)) {

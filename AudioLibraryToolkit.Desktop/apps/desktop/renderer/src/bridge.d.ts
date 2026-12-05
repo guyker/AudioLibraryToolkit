@@ -1,5 +1,6 @@
 import type {
   DuplicateReport,
+  CatalogCollection,
   PauseScope,
   UnfinishedWork,
   WorkerEvent,
@@ -53,6 +54,7 @@ interface AudioLibraryBridge {
     catalogDirectory: string;
     reportPath: string;
   }>;
+  listCatalogCollections(): Promise<{ supported: boolean; collections: CatalogCollection[] }>;
   estimateSourceAlbums(paths: string[]): Promise<{ path: string; count?: number; error?: string }[]>;
   pickDirectory(): Promise<string | null>;
   pickFile(kind: "backend" | "config"): Promise<string | null>;
@@ -74,7 +76,7 @@ interface AudioLibraryBridge {
   createDefaultBackendConfiguration(): Promise<BackendConfigurationSnapshot>;
   saveDuplicateReportPath(): Promise<string | null>;
   openDuplicateReportPath(): Promise<string | null>;
-  getLastDuplicateSession(catalogDirectory: string): Promise<DuplicateSession | null>;
+  getLastDuplicateSession(catalogDirectory: string, catalogSetKey?: string): Promise<DuplicateSession | null>;
   /** Validated off the main thread; a new report replaces the previous snapshot. */
   loadDuplicateReport(reportPath: string): Promise<{
     id: number;
@@ -91,6 +93,7 @@ interface AudioLibraryBridge {
     mode?: "preview" | "run";
     parameters: WorkerOperationParameters;
     inputPaths?: string[];
+    catalogSetKey?: string;
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
   /** Uses the saved Library work pause policy; false means there is no pausable operation. */

@@ -3207,7 +3207,10 @@ class ConversionTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(snapshot(), before)
                 self.assertNotIn("Completion summary:", result.stdout)
-                self.assertIn("BACK for the menu, EXIT to quit", result.stdout)
+                if option == 3:
+                    self.assertIn("Toggle collection numbers", result.stdout)
+                else:
+                    self.assertIn("BACK for the menu, EXIT to quit", result.stdout)
                 self.assertEqual(result.stdout.count("Select run option"), 2 if "BACK" in response else 1)
         self.assertFalse((self.output / "converted-mp3").exists())
         self.assertFalse((self.output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite").exists())
@@ -3459,13 +3462,13 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("Existing generated JSON files to replace: 1", result.stdout)
         self.assertEqual(json_path.read_bytes(), before)
 
-        result = self.legacy(libraries, "3\n\n")
+        result = self.legacy(libraries, "3\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Operation preview: find duplicate albums", result.stdout)
         self.assertIn("JSON input files: 1", result.stdout)
         self.assertIn(str(json_path), result.stdout)
         self.assertNotIn("Finding duplicated albums...", result.stdout)
-        result = self.legacy(libraries, "3\nRUN\n")
+        result = self.legacy(libraries, "3\nRUN\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Completed", 0, "duplicate pairs processed")
         self.assertIn("Output: console reports and matching album folders", result.stdout)
@@ -3506,7 +3509,7 @@ class ConversionTests(unittest.TestCase):
         duplicates = run(ARGS.converter, "duplicates", catalog, "--report", report, "--config", self.config)
         self.assertEqual(duplicates.returncode, 0, duplicates.stdout + duplicates.stderr)
         self.assertIn("Found 1 duplicate album pair(s) in 1 group(s)", duplicates.stdout)
-        preview = self.legacy(libraries, "3\n\n")
+        preview = self.legacy(libraries, "3\nRUN\n")
         self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
         self.assertIn(str(catalog / "media_out_Library_1.json"), preview.stdout)
         self.assertIn(str(self.output / "quarantine"), preview.stdout)
@@ -3516,6 +3519,78 @@ class ConversionTests(unittest.TestCase):
         with closing(sqlite3.connect(database)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 2)
         self.assertEqual({path: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}, original)
+
+    def test_worker_lists_only_complete_catalogs_and_matches_selected_catalog_set(self):
+        output = self.work / "multi-catalog-output"
+        config = self.work / "multi-catalog-config.json"
+        libraries = []
+        source_snapshots = {}
+        for name in ("A", "D", "C"):
+            source = self.work / name
+            source.mkdir()
+            libraries.append({"isActive": True, "mediaPath": str(source), "mediaName": name})
+            if name != "C":
+                for album_name in ("copy-one", "copy-two"):
+                    album = source / album_name
+                    album.mkdir()
+                    (album / "track.flac").write_bytes(self.fixture.read_bytes())
+            source_snapshots[source] = {
+                path.relative_to(source): path.read_bytes()
+                for path in source.rglob("*") if path.is_file()
+            }
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), MediaDirectoryList=libraries)
+        config.write_text(json.dumps(settings), encoding="utf-8")
+
+        for name in ("A", "D"):
+            scanned = run(ARGS.converter, "scan", self.work / name,
+                          "--output-dir", output, "--config", config)
+            self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
+
+        def worker_request(request_id, operation, parameters):
+            payload = {"protocolVersion": 1, "requestId": request_id, "type": "run",
+                       "operation": operation, "parameters": parameters}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    env=self.config_environment(), timeout=180)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            return events, "".join(event.get("text", "") for event in events
+                                   if event.get("type") == "output" and event.get("requestId") == request_id)
+
+        inventory_events, inventory_text = worker_request("inventory", "listCatalogs", {
+            "outputDirectory": str(output), "configPath": str(config),
+        })
+        ready = next(event for event in inventory_events if event["type"] == "ready")
+        self.assertIn("listCatalogs", ready["capabilities"])
+        self.assertIn("catalogs.inventory.v1", ready["features"])
+        records = [json.loads(line) for line in inventory_text.splitlines() if line.startswith("{")]
+        by_name = {record["name"]: record for record in records}
+        self.assertEqual(set(by_name), {"A", "D", "C"}, (inventory_text, inventory_events))
+        self.assertEqual({name: by_name[name]["status"] for name in ("A", "D", "C")},
+                         {"A": "ready", "D": "ready", "C": "not-scanned"}, records)
+        self.assertTrue(all(by_name[name]["contentKey"] for name in ("A", "D")))
+
+        report_path = self.work / "selected-collections-duplicates.json"
+        selected_events, _ = worker_request("selected", "duplicates", {
+            "jsonDirectories": [
+                str(output / "catalog-json" / "A"),
+                str(output / "catalog-json" / "D"),
+            ],
+            "reportPath": str(report_path),
+            "configPath": str(config),
+        })
+        completed = next(event for event in selected_events
+                         if event.get("type") == "completed" and event.get("requestId") == "selected")
+        self.assertEqual(completed["status"], "succeeded", selected_events)
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(report["groups"]), 1)
+        self.assertEqual(len(report["groups"][0]["albums"]), 4)
+        for source, before in source_snapshots.items():
+            self.assertEqual(before, {
+                path.relative_to(source): path.read_bytes()
+                for path in source.rglob("*") if path.is_file()
+            })
 
     def test_worker_quarantines_only_explicitly_selected_duplicate_album(self):
         worker_source = self.work / "source-library"
@@ -3757,17 +3832,22 @@ class ConversionTests(unittest.TestCase):
         legacy = self.output / "Library"
         shutil.move(catalog, legacy)
         original = {path: path.read_bytes() for path in legacy.iterdir() if path.is_file()}
-        for option in (3, 4):
-            result = self.legacy(libraries, f"{option}\nRUN\n")
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Using legacy catalog directory", result.stdout)
-            self.assertIn(str(legacy / "media_out_Library_1.json"), result.stdout)
+        duplicate_result = self.legacy(libraries, "3\n0\n")
+        self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
+        self.assertIn("No ready catalogs", duplicate_result.stdout)
+        self.assertNotIn("Using legacy catalog directory", duplicate_result.stdout)
+        import_result = self.legacy(libraries, "4\nRUN\n")
+        self.assertEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
+        self.assertIn("Using legacy catalog directory", import_result.stdout)
+        self.assertIn(str(legacy / "media_out_Library_1.json"), import_result.stdout)
         self.assertTrue((self.output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite").is_file())
         catalog.mkdir()
-        for option in (3, 4):
-            result = self.legacy(libraries, f"{option}\nRUN\n")
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn("Using legacy catalog directory", result.stdout)
+        duplicate_result = self.legacy(libraries, "3\n0\n")
+        self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
+        self.assertIn("No ready catalogs", duplicate_result.stdout)
+        import_result = self.legacy(libraries, "4\nRUN\n")
+        self.assertNotEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
+        self.assertNotIn("Using legacy catalog directory", import_result.stdout)
         self.assertEqual({path: path.read_bytes() for path in legacy.iterdir() if path.is_file()}, original)
 
     def test_menu_readers_prefer_current_catalog_and_do_not_hide_corruption(self):
@@ -3777,17 +3857,22 @@ class ConversionTests(unittest.TestCase):
         catalog = self.output / "catalog-json" / "Library"
         legacy = self.output / "Library"
         shutil.copytree(catalog, legacy)
-        for option in (3, 4):
-            result = self.legacy(libraries, f"{option}\nRUN\n")
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn("Using legacy catalog directory", result.stdout)
-            self.assertIn(str(catalog / "media_out_Library_1.json"), result.stdout)
+        duplicate_result = self.legacy(libraries, "3\nRUN\n")
+        self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
+        self.assertNotIn("Using legacy catalog directory", duplicate_result.stdout)
+        self.assertIn(str(catalog / "media_out_Library_1.json"), duplicate_result.stdout)
+        import_result = self.legacy(libraries, "4\nRUN\n")
+        self.assertEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
+        self.assertNotIn("Using legacy catalog directory", import_result.stdout)
+        self.assertIn(str(catalog / "media_out_Library_1.json"), import_result.stdout)
         batch = catalog / "media_out_Library_1.json"
         batch.write_bytes(batch.read_bytes() + b"\n")
-        for option in (3, 4):
-            result = self.legacy(libraries, f"{option}\nRUN\n")
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn("Using legacy catalog directory", result.stdout)
+        duplicate_result = self.legacy(libraries, "3\n0\n")
+        self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
+        self.assertIn("invalid", duplicate_result.stdout)
+        import_result = self.legacy(libraries, "4\nRUN\n")
+        self.assertNotEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
+        self.assertNotIn("Using legacy catalog directory", import_result.stdout)
 
     def test_manual_scan_flac_archive_choice_and_cancellation(self):
         second = self.work / "second"
@@ -3954,13 +4039,15 @@ class ConversionTests(unittest.TestCase):
 
     def test_missing_json_preview_fails_without_output(self):
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        for option in (3, 4):
-            result = self.legacy(libraries, f"{option}\nRUN\n")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse(self.output.exists())
-            unit = "duplicate pairs processed" if option == 3 else "JSON batches imported"
-            self.assert_summary(result, "Failed", 0, unit, failed=1, started=False)
-            self.assertIn("No action was started.", result.stdout)
+        duplicates = self.legacy(libraries, "3\n0\n")
+        self.assertEqual(duplicates.returncode, 0, duplicates.stdout + duplicates.stderr)
+        self.assertIn("No ready catalogs", duplicates.stdout)
+        self.assertFalse(self.output.exists())
+        imported = self.legacy(libraries, "4\nRUN\n")
+        self.assertNotEqual(imported.returncode, 0)
+        self.assertFalse(self.output.exists())
+        self.assert_summary(imported, "Failed", 0, "JSON batches imported", failed=1, started=False)
+        self.assertIn("No action was started.", imported.stdout)
 
     def test_duplicates_handles_changed_source_track_counts(self):
         self.track.unlink()
@@ -4893,7 +4980,7 @@ class ConversionTests(unittest.TestCase):
         original_outputs = {path: path.read_bytes()
                             for path in self.output.rglob("*") if path.is_file()}
 
-        result = self.legacy(libraries, "3\nRUN\n", **settings)
+        result = self.legacy(libraries, "3\nRUN\nRUN\n", **settings)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Found 0 duplicate album pair(s)", result.stdout)
         self.assertEqual({path: path.read_bytes()
@@ -4911,9 +4998,11 @@ class ConversionTests(unittest.TestCase):
                     else:
                         batch.write_bytes(original + b"\n")
                     try:
-                        result = self.legacy(libraries, "3\nRUN\n", **settings)
-                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                        self.assertNotIn("Finding duplicated albums...", result.stdout)
+                        result = self.legacy(libraries, "3\nRUN\nRUN\n", **settings)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        other_name = "Second" if name == "First" else "First"
+                        self.assertIn(f"{name} - invalid", result.stdout)
+                        self.assertIn(f"Selected collections: {other_name}", result.stdout)
                     finally:
                         batch.write_bytes(original)
 

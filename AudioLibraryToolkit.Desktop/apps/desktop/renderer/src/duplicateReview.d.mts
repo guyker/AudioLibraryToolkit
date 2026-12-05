@@ -4,17 +4,20 @@ interface AlbumGroup {
 
 export function duplicateFindParameters(input: {
   catalogDirectory: string;
+  catalogDirectories?: readonly string[];
   reportPath?: unknown;
   openFolders?: unknown;
-}): { jsonDirectory: string; openFolders: boolean; reportPath?: string };
+}): { jsonDirectory?: string; jsonDirectories?: string[]; openFolders: boolean; reportPath?: string };
 
 export function duplicateMoveParameters(input: {
   catalogDirectory: string;
+  catalogDirectories?: readonly string[];
   outputDirectory: string;
   configuredOutputDirectory: string;
   albumPaths: readonly string[];
 }): {
-  jsonDirectory: string;
+  jsonDirectory?: string;
+  jsonDirectories?: string[];
   outputDirectory?: string;
   duplicateQuarantinePaths: string[];
   duplicateSelectionAction: "move";

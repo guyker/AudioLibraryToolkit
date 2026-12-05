@@ -263,6 +263,13 @@ def main():
             {"protocolVersion": 1, "requestId": "move-without-paths", "type": "run",
              "operation": "duplicates",
              "parameters": {"jsonDirectory": str(json_dir), "duplicateSelectionAction": "move"}},
+            {"protocolVersion": 1, "requestId": "duplicates-no-catalog", "type": "run",
+             "operation": "duplicates", "parameters": {}},
+            {"protocolVersion": 1, "requestId": "duplicates-empty-catalogs", "type": "run",
+             "operation": "duplicates", "parameters": {"jsonDirectories": []}},
+            {"protocolVersion": 1, "requestId": "duplicates-both-catalog-fields", "type": "run",
+             "operation": "duplicates",
+             "parameters": {"jsonDirectory": str(json_dir), "jsonDirectories": [str(json_dir)]}},
             {"protocolVersion": 1, "requestId": "initialize-config", "type": "run",
              "operation": "initializeConfig",
              "parameters": {"libraryPath": str(input_dir),
@@ -299,7 +306,13 @@ def main():
         assert "duplicateQuarantinePaths must be an array" in errors["bad-quarantine-paths"]["message"], errors
         assert "must be 'copy' or 'move'" in errors["bad-selection-action"]["message"], errors
         assert "requires a non-empty" in errors["move-without-paths"]["message"], errors
+        assert "exactly one" in errors["duplicates-no-catalog"]["message"], errors
+        assert "non-empty array" in errors["duplicates-empty-catalogs"]["message"], errors
+        assert "exactly one" in errors["duplicates-both-catalog-fields"]["message"], errors
         assert "duplicates.move.v1" in events[0]["features"], events[0]
+        assert "duplicates.multiCatalog.v1" in events[0]["features"], events[0]
+        assert "catalogs.inventory.v1" in events[0]["features"], events[0]
+        assert "listCatalogs" in events[0]["capabilities"], events[0]
         initialized = next(event for event in events
                            if event["type"] == "completed" and event["requestId"] == "initialize-config")
         assert initialized["status"] == "succeeded", (initialized, result.stderr)

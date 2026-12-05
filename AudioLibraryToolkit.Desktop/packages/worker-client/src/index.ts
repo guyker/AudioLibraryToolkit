@@ -14,7 +14,7 @@ export type WorkerOperation =
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
   "checkConfigurationUpgrade" | "migrateConfiguration" |
-  "listUnfinishedWork" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
+  "listUnfinishedWork" | "listCatalogs" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
 
 /** Where a requested pause stops: after the current album (default) or after the files already running. */
 export type PauseScope = "album" | "item";
@@ -59,6 +59,46 @@ export function parseUnfinishedWork(text: string): UnfinishedWork[] {
           suspects: [], invocation: {}, ...value,
         } as unknown as UnfinishedWork);
       }
+    } catch {
+      // Output may contain non-record text.
+    }
+  }
+  return records;
+}
+
+export interface CatalogCollection {
+  name: string;
+  sourcePath: string;
+  catalogPath: string;
+  status: "ready" | "scanning" | "invalid" | "legacy" | "not-scanned" | "orphan" | "source-missing";
+  reason: string;
+  scanId: string;
+  contentKey: string;
+  active: boolean;
+  albumCount: number;
+  trackCount: number;
+}
+
+/** Parses `listCatalogs` output; lines that are not records are ignored. */
+export function parseCatalogInventory(text: string): CatalogCollection[] {
+  const records: CatalogCollection[] = [];
+  const statuses = new Set<CatalogCollection["status"]>([
+    "ready", "scanning", "invalid", "legacy", "not-scanned", "orphan", "source-missing",
+  ]);
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim().startsWith("{")) continue;
+    try {
+      const value = JSON.parse(line) as unknown;
+      if (!isObject(value) || typeof value.name !== "string" ||
+          typeof value.sourcePath !== "string" || typeof value.catalogPath !== "string" ||
+          typeof value.status !== "string" || !statuses.has(value.status as CatalogCollection["status"]) ||
+          typeof value.reason !== "string" || typeof value.scanId !== "string" ||
+          typeof value.contentKey !== "string" || typeof value.active !== "boolean" ||
+          typeof value.albumCount !== "number" || !Number.isSafeInteger(value.albumCount) ||
+          typeof value.trackCount !== "number" || !Number.isSafeInteger(value.trackCount)) {
+        continue;
+      }
+      records.push(value as unknown as CatalogCollection);
     } catch {
       // Output may contain non-record text.
     }
@@ -146,6 +186,7 @@ export interface WorkerOperationParameters {
   inputPath?: string;
   libraryPath?: string;
   jsonDirectory?: string;
+  jsonDirectories?: string[];
   outputDirectory?: string;
   configPath?: string;
   target?: "flac" | "mp3" | "opus" | "aac";

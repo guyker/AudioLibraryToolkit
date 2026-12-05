@@ -3,17 +3,19 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 
-function contextKey({ backendPath, configPath, catalogDirectory }) {
-  if ([backendPath, configPath, catalogDirectory].some((value) => typeof value !== "string") ||
-      !backendPath.trim() || !catalogDirectory.trim()) {
-    throw new TypeError("A backend and catalog directory are required for a duplicate session.");
+function contextKey({ backendPath, configPath, catalogDirectory, catalogSetKey }) {
+  const identity = typeof catalogSetKey === "string" && catalogSetKey.trim()
+    ? catalogSetKey.trim() : catalogDirectory;
+  if ([backendPath, identity].some((value) => typeof value !== "string") ||
+      !backendPath.trim() || !identity.trim()) {
+    throw new TypeError("A backend and catalog identity are required for a duplicate session.");
   }
   const normalize = (value) => {
     const resolved = path.resolve(value.trim());
     return process.platform === "win32" ? resolved.toLowerCase() : resolved;
   };
   return JSON.stringify([normalize(backendPath), configPath.trim() ? normalize(configPath) : "",
-    normalize(catalogDirectory)]);
+    typeof catalogSetKey === "string" && catalogSetKey.trim() ? identity : normalize(identity)]);
 }
 
 function validateSession(value) {

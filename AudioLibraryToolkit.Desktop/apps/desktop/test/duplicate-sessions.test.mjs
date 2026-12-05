@@ -27,13 +27,36 @@ test("last completed duplicate report survives restart and stays scoped to backe
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test("duplicate sessions are isolated by the selected catalog set and its content identity", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "duplicate-session-set-"));
+  const file = path.join(directory, "sessions.json");
+  const base = { backendPath: path.join(directory, "toolkit"), configPath: "" };
+  const selectedSet = JSON.stringify({ collections: [
+    { catalogPath: "C:\\catalog\\A", contentKey: "a1" },
+    { catalogPath: "C:\\catalog\\D", contentKey: "d1" },
+  ] });
+  try {
+    const store = createDuplicateSessionStore(file);
+    const context = { ...base, catalogDirectory: selectedSet, catalogSetKey: selectedSet };
+    const saved = await store.remember(context, path.join(directory, "set-report.json"));
+    assert.deepEqual(await store.get(context), saved);
+    assert.equal(await store.get({ ...context, catalogSetKey: `${selectedSet} changed` }), null);
+    assert.equal(await store.get({
+      ...context,
+      catalogSetKey: JSON.stringify({ collections: [
+        { catalogPath: "C:\\catalog\\A", contentKey: "a1" },
+      ] }),
+    }), null);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test("corrupt duplicate session preferences and invalid contexts fail explicitly", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "duplicate-sessions-invalid-"));
   const file = path.join(directory, "sessions.json");
   const context = { backendPath: "toolkit", configPath: "", catalogDirectory: "catalog" };
   try {
     const store = createDuplicateSessionStore(file);
-    await assert.rejects(store.get({ ...context, catalogDirectory: "" }), /catalog directory/);
+    await assert.rejects(store.get({ ...context, catalogDirectory: "" }), /catalog identity/);
     for (const data of ["{", '{"version":2,"sessions":{}}',
       '{"version":1,"sessions":{"saved":{"reportPath":"relative","completedAt":"invalid"}}}']) {
       await writeFile(file, data);

@@ -18,7 +18,8 @@ checks, collision handling, and output safety rules remain authoritative.
 |---|---|---|
 | `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
 | `scan` | `inputPath` | `fullRescan`, `tier`, `archiveFlacMetadata`, `outputDirectory`, `configPath` |
-| `duplicates` | `jsonDirectory` | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `duplicateSelectionAction` (`copy` default, or `move`; `move` requires non-empty `duplicateQuarantinePaths` and feature `duplicates.move.v1`), `outputDirectory`, `configPath` |
+| `duplicates` | exactly one of `jsonDirectory` or `jsonDirectories` (non-empty string array) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `duplicateSelectionAction` (`copy` default, or `move`; `move` requires non-empty `duplicateQuarantinePaths` and feature `duplicates.move.v1`), `outputDirectory`, `configPath` |
+| `listCatalogs` | none | `outputDirectory`, `configPath` |
 | `databaseImport` | `jsonDirectory` | `outputDirectory`, `configPath` |
 | `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
@@ -92,6 +93,15 @@ configuration path is used.
 `initializeDefaultConfig` creates an editable configuration without preset library/output paths, using the shipped
 commented template when valid and built-in defaults otherwise. It also refuses to overwrite an existing file.
 
+Feature `duplicates.multiCatalog.v1` advertises `jsonDirectories` support. Each selected directory is validated and
+loaded independently before its albums are combined for matching; single-directory `jsonDirectory` requests remain
+supported. Feature `catalogs.inventory.v1` advertises `listCatalogs`, whose output contains one JSON record per line.
+Each record provides `name`, `sourcePath`, `catalogPath`, `status`, `reason`, `scanId`, `contentKey`, `active`,
+`albumCount` and `trackCount`. Status is `ready` only for a complete manifest-backed catalog whose batches, hashes,
+scan report and required audio properties validate. Other records remain visible with a non-ready status (`scanning`,
+`invalid`, `legacy`, `not-scanned`, `orphan` or `source-missing`) and cannot be selected as matching input.
+`contentKey` is the SHA-256 digest of the validated scan manifest and lets clients distinguish catalog revisions.
+
 Configuration operations target that same per-user file unless `configPath` selects another path. A read returns
 `schemaVersion`, the resolved absolute path, `exists`, a content `revision`, and the parsed configuration. A missing
 file returns built-in defaults with revision `"missing"` and is not created by reading or validation. A patch is a JSON
@@ -149,7 +159,7 @@ filenames or transitive group membership. Older reports without `recursive: true
 ## Events
 
 The worker first emits a `ready` event with `protocolVersion` and the supported operation names in `capabilities`:
-`convert`, `scan`, `duplicates`, `databaseImport`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
+`convert`, `scan`, `duplicates`, `listCatalogs`, `databaseImport`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
 `readConfiguration`, `validateConfiguration`, `saveConfiguration`, `checkConfigurationUpgrade`, and
 `migrateConfiguration`, plus `listUnfinishedWork`, `resume`, `dismissUnfinishedWork` and `retryFailedItems` on
 workers with `jobs.resume.v1`. Clients must check that the requested operation

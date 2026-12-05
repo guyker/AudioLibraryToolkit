@@ -51,6 +51,28 @@ test("Find omits a blank report path and only treats true as open-folders", () =
     { jsonDirectory: "C:\\catalog", openFolders: false });
 });
 
+test("Find and Move can target multiple selected catalog directories", () => {
+  const directories = ["C:\\catalog\\A", "C:\\catalog\\D"];
+  assert.deepEqual(duplicateFindParameters({
+    catalogDirectory: directories[0],
+    catalogDirectories: directories,
+  }), {
+    jsonDirectories: directories,
+    openFolders: false,
+  });
+  assert.deepEqual(duplicateMoveParameters({
+    catalogDirectory: directories[0],
+    catalogDirectories: directories,
+    outputDirectory: "C:\\out",
+    configuredOutputDirectory: "C:\\out",
+    albumPaths: [albumA],
+  }), {
+    jsonDirectories: directories,
+    duplicateQuarantinePaths: [albumA],
+    duplicateSelectionAction: "move",
+  });
+});
+
 test("Move sends only the selected albums with an explicit move action", () => {
   const selected = [albumA];
   const request = duplicateMoveParameters({

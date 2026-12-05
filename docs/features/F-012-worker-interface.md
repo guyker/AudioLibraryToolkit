@@ -11,6 +11,8 @@ authoritative for filesystem safety, audio verification and output
 installation. It has no graphical, client-source or JavaScript runtime dependency.
 The worker uses the same bundled FFmpeg policy as CLI/menu (F-013); startup library diagnostics stay on stderr.
 No protocol fields are added: explicit encoder overrides remain configuration settings subject to F-007 validation.
+`listCatalogs` exposes configured and orphan scan catalogs with readiness state; `duplicates` accepts one catalog
+directory or a selected array of catalog directories, validating each before cross-catalog matching.
 
 Worker requests and CLI commands share typed application-service dispatch. Conversion and repair offer non-mutating
 previews; execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature
@@ -67,7 +69,8 @@ output root followed by a fresh preview, never deleting or moving source/output 
 - [x] Windows configure/build/test/install work with client source absent.
 - [x] Generated-fixture worker integration consumes events while stdin remains open for conversion/repair previews
       and runs, serial/parallel/cached multi-batch scans, duplicate matching/reporting, repeated import and selected
-      multi-album quarantine. It checks ordered request-local estimates/counts and unchanged source bytes/timestamps.
+      multi-album quarantine. It checks catalog inventory readiness and multi-catalog matching alongside ordered
+      request-local estimates/counts and unchanged source bytes/timestamps.
 - [ ] Resumed conversion, scan and repair progress uses the original operation's stage weights and advances before
       success.
 

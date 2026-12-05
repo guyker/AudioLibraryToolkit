@@ -1,21 +1,25 @@
 // Find is report-only. Moving removes albums from the source library, so it is a separate request built only
 // from an explicit, confirmed selection. Building both from one function let a plain Find re-send the albums
 // checked in the previous report as a selection request.
-export function duplicateFindParameters({ catalogDirectory, reportPath, openFolders }) {
+export function duplicateFindParameters({ catalogDirectory, catalogDirectories, reportPath, openFolders }) {
   const report = typeof reportPath === "string" ? reportPath.trim() : "";
   return {
-    jsonDirectory: catalogDirectory,
+    ...(Array.isArray(catalogDirectories) && catalogDirectories.length > 0
+      ? { jsonDirectories: [...catalogDirectories] }
+      : { jsonDirectory: catalogDirectory }),
     openFolders: openFolders === true,
     ...(report ? { reportPath: report } : {}),
   };
 }
 
 export function duplicateMoveParameters({
-  catalogDirectory, outputDirectory, configuredOutputDirectory, albumPaths,
+  catalogDirectory, catalogDirectories, outputDirectory, configuredOutputDirectory, albumPaths,
 }) {
   const output = outputDirectory.trim();
   return {
-    jsonDirectory: catalogDirectory,
+    ...(Array.isArray(catalogDirectories) && catalogDirectories.length > 0
+      ? { jsonDirectories: [...catalogDirectories] }
+      : { jsonDirectory: catalogDirectory }),
     ...(output !== configuredOutputDirectory.trim() ? { outputDirectory: output } : {}),
     duplicateQuarantinePaths: [...albumPaths],
     duplicateSelectionAction: "move",

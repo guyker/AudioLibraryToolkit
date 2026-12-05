@@ -195,7 +195,7 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "  convert <input-dir>   Convert supported audio into a separate output tree.\n"
         "  repair <input-dir>    Inspect FLAC/MP3 and write verified repairs to a separate output tree.\n"
         "  scan <library-dir>    Create split JSON metadata files for a library.\n"
-        "  duplicates <json-dir> Find duplicate albums from JSON files.\n"
+        "  duplicates <json-dir> [<json-dir> ...] Find duplicate albums from JSON files.\n"
         "  db import <json-dir>  Import JSON metadata into SQLite.\n\n"
         "Run a command with --help for its inputs, outputs, applicable settings, and examples.\n\n"
         "Configuration keys:\n" + kConfigurationHelp);
@@ -406,8 +406,10 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     scan->callback([&options] { options.action = CommandAction::Scan; });
 
     auto* duplicates = app.add_subcommand("duplicates", "Find duplicate albums using JSON metadata.");
-    duplicates->add_option("json-dir", options.inputPath, "Directory containing generated album JSON files.")
+    duplicates->add_option("json-dirs", options.duplicateJsonDirectories,
+        "One or more directories containing generated album JSON files.")
         ->required()
+        ->expected(1, -1)
         ->check([](const std::string& value) {
             return value.empty() ? "JSON directory must not be empty" : std::string{};
         });
@@ -417,11 +419,17 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "Write a JSON report of duplicate groups to this new file (refuses to overwrite).");
     add_config_option(duplicates, options);
     duplicates->footer(command_footer(
-        "Inputs: a directory containing generated album JSON files. Duplicate groups are printed without prompting. Use --open to launch matching folders in the operating system's file manager and --report to save a JSON report.",
+        "Inputs: one or more directories containing generated album JSON files. Duplicate groups are printed without prompting. Use --open to launch matching folders in the operating system's file manager and --report to save a JSON report.",
         "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\"\n"
+        "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\" \"E:\\Catalog\\catalog-json\\More Music\"\n"
         "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\" --open\n"
         "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\" --report \"E:\\Reports\\duplicates.json\""));
-    duplicates->callback([&options] { options.action = CommandAction::Duplicates; });
+    duplicates->callback([&options] {
+        options.action = CommandAction::Duplicates;
+        if (!options.duplicateJsonDirectories.empty()) {
+            options.inputPath = options.duplicateJsonDirectories.front();
+        }
+    });
 
     auto* database = app.add_subcommand("db", "Database operations.");
     database->require_subcommand(1, 1);

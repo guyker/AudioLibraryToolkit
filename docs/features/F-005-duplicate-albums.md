@@ -61,6 +61,12 @@ The report must be outside every source library. Legacy input without trusted li
 Menu JSON inputs come from `OutDirectory/catalog-json/<mediaName>`. If that library directory is absent, the menu
 can read the previous `OutDirectory/<mediaName>` scan directory with a warning. An empty or corrupt current catalog
 does not fall back to old data, and the two locations are never merged. CLI JSON inputs remain explicit.
+Before matching, menu option 3 inventories configured collections and orphan catalogs. It defaults to configured,
+active, fully validated collections; incomplete, running/interrupted, missing-source and legacy catalogs remain
+visible with a non-ready reason and cannot be selected. The user can toggle any set of ready collections for that run.
+Worker `listCatalogs` exposes the same inventory, and `duplicates` accepts either one explicit catalog directory or
+`jsonDirectories` for a selected set; each catalog's manifest and batches validate independently before cross-catalog
+matching.
 
 Menu option 3 pauses after each group. Press Enter (or type `CONTINUE`) for the next group, or `STOP` to finish;
 EOF also stops safely. Choose an album number (while more than one album remains) to preview copying that entire album
@@ -86,9 +92,10 @@ group refuses the whole request before any change. This path requires active sou
 catalog JSON and databases are not rewritten, so scan again after a move.
 
 ## Entry points
-- `AudioLibraryToolkit duplicates <json dir> [--open] [--report <file>]` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
+- `AudioLibraryToolkit duplicates <json dir> [<json dir> ...] [--open] [--report <file>]` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
 - Menu option 3 → `app/AudioLibraryToolkitMain.cpp#ScanFolderProcessJSONAndFindDuplicates`
 - Worker-selected quarantine or move → `app/WorkerProtocol.cpp#WorkerProtocol::Run` → `app/AudioLibraryToolkitMain.cpp#ScanFolderProcessJSONAndFindDuplicates`
+- Worker catalog inventory → `app/WorkerProtocol.cpp#WorkerProtocol::Run` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ListCatalogs`
 - `duplicates/DuplicateMatcher.cpp#DuplicateMatcher::FindDuplicates`
 - `duplicates/DuplicateComparison.cpp#DuplicateComparison::DescribeAlbum`, `duplicates/DuplicateComparison.cpp#DuplicateComparison::DescribePair`
 - `duplicates/DuplicateReview.cpp#DuplicateReview::ReviewGroup`
@@ -112,6 +119,10 @@ catalog JSON and databases are not rewritten, so scan again after a move.
 - [ ] CLI duplicates and menu review without a confirmed copy create or change no files.
 - [ ] CLI without `--open` opens no folders.
 - [ ] Menu option 3 reads option 2's `catalog-json` output; legacy fallback occurs only if that library folder is absent.
+- [ ] Menu option 3 defaults to ready active catalogs, lets the user toggle any ready set, and displays incomplete
+      catalogs as non-selectable with a reason; the worker inventory reports ready only after complete validation.
+- [ ] `listCatalogs` reports configured and orphan catalogs without writing, and `duplicates` matches the selected
+      `jsonDirectories` set while validating each directory independently.
 - [ ] Empty JSON directory exits non-zero.
 - [ ] Malformed track metadata fails loading instead of producing partial duplicate results.
 - [ ] Missing, extra, or modified manifest-marked batches and missing/corrupt referenced archives fail before matching.

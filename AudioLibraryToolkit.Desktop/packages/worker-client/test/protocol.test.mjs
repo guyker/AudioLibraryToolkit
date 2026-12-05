@@ -8,6 +8,7 @@ import {
   WorkerClientError,
   WorkerRunControl,
   WORKER_PROTOCOL_VERSION,
+  parseCatalogInventory,
   parseUnfinishedWork,
   parseWorkerEvent,
 } from "../dist/index.js";
@@ -29,6 +30,20 @@ test("parses unfinished-work records and ignores other output", () => {
   assert.equal(work.length, 1);
   assert.equal(work[0].status, "interrupted");
   assert.deepEqual(work[0].suspects, []);
+});
+
+test("parses catalog inventory records and ignores malformed or non-record output", () => {
+  const ready = {
+    name: "Library A", sourcePath: "D:\\Music\\A", catalogPath: "E:\\out\\catalog-json\\A",
+    status: "ready", reason: "", scanId: "scan-a", contentKey: "content-a", active: true,
+    albumCount: 12, trackCount: 48,
+  };
+  const unavailable = { ...ready, name: "Library B", status: "scanning", active: false, albumCount: 0 };
+  assert.deepEqual(parseCatalogInventory(
+    `diagnostic output\n${JSON.stringify(ready)}\n{not json\n${JSON.stringify(unavailable)}\n`),
+  [ready, unavailable]);
+  assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, status: "unrecognized" })}\n`), []);
+  assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, albumCount: 1.5 })}\n`), []);
 });
 
 test("sends a pause control line for the running request and keeps the paused job id", async () => {

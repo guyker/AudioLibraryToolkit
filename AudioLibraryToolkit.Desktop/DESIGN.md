@@ -14,9 +14,9 @@ console wording are not APIs.
 | Renderer | `apps/desktop/renderer/src/App.tsx` | Operation forms, previews, results, tag choices, settings editors and duplicate review; request/selection and settings-patch rules live in UI-independent `duplicateReview.mjs` and `configurationEditor.mjs`; the Settings tabs, control types, allowed values and tooltip text for every backend setting live in `configurationFields.mjs` |
 | Duplicate comparison and suggestions | `apps/desktop/renderer/src/DuplicateGroups.tsx`, `duplicateComparison.mjs`, `duplicateAutoSelect.mjs` | Lazy, collapsible group/pair/track presentation; report-only scoring and pre-check suggestions with per-album explanations |
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
-| Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
+| Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, catalog inventory, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Duplicate report reader | `apps/desktop/desktop/duplicate-report-reader.mjs`, `duplicate-report-worker.mjs` | Background file parsing/validation, one validated snapshot and bounded group transfers to the renderer |
-| Completed duplicate sessions | `apps/desktop/desktop/duplicate-sessions.mjs` | Atomic Desktop-owned last-completed report pointers scoped to backend, configuration path and catalog directory |
+| Completed duplicate sessions | `apps/desktop/desktop/duplicate-sessions.mjs` | Atomic Desktop-owned last-completed report pointers scoped to backend, configuration path, selected catalog set and content identity |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
 | Source batches and estimates | `apps/desktop/desktop/source-batch.mjs`, `album-estimates.mjs` | Sequential Desktop-only source batches and asynchronous read-only album-folder estimates |
 
@@ -103,10 +103,19 @@ each such folder, reads no audio contents, never writes and does not follow dire
 separately. Estimates are advisory, never preflight or authorization. Missing/inaccessible sources show an explicit
 unavailable state with the reason, not zero. Superseded scans are cancelled and late results cannot replace current counts.
 Forms prefill configured scan tier/archive/MP3 quality and send selected inputs explicitly; catalog JSON inputs remain
-separate from audio-library inputs. An unchanged output root is omitted from ordinary operation requests; a changed
+separate from audio-library inputs. Find duplicates lists configured and discovered catalogs using worker
+`listCatalogs`; ready collections can be selected in any combination, while incomplete, scanning, legacy, missing-source
+and orphan entries remain visible but disabled. The initial selection follows active configuration for ready catalogs.
+Selection changes debounce a new multi-catalog match without rescanning audio; a stale active match is cancelled.
+The prior validated report remains visible during replacement and moves are disabled until its selected-set/content key
+matches the current selection. Selection identity includes sorted catalog paths, validated manifest content keys and
+the loaded configuration revision, so completed results are reused only when their inputs/settings still match.
+Older backends without catalog inventory retain the single-catalog path form.
+An unchanged output root is omitted from ordinary operation requests; a changed
 output override is sent, and the separate move request sends its required output root.
-Duplicate and import forms default their catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching
-worker scan output; after a multi-source choice this defaults to the first selected source, not a merged catalog.
+Import defaults its catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching worker scan output;
+after a multi-source choice this defaults to the first selected source. Find duplicates uses the catalog inventory and
+does not infer duplicate inputs from the selected audio source.
 Duplicate reports default to a unique JSON file in the output root, refreshed after each attempt
 so another run does not overwrite the previous report. Manual catalog/report choices (including cleared fields) are
 preserved when defaults refresh. Configuration loading updates audio inputs, never catalog inputs with audio paths.
@@ -127,11 +136,11 @@ are rejected. This avoids copying the full metadata graph or one large string th
 The renderer decodes groups and scores suggestions in short batches that yield for input and paint. A visible
 loading status disables Find and selection/move actions until preparation finishes. Changing the input invalidates
 pending preparation; a late result cannot restore stale groups or selections. Reader failures remain visible errors.
-Only a change to the duplicate catalog or backend connection invalidates duplicate results, not page navigation
+Only a change to the selected duplicate catalog set/content or backend connection invalidates duplicate results, not page navigation
 or editing the next report's output filename (UI-K-009). Validated groups become available before advisory scoring,
 so a scoring failure cannot hide the report. Loaded results identify their report path and scroll into view.
 Successful report-only Find runs save a path and completion timestamp in `duplicate-sessions.json` in Electron
-user data, keeping only the latest entry for each backend/configuration/catalog-path combination. Failed,
+user data, keeping only the latest entry for each backend/configuration/selected-set-content combination. Failed,
 cancelled and move requests never replace it. The Find page offers **Open last completed session** or
 **Start a fresh session**; reopening uses the same validated reader without starting a worker or restoring move
 selections. Saved results are explicitly snapshots, not fresh verification. **Open existing report** also opens

@@ -4,6 +4,7 @@
 #include "JobJournal.h"
 
 #include <filesystem>
+#include <iosfwd>
 #include <vector>
 
 namespace AudioRepair { struct Plan; }
@@ -28,7 +29,15 @@ int Scan(const std::filesystem::path& input, const std::filesystem::path& output
 int FindDuplicates(const std::filesystem::path& jsonDirectory, bool openFolders,
     const std::filesystem::path& reportPath,
     const std::vector<std::filesystem::path>& quarantinePaths,
-    const std::filesystem::path& outputRoot, bool moveSources = false);
+    const std::filesystem::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries,
+    bool moveSources = false);
+int FindDuplicates(const std::vector<std::filesystem::path>& jsonDirectories, bool openFolders,
+    const std::filesystem::path& reportPath,
+    const std::vector<std::filesystem::path>& quarantinePaths,
+    const std::filesystem::path& outputRoot, const std::vector<MediaDirectoryElement>& libraries,
+    bool moveSources = false);
+int ListCatalogs(const std::filesystem::path& outputRoot,
+    const std::vector<MediaDirectoryElement>& libraries, std::ostream& output);
 int ImportDatabase(const std::filesystem::path& jsonDirectory,
     const std::filesystem::path& outputRoot);
 void PrintRepairFindings(const AudioRepair::Plan& plan);

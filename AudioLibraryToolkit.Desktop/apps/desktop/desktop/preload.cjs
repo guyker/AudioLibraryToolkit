@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     ipcRenderer.invoke("duplicates:selection-profiles:save", profiles),
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
+  listCatalogCollections: () => ipcRenderer.invoke("catalogs:list"),
   estimateSourceAlbums: (paths) => ipcRenderer.invoke("sources:estimate-albums", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),
@@ -26,7 +27,8 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     ipcRenderer.invoke("backend:configuration:create-default"),
   saveDuplicateReportPath: () => ipcRenderer.invoke("dialog:save-duplicate-report"),
   openDuplicateReportPath: () => ipcRenderer.invoke("dialog:open-duplicate-report"),
-  getLastDuplicateSession: (catalogDirectory) => ipcRenderer.invoke("duplicates:last-session", catalogDirectory),
+  getLastDuplicateSession: (catalogDirectory, catalogSetKey) =>
+    ipcRenderer.invoke("duplicates:last-session", catalogDirectory, catalogSetKey),
   loadDuplicateReport: (reportPath) => ipcRenderer.invoke("duplicates:read-report", reportPath),
   readDuplicateReportGroups: (id, offset) => ipcRenderer.invoke("duplicates:read-groups", id, offset),
   openAlbumFolder: (albumPath) => ipcRenderer.invoke("duplicates:open-album-folder", albumPath),

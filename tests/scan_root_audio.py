@@ -1113,8 +1113,11 @@ def main():
             [converter], input="3\nBACK\n0\n", cwd=root,
             capture_output=True, text=True, timeout=30,
         )
-        if "JSON input files: 3" not in menu_duplicates.stdout:
-            raise AssertionError("Menu duplicate preview did not use the fallback library name")
+        if "library -" not in menu_duplicates.stdout or "No ready catalogs" not in menu_duplicates.stdout:
+            raise AssertionError(
+                "Legacy catalogs must remain visible but unavailable for duplicate matching:\n"
+                f"{menu_duplicates.stdout}"
+            )
 
         duplicates_library = root / "duplicates-音楽"
         albums = [duplicates_library / "copy-one", duplicates_library / "copy-two"]

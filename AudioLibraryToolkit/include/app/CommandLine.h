@@ -14,6 +14,7 @@ enum class CommandAction
     Repair,
     Scan,
     Duplicates,
+    ListCatalogs,
     DatabaseImport,
     InitializeConfig,
     InitializeDefaultConfig,
@@ -36,6 +37,7 @@ struct CommandLineOptions
     std::string configurationPatch;
     std::string logLevel;
     std::string reportPath;
+    std::vector<std::string> duplicateJsonDirectories;
     std::set<std::string> repairRules;
     RepairCategoryOptions::Overrides repairCategories;
     std::vector<std::string> duplicateQuarantinePaths;

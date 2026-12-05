@@ -122,12 +122,16 @@ explicitly. Native metadata inventory is partial for FLAC/MP3 and unsupported fo
    exact, strong, probable or partial and grouped, so three copies form one group. The same folder loaded twice
    (overlapping libraries) is compared once. Fuzzy names, edition-text stripping and partial (unequal track count)
    matches are opt-in settings.
-2. Candidate pairs are re-probed. A numbered album recap and track-by-track comparison show why each pair matched,
+2. Before matching, menu option 3 lists all configured and discovered catalogs. It checks ready, complete catalogs by
+   default when their collection is enabled; other catalogs remain visible with a reason but cannot be selected.
+   Toggle any set of ready collections and run matching without rescanning. After another option 2 scan, return to
+   option 3 to refresh the list.
+3. Candidate pairs are re-probed. A numbered album recap and track-by-track comparison show why each pair matched,
    coverage, edition/release tags, format/resolution, durations and differences, missing/added tracks and full differing
    tags. Stored hashes, artwork and integrity results are clearly scan-only; changed files prompt a rescan warning.
    Unknowns are not proof of equality, and higher bitrate/resolution/size does not prove better source quality.
    Duplicate matching performs no new signal-quality analysis or automatic keep/delete recommendation.
-3. Menu option 3 opens one matching group at a time and waits: Enter continues; `STOP` finishes. Choose an album number,
+4. Menu option 3 opens one matching group at a time and waits: Enter continues; `STOP` finishes. Choose an album number,
    then confirm the displayed paths with `COPY`, to copy that entire album folder (including artwork and subfolders)
    under `OutDirectory/quarantine`. All files are copied and verified byte-for-byte, also across drives; the source
    album is never changed or deleted. A unique destination and `move.json` receipt are retained. Direct match
