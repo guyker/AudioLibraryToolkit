@@ -83,6 +83,12 @@ reused only for that same identity. Older workers without inventory support reta
 A **Show** filter narrows the list to ready or not-ready/unused catalogs. Unused (orphan) catalogs show the source they
 were scanned from and can be deleted after confirmation; only generated catalog files in the output folder are removed.
 **Recheck catalog status** re-reads catalog readiness without rescanning audio.
+Initial readiness checking is visible immediately, without showing Ready or the single-catalog fallback before
+support is known. Saved-session lookup and report restoration also show loading feedback. Find, catalog inputs,
+report-open actions and moves wait for inventory/session checks. Inventory failures remain visible even when the
+picker is unavailable and offer a recheck; saved-session lookup failures leave a fresh run available.
+Navigation rechecks preserve the last report and private collection choices; late inventory/session responses cannot
+replace the current connection's selection or saved-session pointer. No numeric inventory progress is invented.
 **Find duplicate albums** only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. Results are brought into view after loading.
 Navigation away during Find and edits to the next output filename do
@@ -238,6 +244,10 @@ rather than an invented cause.
       preserves the prior report while updating and blocks moves until the displayed report matches the selection.
 - [ ] Last-result reuse distinguishes catalog sets/content revisions, including changed manifests; older workers fall
       back to the single-catalog input.
+- [x] `catalog-inventory-ui.test.mjs` exercises the actual renderer with deferred inventory/session responses:
+      immediate checking without fallback, initial/refresh/lookup errors and recovery, unsupported-backend fallback,
+      ready-only choices, saved-report restoration, navigation preservation, disabled actions during checks and
+      late inventory/session responses after connection/navigation changes.
 - [x] Find completing while another page is open retains its groups when returning to duplicates; changing the next
       report filename does not clear reviewed results (`test:duplicate-ui`).
 - [x] A generated real-worker Find displays groups through main/preload/renderer IPC, reopens its saved results after

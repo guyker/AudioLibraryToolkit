@@ -39,6 +39,7 @@ function installBridge(reports, profiles) {
       window.finishLoadingProfile = () => resolve(profiles);
     }),
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
+    listCatalogCollections: async () => ({ supported: false, collections: [] }),
     getLastDuplicateSession: async () => window.lastSession,
     openDuplicateReportPath: async () => "out/report.json",
     estimateSourceAlbums: async () => [],

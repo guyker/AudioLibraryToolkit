@@ -1649,16 +1649,35 @@ CatalogInventoryEntry inspectCatalog(
 
     AlbumCollection collection;
     auto albums = std::make_shared<DirectoryContentEntryList>();
+    ScanBatchFingerprints batchFingerprints;
     for (const auto& file : files) {
-        auto chunk = collection.LoadAlbumsFromJSON(file);
+        std::ifstream input(file, std::ios::binary);
+        std::ostringstream buffer;
+        if (input) buffer << input.rdbuf();
+        if (!input || input.bad() || !buffer) {
+            entry.status = "invalid";
+            entry.reason = "A catalog batch could not be read.";
+            return entry;
+        }
+        const auto contents = std::move(buffer).str();
+        const auto digest = sha256Text(contents);
+        if (!digest) {
+            entry.status = "invalid";
+            entry.reason = "A catalog batch could not be fingerprinted.";
+            return entry;
+        }
+        auto chunk = collection.LoadAlbumsFromJSON(file, contents);
         if (!chunk) {
             entry.status = "invalid";
             entry.reason = "A catalog batch could not be loaded.";
             return entry;
         }
-        albums->insert(albums->end(), chunk->begin(), chunk->end());
+        batchFingerprints.emplace(pathToUtf8(file.filename()),
+            ScanBatchFingerprint{ static_cast<std::uintmax_t>(contents.size()), *digest });
+        albums->insert(albums->end(),
+            std::make_move_iterator(chunk->begin()), std::make_move_iterator(chunk->end()));
     }
-    if (!validateScanManifest(catalogPath, files, albums.get()) ||
+    if (!validateScanManifest(catalogPath, files, albums.get(), &batchFingerprints) ||
         !collection.ReassembleAlbums(albums) ||
         !scanReportCompleted(catalogPath)) {
         entry.status = "invalid";

@@ -574,7 +574,9 @@ the folder named after the source. This resolves folder-named CLI/worker scans t
 same resolution scopes duplicate quarantine/move roots. Unclaimed folders with JSON are orphans. A collection is `ready` only after its
 manifest, complete batch set and hashes, completed scan report, reassembled album records and required audio
 properties validate; an unfinished scan job, missing source, invalid/incomplete catalog or legacy catalog remains
-non-ready. Worker operation `listCatalogs` serializes this inventory as JSON-lines for clients. Menu option 3 lists
+non-ready. Inventory hashes the same batch bytes it parses, avoiding a second read of every batch, and moves loaded
+records into the combined catalog rather than copying their metadata. Archive integrity remains checked.
+Worker operation `listCatalogs` serializes this inventory as JSON-lines for clients. Menu option 3 lists
 all entries, defaults to ready collections active in configuration, and lets the user toggle any ready set before
 matching; non-ready collections are visible but cannot be selected. A new scan becomes available the next time option 3
 is opened. Worker `duplicates` accepts either one explicit `jsonDirectory` or a non-empty `jsonDirectories` array;

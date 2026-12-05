@@ -3544,7 +3544,7 @@ class ConversionTests(unittest.TestCase):
 
         for name in ("A", "D"):
             scanned = run(ARGS.converter, "scan", self.work / name,
-                          "--output-dir", output, "--config", config)
+                          "--output-dir", output, "--config", config, "--archive-flac-metadata")
             self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
 
         def worker_request(request_id, operation, parameters):
@@ -3570,6 +3570,8 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({name: by_name[name]["status"] for name in ("A", "D", "C")},
                          {"A": "ready", "D": "ready", "C": "not-scanned"}, records)
         self.assertTrue(all(by_name[name]["contentKey"] for name in ("A", "D")))
+        self.assertEqual([(by_name[name]["albumCount"], by_name[name]["trackCount"])
+                          for name in ("A", "D")], [(2, 2), (2, 2)])
 
         report_path = self.work / "selected-collections-duplicates.json"
         selected_events, _ = worker_request("selected", "duplicates", {
@@ -3586,6 +3588,34 @@ class ConversionTests(unittest.TestCase):
         report = json.loads(report_path.read_text(encoding="utf-8"))
         self.assertEqual(len(report["groups"]), 1)
         self.assertEqual(len(report["groups"][0]["albums"]), 4)
+
+        damaged_batch = next((output / "catalog-json" / "D").glob("media_out_*.json"))
+        original_batch = damaged_batch.read_bytes()
+        changed_batch = original_batch.replace(b"copy-one", b"copy-uno")
+        self.assertNotEqual(changed_batch, original_batch)
+        self.assertEqual(len(changed_batch), len(original_batch))
+        damaged_batch.write_bytes(changed_batch)
+        _, inventory_text = worker_request("changed-inventory", "listCatalogs", {
+            "outputDirectory": str(output), "configPath": str(config),
+        })
+        changed = {record["name"]: record for record in
+                   (json.loads(line) for line in inventory_text.splitlines() if line.startswith("{"))}
+        self.assertEqual(changed["D"]["status"], "invalid")
+        self.assertEqual(changed["D"]["contentKey"], "")
+        self.assertEqual(changed["A"]["contentKey"], by_name["A"]["contentKey"])
+        damaged_batch.write_bytes(original_batch)
+
+        damaged_archive = next((output / "catalog-json" / "D").glob("scan_metadata_*.flac-metadata"))
+        original_archive = damaged_archive.read_bytes()
+        damaged_archive.write_bytes(bytes([original_archive[0] ^ 1]) + original_archive[1:])
+        _, inventory_text = worker_request("changed-archive-inventory", "listCatalogs", {
+            "outputDirectory": str(output), "configPath": str(config),
+        })
+        changed = {record["name"]: record for record in
+                   (json.loads(line) for line in inventory_text.splitlines() if line.startswith("{"))}
+        self.assertEqual(changed["D"]["status"], "invalid")
+        self.assertEqual(changed["D"]["contentKey"], "")
+        damaged_archive.write_bytes(original_archive)
         for source, before in source_snapshots.items():
             self.assertEqual(before, {
                 path.relative_to(source): path.read_bytes()

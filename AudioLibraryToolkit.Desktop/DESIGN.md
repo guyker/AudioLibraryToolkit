@@ -114,6 +114,14 @@ The prior validated report remains visible during replacement and moves are disa
 matches the current selection. Selection identity includes sorted catalog paths, validated manifest content keys and
 the loaded configuration revision, so completed results are reused only when their inputs/settings still match.
 Older backends without catalog inventory retain the single-catalog path form.
+Inventory support is initially unknown, not unsupported. Find shows indeterminate readiness checking immediately,
+outside the picker, followed by saved-session lookup and the existing report-preparation progress/cancel flow.
+Find, catalog inputs, report-open actions and moves are blocked while inventory or saved-session lookup is pending;
+an inventory error remains visible outside the picker, blocks Find and offers a recheck even without picker support.
+Only a successful unsupported inventory response enables the legacy path form. Refreshes share a pending request
+only for the same backend/configuration/output/revision context; a changed context starts its own request and
+discards old responses. Rechecking on navigation preserves private catalog selections and the prior report.
+Saved-session lookup results are scoped to their current connection and catalog identity; superseded results are ignored.
 An unchanged output root is omitted from ordinary operation requests; a changed
 output override is sent, and the separate move request sends its required output root.
 Import defaults its catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching worker scan output;
