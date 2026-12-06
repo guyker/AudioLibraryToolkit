@@ -195,5 +195,27 @@ export function validateDuplicateReport(parsed) {
     }
     statistics[key] = value;
   }
-  return { status: parsed.status, statistics, groups };
+  const context = reportContext(parsed.context);
+  return { status: parsed.status, statistics, groups, ...(context ? { context } : {}) };
+}
+
+// The context block is descriptive only; an absent or malformed block is dropped rather than rejecting the report.
+export function reportContext(value) {
+  if (!object(value) || !Array.isArray(value.collections)) return undefined;
+  const collections = [];
+  for (const item of value.collections) {
+    if (!object(item) || typeof item.catalogPath !== "string" || !item.catalogPath ||
+        !(item.sourcePath === null || typeof item.sourcePath === "string") ||
+        !["jsonFiles", "albums", "tracks", "albumsInGroups", "groups"].every((key) => count(item[key]))) {
+      return undefined;
+    }
+    collections.push({
+      catalogPath: item.catalogPath, sourcePath: item.sourcePath || null, jsonFiles: item.jsonFiles,
+      albums: item.albums, tracks: item.tracks, albumsInGroups: item.albumsInGroups, groups: item.groups,
+    });
+  }
+  return {
+    createdUtc: typeof value.createdUtc === "string" ? value.createdUtc : null,
+    collections,
+  };
 }

@@ -9,7 +9,6 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createAlbumFolderGate, openReportedAlbumFolder } from "./album-folders.mjs";
 import { createDuplicateReportReader } from "./duplicate-report-reader.mjs";
-import { createDuplicateSessionStore } from "./duplicate-sessions.mjs";
 import { getOperationPaths } from "./operation-paths.mjs";
 import { sourceBatchPaths, runSourceBatch } from "./source-batch.mjs";
 import { estimateSourceAlbums } from "./album-estimates.mjs";
@@ -167,9 +166,6 @@ function duplicateSelectionProfilesFile() {
   return path.join(app.getPath("userData"), "duplicate-selection-profiles.json");
 }
 
-function duplicateSessions() {
-  return createDuplicateSessionStore(path.join(app.getPath("userData"), "duplicate-sessions.json"));
-}
 
 async function migrateLegacySettings() {
   const file = settingsFile();
@@ -441,7 +437,6 @@ function isOperationRequest(value) {
     operations.includes(value.operation) &&
     typeof value.parameters === "object" && value.parameters !== null &&
     !Array.isArray(value.parameters) &&
-    (value.catalogSetKey === undefined || typeof value.catalogSetKey === "string") &&
     (value.mode === undefined || value.mode === "preview" || value.mode === "run");
 }
 
@@ -529,21 +524,9 @@ ipcMain.handle("dialog:save-duplicate-report", async () => {
   });
   return result.canceled ? null : result.filePath;
 });
-ipcMain.handle("dialog:open-duplicate-report", async () => {
-  const result = await dialog.showOpenDialog({
-    title: "Open completed duplicate report",
-    properties: ["openFile"],
-    filters: [{ name: "JSON report", extensions: ["json"] }],
-  });
-  return result.canceled ? null : result.filePaths[0];
-});
-ipcMain.handle("duplicates:last-session", async (_event, catalogDirectory, catalogSetKey) => {
-  const settings = await getSettings();
-  return duplicateSessions().get({ ...settings, catalogDirectory,
-    ...(typeof catalogSetKey === "string" && catalogSetKey ? { catalogSetKey } : {}) });
-});
 ipcMain.handle("duplicates:read-report", (_event, reportPath, requestId) => duplicateReports.load(reportPath, requestId));
 ipcMain.handle("duplicates:cancel-report", (_event, requestId) => duplicateReports.cancel(requestId));
+ipcMain.handle("duplicates:close-report", () => { duplicateReports.clear(); });
 ipcMain.handle("duplicates:read-groups", (_event, id, offset) => duplicateReports.readGroups(id, offset));
 ipcMain.handle("duplicates:open-album-folder", (_event, albumPath) => openAlbumFolder(albumPath));
 ipcMain.handle("logs:get", () => ({ revision: operationLogRevision, text: operationLog }));
@@ -638,24 +621,7 @@ ipcMain.handle("operation:start", async (event, request) => {
           })
           : await run({ operation: request.operation, parameters, mode: request.mode }, forwardEvent);
         if (result.stderr) publishLog("\n" + result.stderr);
-        let duplicateSessionError;
-        if (request.operation === "duplicates" && request.mode !== "preview" &&
-            result.status === "succeeded" && parameters.reportPath &&
-            !parameters.duplicateSelectionAction && !parameters.duplicateQuarantinePaths?.length) {
-          try {
-              const catalogDirectory = parameters.jsonDirectory ??
-                JSON.stringify([...(parameters.jsonDirectories ?? [])].sort());
-            await duplicateSessions().remember(
-                { ...settings, catalogDirectory,
-                  ...(request.catalogSetKey ? { catalogSetKey: request.catalogSetKey } : {}) },
-                parameters.reportPath);
-          } catch (error) {
-            duplicateSessionError = `The search completed, but its last-session shortcut could not be saved: ${error.message}`;
-            publishLog("\n" + duplicateSessionError);
-          }
-        }
-        notifyMainRenderer("operation:result", { ...result,
-          ...(duplicateSessionError ? { duplicateSessionError } : {}) });
+        notifyMainRenderer("operation:result", result);
       } catch (error) {
         const failure = {
           requestId,

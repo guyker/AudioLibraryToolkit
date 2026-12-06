@@ -28,7 +28,6 @@ function installBridge(reports, profiles) {
   window.movePrompts = [];
   window.moveAttempts = 0;
   window.findRuns = 0;
-  window.lastSession = null;
   window.confirm = (message) => {
     if (message.startsWith("Move ")) window.movePrompts.push(message);
     return message.includes("No album is copied, moved or deleted");
@@ -40,8 +39,6 @@ function installBridge(reports, profiles) {
     }),
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
     listCatalogCollections: async () => ({ supported: false, collections: [] }),
-    getLastDuplicateSession: async () => window.lastSession,
-    openDuplicateReportPath: async () => "out/report.json",
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: () => () => {}, onOperationEvent: () => () => {}, onOperationError: () => () => {},
@@ -65,6 +62,7 @@ function installBridge(reports, profiles) {
     },
     readDuplicateReportGroups: async (id, offset) => reports[id].groups.slice(offset, offset + 8)
       .map((group) => JSON.stringify(group)),
+    cancelDuplicateReport: async () => true,
   };
 }
 
@@ -82,14 +80,32 @@ async function exercise() {
   const checks = () => [...document.querySelectorAll(".duplicate-album-choice input")].map((item) => item.checked);
   await until(() => window.finishLoadingProfile && document.querySelector(".settings-page"), "profile loading");
   button("Find duplicates").click();
-  const find = await until(() => button("Find duplicate albums"), "Find screen");
-  const waitingForProfile = find.disabled;
+  const find = () => [...document.querySelectorAll(".duplicate-results-status button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
+  await until(find, "Find screen");
+  const waitingForProfile = find().disabled;
   window.finishLoadingProfile();
-  await until(() => !find.disabled, "saved profile ready");
-  find.click();
+  await until(() => !find().disabled, "saved profile ready");
+  const workbench = document.querySelector(".workbench");
+  workbench.scrollTop = 0;
+  const initialScroll = workbench.scrollTop;
+  find().click();
   await until(() => summary()?.textContent.includes("1 auto-selected to move"), "automatic check after Find");
+  await until(() => button("View results"), "results availability notice");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const initialResultsDoNotScroll = Math.abs(workbench.scrollTop - initialScroll) <= 1;
+  const availabilityNotice = document.querySelector(".duplicate-results-notice").textContent;
+  workbench.scrollTop = 40;
+  const manualScrollingWorks = workbench.scrollTop > 0;
+  workbench.scrollTop = initialScroll;
+  button("View results").click();
+  const results = document.getElementById("duplicate-results");
+  await until(() => workbench.scrollTop > initialScroll && document.activeElement === results,
+    "user-requested results navigation");
+  const heading = document.querySelector(".duplicate-report-summary-heading").getBoundingClientRect();
+  const viewResultsWorks = heading.top >= document.querySelector(".run-status").getBoundingClientRect().bottom &&
+    heading.top < workbench.getBoundingClientRect().bottom;
   const reviewRegion = document.querySelector(".duplicate-review");
-  const findBeforeResults = !reviewRegion.contains(find) && !!(find.compareDocumentPosition(reviewRegion) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const findBeforeResults = !reviewRegion.contains(find()) && !!(find().compareDocumentPosition(reviewRegion) & Node.DOCUMENT_POSITION_FOLLOWING);
   const matchHelp = document.querySelector('button[aria-label="About direct matches and confidence"]');
   matchHelp.focus();
   const tip = document.getElementById(matchHelp.getAttribute("aria-describedby"));
@@ -106,9 +122,12 @@ async function exercise() {
   document.querySelector(".duplicate-album-choice input:checked").click();
   await until(() => summary().textContent.includes("0 auto-selected"), "manual override");
   const afterUncheck = checks();
-  find.click();
+  workbench.scrollTop = 0;
+  find().click();
   await until(() => window.findRuns === 2 && summary()?.textContent.includes("Needs review") &&
     !document.querySelector(".duplicate-preparation"), "review-only report");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const replacementResultsDoNotScroll = workbench.scrollTop <= 1;
   if (!summary().parentElement.open) summary().click();
   await until(() => checks().length === 2, "review-only album checkboxes");
   const review = checks();
@@ -133,9 +152,9 @@ async function exercise() {
   const scopeVisible = document.querySelector(".duplicate-move-footer").textContent.includes("hidden by the filter");
   button("Move 2 selected across groups").click();
   window.deferNextReport = true;
-  find.click();
+  find().click();
   await until(() => window.releaseReport && document.querySelector(".duplicate-preparation"), "report loading state");
-  const loadingProtected = find.disabled && [...document.querySelectorAll(".duplicate-album-choice input")]
+  const loadingProtected = find().disabled && [...document.querySelectorAll(".duplicate-album-choice input")]
     .every((input) => input.disabled);
   const catalog = document.querySelector(".duplicate-search input");
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(catalog, "another-catalog");
@@ -147,7 +166,7 @@ async function exercise() {
   const staleReportIgnored = !summary() && !document.querySelector(".duplicate-preparation") && !document.querySelector(".alert");
   window.deferNextReport = false;
   window.deferNextResult = true;
-  find.click();
+  find().click();
   await until(() => window.completeFind, "pending Find");
   button("Repair metadata").click();
   await until(() => document.querySelector(".page-head h1")?.textContent === "Repair metadata", "navigate during Find");
@@ -156,18 +175,31 @@ async function exercise() {
   button("Find duplicates").click();
   await until(() => summary(), "completed Find survives page navigation");
   const resultSurvivesNavigation = !!summary();
-  const runsBeforeReopen = window.findRuns;
-  window.lastSession = { reportPath: "out/report.json", completedAt: "2026-12-04T10:00:00Z" };
+  const runsBeforeNavigation = window.findRuns;
   button("Repair metadata").click();
-  await until(() => !button("Find duplicate albums"), "leave Find page");
+  await until(() => !find(), "leave Find page");
+  workbench.scrollTop = 0;
   button("Find duplicates").click();
-  await until(() => button("Open last completed session") && button("Start a fresh session"), "saved session choices");
-  button("Open last completed session").click();
-  await until(() => summary() && !document.querySelector(".duplicate-preparation"), "reopened saved results");
-  const reopenDidNotRun = window.findRuns === runsBeforeReopen;
+  await until(() => summary() && find() &&
+    !document.querySelector(".duplicate-preparation"), "results retained after navigation");
+  if (button("Open last completed session") || button("Start a fresh session"))
+    throw Error("Saved-session controls must not remain");
+  const noSavedFileLoading = ![...document.querySelectorAll("button")].some((item) =>
+    /Open (saved results|a different saved results file|existing report)/.test(item.textContent)) &&
+    !("openDuplicateReportPath" in window.audioLibrary);
+  const nextReport = [...document.querySelectorAll(".duplicate-search .path-field input")].at(-1);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(nextReport, "out/next-results.json");
+  nextReport.dispatchEvent(new Event("input", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const navigationDoesNotScroll = workbench.scrollTop <= 1;
+  const retainedWithoutSearch = !!summary() && window.findRuns === runsBeforeNavigation;
   return { waitingForProfile, findBeforeResults, tooltipVisible, keptFocus, initial, label, lastCopyProtected,
     afterUncheck, review, evidenceDeferred, differenceText, dates, scopeVisible, loadingProtected, staleReportIgnored,
-    resultSurvivesNavigation, reopenDidNotRun, prompts: window.movePrompts, attempts: window.moveAttempts };
+    resultSurvivesNavigation, retainedWithoutSearch, noSavedFileLoading,
+    initialResultsDoNotScroll, availabilityNotice, manualScrollingWorks, viewResultsWorks,
+    replacementResultsDoNotScroll, navigationDoesNotScroll,
+    prompts: window.movePrompts, attempts: window.moveAttempts };
+
 }
 
 let phase = "Electron startup";
@@ -212,7 +244,14 @@ app.whenReady().then(async () => {
   assert.equal(ui.loadingProtected, true);
   assert.equal(ui.staleReportIgnored, true);
   assert.equal(ui.resultSurvivesNavigation, true);
-  assert.equal(ui.reopenDidNotRun, true);
+  assert.equal(ui.retainedWithoutSearch, true);
+  assert.equal(ui.noSavedFileLoading, true);
+  assert.equal(ui.initialResultsDoNotScroll, true);
+  assert.match(ui.availabilityNotice, /Results available below · 2 duplicate groups/);
+  assert.equal(ui.manualScrollingWorks, true);
+  assert.equal(ui.viewResultsWorks, true);
+  assert.equal(ui.replacementResultsDoNotScroll, true);
+  assert.equal(ui.navigationDoesNotScroll, true);
   phase = "path field layout";
   for (const width of [1920, 1440, 1280, 980, 400]) {
     await window.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride",

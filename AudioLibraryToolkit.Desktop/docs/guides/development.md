@@ -32,15 +32,16 @@ Use generated fixtures and a separately staged backend for integration; never po
 
 After `npm run build`, `npm run test:duplicate-ui --workspace @audio-library/desktop` exercises Find in a hidden
 Electron window. It uses generated reports and a mock worker bridge, not an installed toolkit or a media library.
-It covers a Find completing while another page is open and reopening saved results without launching a worker.
+It covers a Find completing while another page is open, preserving reviewed results during navigation/output edits,
+and the absence of saved-result loading controls.
 The optional real-worker duplicate check runs the actual main/preload/renderer IPC path with generated FLAC albums:
 
 ```text
 npm run test:duplicate-worker-ui --workspace @audio-library/desktop -- "C:\Toolkit\AudioLibraryToolkit.exe" "C:\FFmpeg\ffmpeg.exe"
 ```
 
-It builds an isolated catalog, checks visible groups, reloads and reopens the completed report without another
-search, starts a fresh report, and verifies a failed Find preserves the shortcut and source audio. The runner
+It builds an isolated catalog, checks visible groups, verifies that renderer reload restores neither results nor
+collection selections, starts a fresh search, and verifies a failed Find preserves the current results and source audio. The runner
 removes its temporary reports and isolated Electron profile after the child exits.
 
 `npm run test:configuration-ui --workspace @audio-library/desktop` similarly exercises the full library editor,

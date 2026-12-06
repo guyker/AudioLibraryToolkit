@@ -45,19 +45,29 @@ previews before execution; MP3 conversion has per-issue tag choices. Duplicate d
 lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to
 `<output root>/removed-duplicates` (verified copy first; at least one album per group is always kept).
 Find duplicates lists configured and discovered catalogs, showing incomplete or legacy catalogs as unavailable.
+On first opening the page, every collection is unchecked. Choose the collections to compare, then click
+**Find duplicates (N collections)** in the **Not searched yet** status panel; afterwards the same panel offers
+**Search again** or **Update results**. Checkbox changes do not start or cancel searches, even while a search is running.
+Choices are retained when navigating away and back. Removing the last choice keeps the prior results visible
+and disables Find until a collection is selected.
 It immediately shows catalog-readiness checking, including current-stage counts when the backend provides them,
-then saved-session lookup and report-loading feedback. **Skip automatic loading** opts out while checks are pending;
-**Stop loading** cancels report preparation. Neither starts a fresh match automatically. Resume automatic loading,
-reopen the session or start fresh when ready.
-Catalog inputs and Find wait for those checks; inventory errors stay visible with a **Recheck catalog status** action.
+and shows report-loading feedback after an explicit search. **Stop loading** cancels report
+preparation without retrying automatically.
+Catalog inputs and Find wait for those checks; inventory errors stay visible with a **Reload collection list** action
+(it only re-reads the catalog folders; it does not rescan music or touch displayed results).
 The single-catalog form appears only after the backend reports that inventory is unsupported.
-Select any ready set; Desktop updates matching after selection changes without rescanning audio, keeps the previous
-report visible during replacement, and disables moves until results match the current selection. Completed reports
-are reused only for the same selected catalogs and content. Find duplicates remembers the last completed report for
-each selected catalog set/backend/configuration. Choose
-**Open last completed session** to review it without searching again, or **Start a fresh session** for new results.
-**Open existing report** also opens older JSON reports already on disk. Saved results are snapshots; review changed
-albums before confirming a move. Results remain available when navigating between Library work pages.
+The search uses the selected catalog data without rescanning audio. Desktop keeps the previous
+report visible during replacement and marks whether search results still match the selected collections, catalog
+contents and settings. Out-of-date results explain why, appear dimmed with their groups collapsed, and disable moves;
+the **Update results** action reruns matching for the current selection. Each collection row identifies whether it
+appears in the displayed results. Results are loaded only from a search performed in this Desktop session;
+existing duplicate-results JSON files cannot be opened in the Find duplicates panel. Only one report is displayed at
+a time, with its filename, creation time and the compared collections, source folders and album counts when recorded.
+**Close results** unloads the displayed results without deleting the file. Previous searches are not automatically
+reopened or tracked; after restarting, select collections and run Find again. Results remain available when navigating
+between Library work pages. Review changed albums before confirming a move.
+When results are ready, the page stays at your current scroll position. A notice beside the search action shows
+how many duplicate groups are available below; click **View results** or scroll manually to inspect them.
 After loading the report, Desktop can pre-check candidates using a configurable profile; each suggestion explains its
 evidence, and you can change selections before separately confirming a move. Weak matches, edition differences,
 incomplete evidence and unique companion files stay for review. The toolkit CLI/menu do not perform this automatic

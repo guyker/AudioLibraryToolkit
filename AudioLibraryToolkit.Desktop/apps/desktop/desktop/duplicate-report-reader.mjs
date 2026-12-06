@@ -16,7 +16,10 @@ export function createDuplicateReportReader(albumFolders) {
         if (id !== generation) throw new Error("The duplicate report was replaced by a newer request.");
         snapshot = { id, ...transfer };
         albumFolders.remember(transfer);
-        return { id, status: transfer.status, statistics: transfer.statistics, groupCount: transfer.groups.length };
+        return {
+          id, status: transfer.status, statistics: transfer.statistics, groupCount: transfer.groups.length,
+          ...(transfer.context ? { context: transfer.context } : {}),
+        };
       } finally {
         if (active?.controller === controller) active = null;
       }

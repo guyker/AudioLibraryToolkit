@@ -7,6 +7,49 @@
   "properties": {
     "schemaVersion": { "const": 1 },
     "status": { "enum": ["completed", "stopped", "failed"] },
+    "context": {
+      "type": "object",
+      "description": "Descriptive provenance written by current producers; older reports omit it. It never authorizes moves.",
+      "required": ["createdUtc", "collections", "matching"],
+      "properties": {
+        "createdUtc": { "type": "string", "description": "UTC time the search started loading catalogs (ISO 8601)." },
+        "collections": {
+          "type": "array",
+          "description": "One entry per catalog JSON directory compared in this search.",
+          "items": {
+            "type": "object",
+            "required": ["catalogPath", "sourcePath", "jsonFiles", "albums", "tracks", "albumsInGroups", "groups"],
+            "properties": {
+              "catalogPath": { "type": "string", "minLength": 1 },
+              "sourcePath": { "type": ["string", "null"], "description": "Scanned source library root, null when unknown." },
+              "jsonFiles": { "type": "integer", "minimum": 0 },
+              "albums": { "type": "integer", "minimum": 0, "description": "Distinct album folders loaded from this catalog." },
+              "tracks": { "type": "integer", "minimum": 0 },
+              "albumsInGroups": { "type": "integer", "minimum": 0, "description": "Albums from this catalog that appear in a duplicate group." },
+              "groups": { "type": "integer", "minimum": 0, "description": "Duplicate groups containing at least one album from this catalog." }
+            },
+            "additionalProperties": false
+          }
+        },
+        "matching": {
+          "type": "object",
+          "description": "Matcher settings used for this search.",
+          "required": ["durationTolerancePercent", "durationToleranceSeconds", "minMatchingTracks", "fuzzyNames",
+            "stripEditionText", "partialMatches", "partialMinCoverage"],
+          "properties": {
+            "durationTolerancePercent": { "type": "number" },
+            "durationToleranceSeconds": { "type": "number" },
+            "minMatchingTracks": { "type": "integer", "minimum": 1 },
+            "fuzzyNames": { "type": "boolean" },
+            "stripEditionText": { "type": "boolean" },
+            "partialMatches": { "type": "boolean" },
+            "partialMinCoverage": { "type": "number" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "statistics": {
       "type": "object",
       "required": [

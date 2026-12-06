@@ -3596,9 +3596,27 @@ std::string duplicateIdentityKey(const fs::path& canonical)
 #endif
 }
 
+// Descriptive provenance only; readers must not use it to authorize moves.
+struct DuplicateReportContext
+{
+    struct Collection
+    {
+        fs::path catalogPath;
+        fs::path sourcePath;
+        std::size_t jsonFiles = 0;
+        std::size_t albums = 0;
+        std::size_t tracks = 0;
+    };
+    std::string createdUtc;
+    std::vector<Collection> collections;
+    // Album path (as loaded) to its collection index, for per-collection group counts.
+    std::map<std::string, std::size_t> albumCollections;
+    DuplicateMatcher::Options matching;
+};
+
 bool writeDuplicateReport(const fs::path& reportPath, const char* status,
     const DirectoryContentEntryList& albums, const DuplicateMatcher::Result& matches,
-    const std::map<std::size_t, std::string>& albumDetails)
+    const std::map<std::size_t, std::string>& albumDetails, const DuplicateReportContext& context)
 {
     rapidjson::StringBuffer buffer;
     rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
@@ -3607,9 +3625,54 @@ bool writeDuplicateReport(const fs::path& reportPath, const char* status,
         return pathToUtf8(albums[album].path.path() / albums[album].trackList[track].trackPath);
     };
     const auto& stats = matches.statistics;
+    std::vector<std::size_t> albumsInGroups(context.collections.size());
+    std::vector<std::size_t> groupsWithCollection(context.collections.size());
+    for (const auto& group : matches.groups) {
+        std::set<std::size_t> groupCollections;
+        for (const auto album : group.albums) {
+            if (const auto found = context.albumCollections.find(albumPath(album));
+                found != context.albumCollections.end()) {
+                ++albumsInGroups[found->second];
+                groupCollections.insert(found->second);
+            }
+        }
+        for (const auto collection : groupCollections) ++groupsWithCollection[collection];
+    }
     writer.StartObject();
     writer.Key("schemaVersion"); writer.Int(1);
     writer.Key("status"); writer.String(status);
+    writer.Key("context");
+    writer.StartObject();
+    writer.Key("createdUtc"); writeJsonString(writer, context.createdUtc);
+    writer.Key("collections");
+    writer.StartArray();
+    for (std::size_t index = 0; index < context.collections.size(); ++index) {
+        const auto& collection = context.collections[index];
+        writer.StartObject();
+        writer.Key("catalogPath"); writeJsonString(writer, pathToUtf8(collection.catalogPath));
+        writer.Key("sourcePath");
+        if (collection.sourcePath.empty()) writer.Null();
+        else writeJsonString(writer, pathToUtf8(collection.sourcePath));
+        writer.Key("jsonFiles"); writer.Uint64(collection.jsonFiles);
+        writer.Key("albums"); writer.Uint64(collection.albums);
+        writer.Key("tracks"); writer.Uint64(collection.tracks);
+        writer.Key("albumsInGroups"); writer.Uint64(albumsInGroups[index]);
+        writer.Key("groups"); writer.Uint64(groupsWithCollection[index]);
+        writer.EndObject();
+    }
+    writer.EndArray();
+    const auto& matching = context.matching;
+    writer.Key("matching");
+    writer.StartObject();
+    writer.Key("durationTolerancePercent"); writer.Double(matching.durationTolerancePercent);
+    writer.Key("durationToleranceSeconds"); writer.Double(matching.durationToleranceSeconds);
+    writer.Key("minMatchingTracks"); writer.Uint64(matching.minMatchingTracks);
+    writer.Key("fuzzyNames"); writer.Bool(matching.fuzzyNames);
+    writer.Key("stripEditionText"); writer.Bool(matching.stripEditionText);
+    writer.Key("partialMatches"); writer.Bool(matching.partialMatches);
+    writer.Key("partialMinCoverage"); writer.Double(matching.partialMinCoverage);
+    writer.EndObject();
+    writer.EndObject();
     writer.Key("statistics");
     writer.StartObject();
     for (const auto& [name, value] : std::initializer_list<std::pair<const char*, std::size_t>>{
@@ -3783,9 +3846,36 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
     loading.Finish();
     RunLogging::PhaseProgress validation("Validating catalog manifests", libraries.size(),
         "libraries validated", "", "catalog.validation");
+    DuplicateReportContext reportContext;
+    reportContext.createdUtc = Jobs::NowUtc();
     for (const auto& [directory, library] : libraries) {
         if (!validateScanManifest(directory, library.files, &library.albums)) {
             return 1;
+        }
+        if (!reportPath.empty()) {
+            DuplicateReportContext::Collection collection;
+            collection.catalogPath = directory;
+            collection.sourcePath = scanReportSourceRoot(directory);
+            collection.jsonFiles = library.files.size();
+            const auto collectionIndex = reportContext.collections.size();
+            std::set<std::string> collectionAlbums;
+            for (const auto& album : library.albums) {
+                if (collection.sourcePath.empty()) {
+                    for (const auto& track : album.trackList) {
+                        if (track.libraryRoot && !track.libraryRoot->empty()) {
+                            collection.sourcePath = *track.libraryRoot;
+                            break;
+                        }
+                    }
+                }
+                collection.tracks += album.trackList.size();
+                // Albums split across JSON batches share a path; count each folder once.
+                auto key = pathToUtf8(album.path.path());
+                reportContext.albumCollections.emplace(key, collectionIndex);
+                collectionAlbums.insert(std::move(key));
+            }
+            collection.albums = collectionAlbums.size();
+            reportContext.collections.push_back(std::move(collection));
         }
         albumListPtr->insert(albumListPtr->end(), library.albums.begin(), library.albums.end());
         validation.Advance();
@@ -3876,6 +3966,7 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
     matchOptions.stripEditionText = settings->DuplicateStripEditionText;
     matchOptions.partialMatches = settings->DuplicatePartialMatches;
     matchOptions.partialMinCoverage = settings->DuplicatePartialMinCoverage;
+    reportContext.matching = matchOptions;
 
     spdlog::info("Finding duplicated albums...");
     std::unique_ptr<RunLogging::PhaseProgress> matchingProgress;
@@ -4342,7 +4433,7 @@ int ScanFolderProcessJSONAndFindDuplicates(const std::vector<fs::path>& jsonFile
         "report", "", "duplicates.report");
     if (!reportPath.empty()) {
         const char* status = outcome == 0 ? "completed" : outcome == 2 ? "stopped" : "failed";
-        if (!writeDuplicateReport(reportPath, status, albums, matches, reportAlbumDetails)) return 1;
+        if (!writeDuplicateReport(reportPath, status, albums, matches, reportAlbumDetails, reportContext)) return 1;
     }
     reportProgress.Finish(outcome == 0);
     return outcome == 1 ? 1 : 0;

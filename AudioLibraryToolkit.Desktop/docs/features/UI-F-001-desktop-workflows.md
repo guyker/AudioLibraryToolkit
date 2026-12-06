@@ -22,11 +22,13 @@ output override is sent. Duplicate review and SQLite import prefill the catalog 
 by a worker scan of the selected source.
 Duplicate review also suggests a fresh report filename under the output root for each run. Manual path edits are
 preserved; suggesting paths writes nothing.
-The Find page offers **Open last completed session** and **Start a fresh session** when a successful report-only
-Find was recorded for the current backend/configuration/catalog. The shortcut survives restarts; failed/cancelled
-searches and moves do not replace it. Reopening validates the saved JSON without rerunning detection and labels
-it as a snapshot whose albums may have changed. **Open existing report** can recover an older report directly.
-Unavailable or corrupt saved files produce an explicit error and leave the fresh-run choice available.
+Results are displayed only after an explicit search in the current Desktop session; the Find duplicates panel cannot
+open an existing duplicate-results JSON file. The displayed heading shows the generated report filename and creation
+time when recorded. Displayed results show, when recorded, each compared collection with its source folder, album and track
+counts and albums in duplicate groups; older files say these details were not recorded. **Close results** unloads
+the displayed results (the file stays on disk) without starting a search. Only one report is displayed at a time.
+Desktop does not track or restore previous searches after restart. Unavailable or corrupt generated reports produce an
+explicit error and leave Find available; rerunning Find is the only way to load replacement results.
 Library & paths lists and edits every source's media name, folder and active state, with add/remove/browse controls,
 compact responsive rows, a minimum-width path field and visible Enabled/Disabled switches.
 Unknown entry members survive edits, and removing an entry never removes its source folder. Convert audio and
@@ -73,31 +75,46 @@ the worker `flac` object, lists them in the confirmation, never writes them to t
 when they change, and **Use saved values** clears them. The panel is not gated on the `convert.flac-settings.v1` feature
 because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
-Duplicate review is report-first. **Find duplicate albums** lists configured and discovered catalogs from the worker
-inventory. It checks ready collections active in configuration by default; incomplete, scanning, legacy, missing-source
-and orphan catalogs stay visible but disabled. The user can select any ready set. Changing that set automatically
-restarts duplicate matching after a short debounce, sends only the selected catalog directories and never rescans audio.
-An obsolete active match is cancelled. The prior validated report remains visible during the update, but moves stay
-disabled until a report for the current selected-set/content/configuration identity is ready. Completed reports are
-reused only for that same identity. Older workers without inventory support retain the single-catalog path form.
+Duplicate review is report-first. **Find duplicates** lists configured and discovered catalogs from the worker
+inventory. Every collection starts unchecked on the first visit, regardless of its configured active state;
+incomplete, scanning, legacy, missing-source
+and orphan catalogs stay visible but disabled. The user selects a ready set, then starts the search from the status panel, which always appears below
+the page heading: **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search
+again**, and out-of-date results offer **Update results (N collections)**. There is no separate bottom search button.
+Only that explicit action searches the selected catalog directories, without rescanning audio.
+Checkbox edits never start or cancel a search or report preparation; an in-flight search retains its submitted inputs.
+Removing the last choice keeps the previous results visible and disables Find until a collection is selected.
+The prior validated report remains visible while editing and during replacement, but moves stay disabled when its
+selected-set/content/configuration identity differs from the current selection or the selection is empty.
+An accessible status banner identifies results as not searched yet, searching, up to date, out of date, checking, or
+unable to verify.
+Out-of-date explanations identify selection, catalog-content, settings or backend/output-context changes; stale results
+are dimmed and groups collapse by default. Collection rows mark catalogs included in the displayed search. The status
+panel action shows the collection count and becomes **Update results (N collections)** when the displayed search is stale.
+Older workers without inventory support retain the single-catalog path form.
 A **Show** filter narrows the list to ready or not-ready/unused catalogs. Unused (orphan) catalogs show the source they
 were scanned from and can be deleted after confirmation; only generated catalog files in the output folder are removed.
-**Recheck catalog status** re-reads catalog readiness without rescanning audio.
+**Reload collection list** re-reads the catalog folders in the output directory to refresh readiness; it neither
+rescans audio nor changes or reloads the displayed results.
 Initial readiness checking is visible immediately, without showing Ready or the single-catalog fallback before
-support is known. Saved-session lookup and report restoration also show loading feedback. Find, catalog inputs,
-report-open actions and moves wait for inventory/session checks. Inventory failures remain visible even when the
-picker is unavailable and offer a recheck; saved-session lookup failures leave a fresh run available.
-Navigation rechecks preserve the last report and private collection choices; late inventory/session responses cannot
-replace the current connection's selection or saved-session pointer. Structured inventory progress shows current-stage
-counts and detail, not whole-operation percentages; older backends remain indeterminate. Skip automatic loading
-during checks suppresses restoration and automatic matching while readiness continues. Stop loading terminates the
-active report reader or scoring and ignores late results. Resume automatic loading, reopen or start fresh explicitly.
+support is known. Explicit searches show report-loading feedback. Find, catalog inputs
+and moves wait for inventory checks; ready collection checkboxes remain usable during
+matching and report loading. Inventory failures remain visible even when the picker is unavailable and offer a recheck.
+Navigation rechecks preserve the last report and private collection choices; late inventory responses cannot
+replace the current connection's selection. Structured inventory progress shows current-stage counts and detail,
+not whole-operation percentages; older backends remain indeterminate. Stop loading terminates the
+active report reader or scoring and ignores late results without an automatic retry.
 During replacement preparation a prior report stays visible but cannot open folders or move albums; cancellation
-leaves it unavailable until reopened. A manually opened report does not authorize moves for the selected catalog set.
-**Find duplicate albums** only writes a new report file: it never copies, moves or
-deletes albums and never re-sends earlier checkbox selections. Results are brought into view after loading.
+leaves it unavailable until a new Find successfully loads its report.
+A duplicate search only writes a new report file: it never copies, moves or
+deletes albums and never re-sends earlier checkbox selections. Loading results or returning to Find preserves the
+scroll position. A notice beside the search action announces the available results and duplicate-group count below,
+marking outdated results; **View results** scrolls to and focuses them only when activated. Users can also scroll manually.
+Results appear in a separate **Results** panel below the search setup; its sticky header shows the group count, search
+time, a freshness chip and **Close results**, and it shows an empty or searching state before results exist.
 Navigation away during Find and edits to the next output filename do
-not discard pending/loaded results; changing the duplicate catalog or backend connection does. Advisory selection
+not discard pending/loaded results; changing the legacy catalog path or backend connection does. Draft collection
+changes preserve results and the submitted search identity. Advisory selection
 errors leave validated groups available for manual review. Each matching album has
 **Open folder** (each group **Open remaining folders**) to compare editions in the file manager; only albums of the current
 report can be opened. To remove unwanted editions the user selects them individually (at least one album per group
@@ -136,7 +153,7 @@ Each track expands to full, highlighted tag/audio differences, missing/empty val
 artwork type/MIME/dimensions/bytes, integrity findings and stored hashes. Equal fields can be revealed; unknown
 values never count as equal. Probe-time metadata and scan-time evidence are labelled separately, with stale-track
 warnings; automatic selections are advisory, profile-based pre-checks. Collapsing does not clear selections.
-Without an output root no report path is suggested; choose a report file to review the matches in the app.
+Without an output root no report path is suggested; choose a new output report filename to review the matches in the app.
 Every operation, preview and move uses the same fixed two-row status strip: estimated overall percentage,
 measured phase counts/timing, then current activity and an ellipsized filename. The overall bar is the only graphical
 progress indicator except for repair or conversion files that remain displayed for at least five seconds and have a
@@ -239,27 +256,31 @@ rather than an invented cause.
 - [x] Duplicate/import catalog inputs default to the selected source's scan output; duplicate reports get unique
       output-root filenames without creating files. Refreshing defaults does not replace manually edited paths.
 - [ ] Conversion/repair require preview then execute; the move sends only confirmed selected album paths.
-- [x] **Find duplicate albums** sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
+- [x] The status-panel search action (**Find duplicates**, **Search again**, **Update results**) sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
       the report stays visible after a run and after a move.
 - [ ] Catalog inventory shows complete catalogs as selectable and incomplete/scanning/legacy/orphan/source-missing
-      catalogs as disabled with a reason; the initial selection follows active ready collections.
+      catalogs as disabled with a reason; all collections initially remain unchecked, including active ready ones.
 - [ ] The Show filter switches between all, ready and not-ready entries; deleting an orphan asks for confirmation,
       removes it from the list after success and shows the backend reason on refusal.
-- [ ] Changing the selected set automatically matches only those catalogs without rescanning, cancels stale work,
-      preserves the prior report while updating and blocks moves until the displayed report matches the selection.
-- [ ] Last-result reuse distinguishes catalog sets/content revisions, including changed manifests; older workers fall
-      back to the single-catalog input.
-- [x] `catalog-inventory-ui.test.mjs` exercises the actual renderer with deferred inventory/session responses:
-      immediate checking without fallback, initial/refresh/lookup errors and recovery, unsupported-backend fallback,
-      ready-only choices, saved-report restoration, navigation preservation, disabled actions during checks and
-      late inventory/session responses after connection/navigation changes.
+- [x] Collection selection changes do not search, cancel running work or clear previous groups; explicit Find sends
+      only the final selected set. Empty selections disable Find and moves. Draft edits during a run do not change
+      its submitted inputs or authorize moves against a different report.
+- [x] Duplicate results show freshness and collection provenance; stale results explain selection/catalog/settings
+      changes, dim and collapse, disable moves, and expose an explicit count-labelled update action. Generated reports
+      retain their filename, creation time and collection context; there is no saved-file loading control or preload API.
+- [ ] Report authorization distinguishes catalog sets/content revisions, including changed manifests; older workers
+      fall back to the single-catalog input.
+- [x] `catalog-inventory-ui.test.mjs` exercises the actual renderer with deferred inventory/report responses:
+      immediate checking without fallback, initial/refresh errors and recovery, unsupported-backend fallback,
+      unchecked ready-only choices, explicit searches, cancelled report preparation, navigation preservation,
+      disabled actions during checks and late inventory responses after connection changes.
 - [x] Find completing while another page is open retains its groups when returning to duplicates; changing the next
       report filename does not clear reviewed results (`test:duplicate-ui`).
-- [x] A generated real-worker Find displays groups through main/preload/renderer IPC, reopens its saved results after
-      renderer reload without launching a worker, and starts a fresh report without replacing the old JSON.
-      A failed Find preserves the last completed shortcut and generated source audio (`test:duplicate-worker-ui`).
-- [x] Last-completed pointers persist across store restarts and stay isolated by backend/configuration/catalog;
-      corrupt preferences fail explicitly without replacement (`duplicate-sessions.test.mjs`).
+- [x] Initial/replacement results and returning to Find do not scroll automatically; the availability notice shows
+      the group count and **View results** alone scrolls to and focuses the results below the sticky status strip.
+- [x] A generated real-worker Find displays groups through main/preload/renderer IPC; renderer reload starts with no
+      results or selected collections, and a new explicit search creates a report without replacing the old JSON.
+      Checkbox edits do not search; failed Find preserves the report and generated source audio (`test:duplicate-worker-ui`).
 - [x] **Open folder**/**Open remaining folders** open only existing directories of albums in the latest validated report;
       other paths are refused. Only the confirmed move removes albums from a source library.
 - [x] Move names `<output root>/removed-duplicates`, needs an output root, keeps one album per group (albums already

@@ -85,66 +85,99 @@ async function runIntegration() {
       };
       const button = (text) => [...document.querySelectorAll("button")]
         .find((item) => item.textContent.trim() === text);
+      const find = () => [...document.querySelectorAll(".duplicate-results-status button")]
+        .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
       window.confirm = () => true;
       await until(() => document.querySelector(".run-source-list input:checked"));
       button("Find duplicates").click();
-      await until(() => button("Find duplicate albums") && !button("Find duplicate albums").disabled);
-      button("Find duplicate albums").click();
+      const collection = await until(() => document.querySelector('.catalog-picker input:not(:disabled)'));
+      if (collection.checked) throw Error("Collections must start unchecked");
+      collection.click();
+      await until(() => find() && !find().disabled);
+      const workbench = document.querySelector(".workbench");
+      workbench.scrollTop = 0;
+      find().click();
       await until(() => document.querySelector(".duplicate-group-summary"));
-      await until(() => button("Open last completed session") && !document.querySelector(".duplicate-preparation"));
+      await until(() => !button("Stop loading") && button("View results"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
       return { summary: document.querySelector(".duplicate-review").textContent,
-        catalog: document.querySelector(".duplicate-search input").value };
+        reportPath: document.querySelector(".duplicate-results-file").dataset.reportPath,
+        collections: [...document.querySelectorAll(".duplicate-report-collections tbody tr")].length,
+        resultsDoNotScroll: workbench.scrollTop <= 1,
+        notice: document.querySelector(".duplicate-results-notice").textContent };
     }.toString()})()`);
     assert.match(first.summary, /Generated Album/i);
+    assert.equal(first.collections, 1, "the results show the compared collection");
+    assert.equal(first.resultsDoNotScroll, true, "Generated search results preserve the viewport");
+    assert.match(first.notice, /Results available below · 1 duplicate group/);
     console.log("Actual Find displayed duplicate groups");
-    const preferences = JSON.parse(await readFile(path.join(app.getPath("userData"), "duplicate-sessions.json"), "utf8"));
-    const [session] = Object.values(preferences.sessions);
-    assert.equal(JSON.parse(await readFile(session.reportPath, "utf8")).groups.length, 1);
+    const firstReport = await readFile(first.reportPath, "utf8");
+    assert.equal(JSON.parse(firstReport).groups.length, 1);
     const reloaded = new Promise((resolve) => window.webContents.once("did-finish-load", resolve));
     window.webContents.reload();
     await reloaded;
-    const reopened = await window.webContents.executeJavaScript(`(${async function reopenDuplicates(catalog) {
+    const restarted = await window.webContents.executeJavaScript(`(${async function restartDuplicates(previousReportPath) {
       const until = async (probe) => {
         const start = performance.now();
         while (!probe()) {
-          if (performance.now() - start > 20_000) throw Error(`Reopen UI timed out: ${document.body.innerText}`);
+          if (performance.now() - start > 20_000) throw Error(`Restart UI timed out: ${document.body.innerText}`);
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
         return probe();
       };
       const button = (text) => [...document.querySelectorAll("button")]
         .find((item) => item.textContent.trim() === text);
+      const find = () => [...document.querySelectorAll(".duplicate-results-status button")]
+        .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
       let runs = 0;
       window.audioLibrary.onOperationResult(() => runs++);
       await until(() => document.querySelector(".run-source-list input:checked"));
       button("Find duplicates").click();
-      await until(() => button("Open last completed session") && !button("Open last completed session").disabled);
-      const saved = await window.audioLibrary.getLastDuplicateSession(catalog);
-      const freshAvailable = !!button("Start a fresh session");
-      button("Open last completed session").click();
-      await until(() => document.querySelector(".duplicate-group-summary") && !document.querySelector(".duplicate-preparation"));
-      const reopenedWithoutWorker = runs === 0;
+      await until(() => document.querySelector('.catalog-picker input:not(:disabled)'));
+      if (button("Open last completed session") || button("Start a fresh session"))
+        throw Error("Saved-session controls remain");
+      const collection = document.querySelector('.catalog-picker input:not(:disabled)');
+      const findButton = find();
+      const startsUnchecked = !collection.checked && (!findButton || findButton.disabled);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const noRestoredResults = runs === 0 && !document.querySelector(".duplicate-results-file");
+      const noSavedFileLoading = ![...document.querySelectorAll("button")].some((item) =>
+        /Open (saved results|a different saved results file|existing report)/.test(item.textContent)) &&
+        !("openDuplicateReportPath" in window.audioLibrary);
+      collection.click();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const selectionDidNotSearch = runs === 0;
       window.confirm = () => true;
-      button("Start a fresh session").click();
-      await until(() => runs === 1 && !document.querySelector(".duplicate-preparation"));
+      await until(() => find() && !find().disabled);
+      find().click();
+      await until(() => runs === 1 &&
+        document.querySelector(".duplicate-results-status")?.textContent.includes("Up to date"));
       if (document.querySelector('[role="alert"]')) throw Error(document.querySelector('[role="alert"]').innerText);
       await until(() => document.querySelector(".duplicate-group-summary"));
-      const latest = await window.audioLibrary.getLastDuplicateSession(catalog);
+      const latestPath = document.querySelector(".duplicate-results-file").dataset.reportPath;
       const reportInput = [...document.querySelectorAll(".duplicate-search .path-field input")].at(-1);
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(reportInput, latest.reportPath);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(reportInput, latestPath);
       reportInput.dispatchEvent(new Event("input", { bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 10));
-      button("Start a fresh session").click();
+      find().click();
       await until(() => runs === 2 && document.querySelector(".operation-failure"));
-      const afterFailure = await window.audioLibrary.getLastDuplicateSession(catalog);
-      return { freshAvailable, reopenedWithoutWorker, freshUsedNewReport: latest.reportPath !== saved.reportPath,
-        failedFindKeptLast: afterFailure.reportPath === latest.reportPath };
-    }.toString()})(${JSON.stringify(first.catalog)})`);
-    assert.deepEqual(reopened, { freshAvailable: true, reopenedWithoutWorker: true,
-      freshUsedNewReport: true, failedFindKeptLast: true });
+      return { startsUnchecked, noRestoredResults, noSavedFileLoading, selectionDidNotSearch,
+        freshUsedNewReport: latestPath !== previousReportPath,
+        failedFindKeptReport: document.querySelector(".duplicate-results-file").dataset.reportPath === latestPath,
+        closed: await (async () => {
+          button("Close results").click();
+          await until(() => !document.querySelector(".duplicate-results-file"));
+          return !document.querySelector(".duplicate-group-summary");
+        })() };
+    }.toString()})(${JSON.stringify(first.reportPath)})`);
+    assert.deepEqual(restarted, { startsUnchecked: true, noRestoredResults: true, noSavedFileLoading: true,
+      selectionDidNotSearch: true,
+      freshUsedNewReport: true, failedFindKeptReport: true, closed: true });
+    assert.equal(await readFile(first.reportPath, "utf8"), firstReport, "New searches preserve earlier JSON files");
+    await assert.rejects(readFile(path.join(app.getPath("userData"), "duplicate-sessions.json")), { code: "ENOENT" });
     for (const album of ["first", "second"])
       assert.deepEqual(await readFile(path.join(libraryPath, album, "track.flac")), audio);
-    console.log("Actual Electron, IPC and worker: duplicate groups displayed, reopened after reload without a search, and fresh Find retained the old report.");
+    console.log("Actual Electron, IPC and worker: search-only results, restart, report ownership and no searches on checkbox changes.");
     clearTimeout(timeout);
     window.destroy();
     app.exit(0);

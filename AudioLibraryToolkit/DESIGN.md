@@ -638,6 +638,10 @@ The CLI operation remains noninteractive and read-only; folders are opened only 
 sibling `.partial` and atomic no-overwrite publication; an
 existing report or a path inside any source library is refused. Report generation fails for legacy input without a
 trusted library root, and a failed or stopped run still records its status.
+Current reports also carry a descriptive top-level `context` (creation time, matcher settings and, per compared
+catalog directory, its source library root when known plus JSON-file, album, track, albums-in-groups and group counts),
+built in `ScanFolderProcessJSONAndFindDuplicates` and written by `writeDuplicateReport`. It is optional for readers,
+absent in older reports, and never authorizes moving albums.
 Groups optionally carry `albumDetails`, serialized by `DuplicateComparison::AlbumDetailsJson` from the same
 read-only re-probes used for console comparison. Report generation additionally inventories every nested directory
 without following links, using album-relative entry names/types/sizes/available modification times.

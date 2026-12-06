@@ -3602,6 +3602,13 @@ class ConversionTests(unittest.TestCase):
         report = json.loads(report_path.read_text(encoding="utf-8"))
         self.assertEqual(len(report["groups"]), 1)
         self.assertEqual(len(report["groups"][0]["albums"]), 4)
+        context = report["context"]
+        self.assertTrue(context["createdUtc"])
+        self.assertEqual([Path(c["catalogPath"]).name for c in context["collections"]], ["A", "D"])
+        self.assertEqual([(c["albums"], c["tracks"], c["albumsInGroups"], c["groups"])
+                          for c in context["collections"]], [(2, 2, 2, 1), (2, 2, 2, 1)], context)
+        self.assertTrue(all(c["sourcePath"] for c in context["collections"]), context)
+        self.assertEqual(context["matching"]["minMatchingTracks"] >= 1, True)
 
         damaged_batch = next((output / "catalog-json" / "D").glob("media_out_*.json"))
         original_batch = damaged_batch.read_bytes()

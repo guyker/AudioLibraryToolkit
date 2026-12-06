@@ -6,5 +6,6 @@ const report = await readDuplicateReport(workerData.reportPath);
 parentPort.postMessage({
   status: report.status,
   statistics: report.statistics,
+  ...(report.context ? { context: report.context } : {}),
   groups: report.groups.map((group) => ({ albums: group.albums, json: JSON.stringify(group) })),
 });

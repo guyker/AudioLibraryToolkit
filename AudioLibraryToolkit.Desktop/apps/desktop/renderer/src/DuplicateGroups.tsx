@@ -13,6 +13,7 @@ import {
 
 interface Props {
   report: DuplicateReport;
+  initiallyExpanded?: boolean;
   selected: string[];
   moved: string[];
   autoSelected: string[];
@@ -493,7 +494,7 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
 }
 
 export default function DuplicateGroups(props: Props) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(props.initiallyExpanded ?? true);
   const [filter, setFilter] = useState("all");
   const profileId = useId();
   const matchHelpId = useId();

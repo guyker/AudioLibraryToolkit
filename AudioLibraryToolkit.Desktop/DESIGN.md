@@ -16,7 +16,6 @@ console wording are not APIs.
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
 | Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, catalog inventory, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Duplicate report reader | `apps/desktop/desktop/duplicate-report-reader.mjs`, `duplicate-report-worker.mjs` | Background file parsing/validation, one validated snapshot and bounded group transfers to the renderer |
-| Completed duplicate sessions | `apps/desktop/desktop/duplicate-sessions.mjs` | Atomic Desktop-owned last-completed report pointers scoped to backend, configuration path, selected catalog set and content identity |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
 | Source batches and estimates | `apps/desktop/desktop/source-batch.mjs`, `album-estimates.mjs` | Sequential Desktop-only source batches and asynchronous read-only album-folder estimates |
 
@@ -105,28 +104,39 @@ unavailable state with the reason, not zero. Superseded scans are cancelled and 
 Forms prefill configured scan tier/archive/MP3 quality and send selected inputs explicitly; catalog JSON inputs remain
 separate from audio-library inputs. Find duplicates lists configured and discovered catalogs using worker
 `listCatalogs`; ready collections can be selected in any combination, while incomplete, scanning, legacy, missing-source
-and orphan entries remain visible but disabled. The initial selection follows active configuration for ready catalogs.
+and orphan entries remain visible but disabled. All collections start unchecked when the app first opens Find;
+configuration activity does not select duplicate inputs. Choices are private to the current Desktop connection
+and survive navigation and inventory rechecks; newly discovered collections remain unchecked.
 A Show filter limits the list to all, ready, or not-ready/unused entries; orphan rows show their recorded source and
 offer Delete (confirmed, then worker `removeCatalog`; a backend that does not advertise it reports that deletion is
-unavailable). **Recheck catalog status** re-runs only the inventory; it never rescans audio.
-Selection changes debounce a new multi-catalog match without rescanning audio; a stale active match is cancelled.
-The prior validated report remains visible during replacement and moves are disabled until its selected-set/content key
-matches the current selection. Selection identity includes sorted catalog paths, validated manifest content keys and
-the loaded configuration revision, so completed results are reused only when their inputs/settings still match.
+unavailable). **Reload collection list** re-runs only the inventory; it never rescans audio and does not affect displayed results.
+Collection checkboxes edit the next search's inputs only. The always-visible status panel owns the only search action:
+**Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search again** (primary when the
+displayed report is unavailable), out-of-date or unverifiable results offer **Update results (N collections)**, and the
+checking/searching states offer none. That action explicitly starts one search
+for the selection captured at submission; checkbox edits never launch or cancel matching or report preparation.
+Ready checkboxes remain usable during an active search and report preparation. Deselecting the last collection
+keeps the previous report visible and disables Find until at least one ready collection is selected.
+The prior validated report remains visible during replacement. Moves are disabled when its selected-set/content key
+does not match the current selection, including an empty selection. A visible freshness banner distinguishes current,
+out-of-date and checking results. Search freshness compares the submitted collection paths/content keys,
+configuration revision and backend/output context to current inventory; stale reasons are named, result groups collapse
+and dim, and the action becomes **Update results (N collections)**. Collection rows mark which catalogs contributed
+to the displayed search. Selection identity includes sorted catalog paths, validated manifest content keys and the
+loaded configuration revision; draft edits do not change the submitted identity.
 Once replacement report preparation begins, the displayed prior report remains visible but its folder, selection and
-move actions are unavailable until a report is reopened or replacement succeeds: the main-process reader may already
-own a different snapshot. A manually opened report does not inherit the selected catalog set's move authorization.
+move actions are unavailable until a new Find successfully loads its report: the main-process reader may already
+own a different snapshot.
 Older backends without catalog inventory retain the single-catalog path form.
 Inventory support is initially unknown, not unsupported. Find shows readiness checking immediately,
-outside the picker, followed by saved-session lookup and the existing report-preparation progress/cancel flow.
+outside the picker. Report preparation shows progress only after an explicit search.
 When available, request-scoped structured inventory events show the current stage, detail and completed/total units;
 these are stage counts, not a whole-operation percentage. Older workers remain indeterminate.
-Find, catalog inputs, report-open actions and moves are blocked while inventory or saved-session lookup is pending;
+Find, legacy catalog inputs and moves are blocked while inventory is pending;
 an inventory error remains visible outside the picker, blocks Find and offers a recheck even without picker support.
 Only a successful unsupported inventory response enables the legacy path form. Refreshes share a pending request
 only for the same backend/configuration/output/revision context; a changed context starts its own request and
 discards old responses. Rechecking on navigation preserves private catalog selections and the prior report.
-Saved-session lookup results are scoped to their current connection and catalog identity; superseded results are ignored.
 An unchanged output root is omitted from ordinary operation requests; a changed
 output override is sent, and the separate move request sends its required output root.
 Import defaults its catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching worker scan output;
@@ -147,25 +157,34 @@ Duplicate reports are accepted only as regular files no larger than 256 MiB
 (`duplicate-report.mjs#maxDuplicateReportBytes`) with supported schema/group/pair fields. Parsing, validation and
 group serialization run in a short-lived Node worker thread, not Electron's main thread.
 Stopping preparation aborts the active reader thread or renderer scoring, invalidates late results, and does not
-automatically retry the cancelled saved session or start a fresh search. The user can reopen it or start fresh.
-Skipping automatic loading during readiness or lookup likewise suppresses both automatic restoration and matching;
-the checks continue to enable explicit actions. Resume automatic loading re-enables automatic work.
+automatically retry or start another search. The user must run Find again to load new results.
 `duplicates:read-report` returns a snapshot ID, status, statistics and group count; `duplicates:read-groups` returns
 up to eight compact group JSON strings per request. A newer validated snapshot replaces the previous one; stale IDs
 are rejected. This avoids copying the full metadata graph or one large string through IPC and contextBridge.
 The renderer decodes groups and scores suggestions in short batches that yield for input and paint. A visible
-loading status disables Find and selection/move actions until preparation finishes. Changing the input invalidates
-pending preparation; a late result cannot restore stale groups or selections. Reader failures remain visible errors.
-Only a change to the selected duplicate catalog set/content or backend connection invalidates duplicate results, not page navigation
-or editing the next report's output filename (UI-K-009). Validated groups become available before advisory scoring,
-so a scoring failure cannot hide the report. Loaded results identify their report path and scroll into view.
-Successful report-only Find runs save a path and completion timestamp in `duplicate-sessions.json` in Electron
-user data, keeping only the latest entry for each backend/configuration/selected-set-content combination. Failed,
-cancelled and move requests never replace it. The Find page offers **Open last completed session** or
-**Start a fresh session**; reopening uses the same validated reader without starting a worker or restoring move
-selections. Saved results are explicitly snapshots, not fresh verification. **Open existing report** also opens
-reports made before session tracking existed. Missing/corrupt reports and preference-write failures remain
-explicit errors; reports are neither deleted nor silently regenerated. A fresh default report path remains unique.
+loading status disables Find and album selection/move actions until preparation finishes. Changing the backend context
+or legacy catalog path invalidates pending preparation; late results cannot restore stale groups or selections.
+Reader failures remain visible errors. Draft collection edits preserve submitted results but gate moves against their
+identity. Page navigation and editing the next report's output filename do not invalidate duplicate results (UI-K-009).
+Validated groups become available before advisory scoring,
+so a scoring failure cannot hide the report. Loading results or returning to Find never scrolls or moves focus
+automatically. A status notice beside the search action announces that results are available below and shows the
+duplicate-group count, marking outdated results explicitly. **View results** scrolls to and focuses the results region
+only on user activation, keeping its heading below the sticky operation-status strip. Manual scrolling remains available.
+Loaded results identify their report path.
+Search setup and output are visually separate: results always render in a distinct **Results** panel below the setup,
+whose sticky header shows group/collection counts, search time, a freshness chip and **Close results**; without a
+report it shows a searching or empty state.
+Only a completed Find starts report preparation; there is no saved-report picker, dialog IPC or renderer action for
+opening an existing duplicate-results JSON file. The visible report heading identifies the current search's output
+filename and creation time when recorded. The background reader is retained for automatic loading of generated results,
+bounded group transfers, cancellation and folder authorization. It passes through the report's optional descriptive
+`context` (malformed context is dropped, never fatal) for the results summary; it never authorizes moves.
+**Close results** clears the renderer state and calls `duplicates:close-report`, which releases the main-process
+snapshot and the album folders it allowed opening. Reports are snapshots, not fresh verification. Desktop does not track
+or restore previous searches after restart; old report files and existing user-data pointers are left untouched.
+Missing/corrupt reports remain explicit errors; reports are neither deleted nor silently regenerated.
+A fresh default report path remains unique.
 **Find** is report-only: its request carries no `duplicateQuarantinePaths`, so earlier checkbox selections are never
 re-sent, and the report stays visible afterwards, also after a move (UI-K-005). The main process remembers the
 albums of the latest validated report; **Open folder**/**Open all folders** (`duplicates:open-album-folder`) open only

@@ -17,11 +17,6 @@ export interface DuplicateSelectionProfiles {
   profiles: DuplicateSelectionProfile[];
 }
 
-export interface DuplicateSession {
-  reportPath: string;
-  completedAt: string;
-}
-
 interface DesktopSettings {
   backendPath: string;
   configPath: string;
@@ -79,16 +74,17 @@ interface AudioLibraryBridge {
   ): Promise<BackendConfigurationSnapshot>;
   createDefaultBackendConfiguration(): Promise<BackendConfigurationSnapshot>;
   saveDuplicateReportPath(): Promise<string | null>;
-  openDuplicateReportPath(): Promise<string | null>;
-  getLastDuplicateSession(catalogDirectory: string, catalogSetKey?: string): Promise<DuplicateSession | null>;
   /** Validated off the main thread; a new report replaces the previous snapshot. */
   loadDuplicateReport(reportPath: string, requestId: string): Promise<{
     id: number;
     status: DuplicateReport["status"];
     statistics: DuplicateReport["statistics"];
     groupCount: number;
+    context?: DuplicateReport["context"];
   }>;
   cancelDuplicateReport(requestId: string): Promise<boolean>;
+  /** Releases the loaded report snapshot and the album folders it allowed opening. */
+  closeDuplicateReport(): Promise<void>;
   /** A bounded batch of group JSON from the validated snapshot, without copying the full metadata graph. */
   readDuplicateReportGroups(id: number, offset: number): Promise<string[]>;
   openAlbumFolder(albumPath: string): Promise<void>;
@@ -98,7 +94,6 @@ interface AudioLibraryBridge {
     mode?: "preview" | "run";
     parameters: WorkerOperationParameters;
     inputPaths?: string[];
-    catalogSetKey?: string;
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
   /** Uses the saved Library work pause policy; false means there is no pausable operation. */
@@ -111,7 +106,6 @@ interface AudioLibraryBridge {
   onOperationEvent(handler: (payload: { requestId: string; event: WorkerEvent;
     source?: { index: number; total: number; inputPath: string } }) => void): () => void;
   onOperationResult(handler: (result: WorkerResult & {
-    duplicateSessionError?: string;
     sourceBatch?: {
       completed: number; failed?: number; total: number; pausedBeforeNextSource?: boolean;
     };

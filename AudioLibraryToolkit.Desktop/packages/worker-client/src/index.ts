@@ -200,10 +200,28 @@ export interface DuplicateReviewGroup {
   albumDetails?: DuplicateAlbumDetails[];
 }
 
+export interface DuplicateReportCollection {
+  catalogPath: string;
+  /** Scanned source library root; null when the catalog does not record it. */
+  sourcePath: string | null;
+  jsonFiles: number;
+  albums: number;
+  tracks: number;
+  albumsInGroups: number;
+  groups: number;
+}
+
+/** Descriptive provenance from newer reports. It never authorizes moving albums. */
+export interface DuplicateReportContext {
+  createdUtc: string | null;
+  collections: DuplicateReportCollection[];
+}
+
 export interface DuplicateReport {
   status: string;
   statistics: Record<string, number>;
   groups: DuplicateReviewGroup[];
+  context?: DuplicateReportContext;
 }
 
 export interface WorkerOperationParameters {

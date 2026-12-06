@@ -12,7 +12,7 @@ import type {
   WorkerOperationParameters,
   WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
-import type { BackendConfigurationSnapshot, DuplicateSelectionProfiles, DuplicateSession } from "./bridge";
+import type { BackendConfigurationSnapshot, DuplicateSelectionProfiles } from "./bridge";
 import { LogViewer } from "./LogViewer";
 import { RunProgress } from "./RunProgress";
 import { OperationFailure, type OperationFailureDetails } from "./OperationFailure";
@@ -47,6 +47,7 @@ import {
   autoSelectDuplicateAlbums, createDuplicateAutoSelector, type DuplicateAutoSelector, type DuplicateSelectionProfile,
 } from "./duplicateAutoSelect.mjs";
 import DuplicateGroups from "./DuplicateGroups";
+import { DuplicateReportSummary } from "./DuplicateReportSummary";
 import { DuplicateIcon } from "./DuplicateIcon";
 import { HelpTip } from "./HelpTip";
 import { subscribeToLogs } from "./logStream.mjs";
@@ -57,6 +58,14 @@ import { resumeNeedsAcceptChanges } from "./resumeChanges.mjs";
 type Screen = WorkerOperation | "settings";
 type RunState = "idle" | "running" | "succeeded" | "failed" | "cancelled" | "paused";
 type ActiveOperation = WorkerOperation | "initializeConfig" | "resume" | "retryFailedItems";
+type DuplicateCollectionSnapshot = Pick<CatalogCollection, "catalogPath" | "name" | "sourcePath" | "contentKey">;
+type DuplicateFindContext = {
+  profile: DuplicateSelectionProfile | null;
+  setKey: string;
+  collections: DuplicateCollectionSnapshot[];
+  configRevision: string;
+  catalogContext: string;
+};
 
 const unfinishedStatusText: Record<string, string> = {
   paused: "Paused",
@@ -81,6 +90,11 @@ function describeUnfinishedWork(work: UnfinishedWork): string {
   return `${unfinishedStatusText[work.status] ?? work.status}${reason}: ${progress}${failed}.`;
 }
 
+function reportDate(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
 interface Settings {
   backendPath: string;
   configPath: string;
@@ -103,7 +117,7 @@ const operationInfo: Record<WorkerOperation, { title: string; description: strin
   duplicates: {
     title: "Find duplicates",
     description: "Find matching albums in your catalog, then compare editions before choosing which to keep.",
-    verb: "Find duplicate albums",
+    verb: "Find duplicates",
   },
   databaseImport: {
     title: "Import to SQLite",
@@ -367,12 +381,14 @@ export function App() {
   const [duplicateReport, setDuplicateReport] = useState<DuplicateReport | null>(null);
   const [loadedDuplicateReportPath, setLoadedDuplicateReportPath] = useState("");
   const [loadedDuplicateSetKey, setLoadedDuplicateSetKey] = useState("");
+  const [loadedDuplicateAt, setLoadedDuplicateAt] = useState("");
+  const [loadedDuplicateCollections, setLoadedDuplicateCollections] =
+    useState<DuplicateCollectionSnapshot[]>([]);
+  const [loadedDuplicateConfigRevision, setLoadedDuplicateConfigRevision] = useState("");
+  const [loadedDuplicateCatalogContext, setLoadedDuplicateCatalogContext] = useState("");
   const [duplicateReportAvailable, setDuplicateReportAvailable] = useState(false);
   const duplicateReportAvailableRef = useRef(false);
-  const duplicateResultsRef = useRef<HTMLDivElement>(null);
-  const [duplicateSessionLookup, setDuplicateSessionLookup] = useState<{
-    key: string; loading: boolean; session: DuplicateSession | null; message: string;
-  }>({ key: "", loading: false, session: null, message: "" });
+  const duplicateResultsRef = useRef<HTMLElement>(null);
   // Remounts the review when the report's groups change; computed once per report, not on every log update.
   const duplicateReportKey = useMemo(
     () => duplicateReport?.groups.map((group) => group.albums.join("\n")).join("\n\n") ?? "",
@@ -389,8 +405,6 @@ export function App() {
   const duplicatePreparationRef = useRef<AbortController | null>(null);
   const duplicatePreparationContextRef = useRef("");
   const [duplicatePreparation, setDuplicatePreparation] = useState("");
-  const [automaticDuplicatesPaused, setAutomaticDuplicatesPaused] = useState(false);
-  const automaticDuplicatesPausedRef = useRef(false);
   const [selectedDuplicatePaths, setSelectedDuplicatePaths] = useState<string[]>([]);
   const [movedAlbums, setMovedAlbums] = useState<string[]>([]);
   const [duplicateSelectionProfiles, setDuplicateSelectionProfiles] =
@@ -423,11 +437,8 @@ export function App() {
   const activePreviewVersionRef = useRef(0);
   const activeOperationRef = useRef<ActiveOperation | null>(null);
   const activeReportPathRef = useRef("");
-  const activeDuplicateSetKeyRef = useRef("");
-  const requestedDuplicateSetKeyRef = useRef("");
-  const restoredDuplicateSetKeyRef = useRef("");
-  const cancelRequestedForSetRef = useRef("");
-  const pendingFind = useRef<{ profile: DuplicateSelectionProfile | null; setKey: string } | null>(null);
+  const activeFindContextRef = useRef<DuplicateFindContext | null>(null);
+  const pendingFind = useRef<DuplicateFindContext | null>(null);
   const activeMovePathsRef = useRef<string[]>([]);
   const activeFeaturesRef = useRef<string[]>([]);
   const activeMoveOutputRef = useRef("");
@@ -499,9 +510,7 @@ export function App() {
           setSelectedCatalogPaths([]);
         } else if (catalogSelectionContext.current !== context) {
           catalogSelectionContext.current = context;
-          setSelectedCatalogPaths(result.collections
-            .filter((collection) => collection.status === "ready" && collection.active)
-            .map((collection) => collection.catalogPath));
+          setSelectedCatalogPaths([]);
         } else {
           const readyPaths = new Set(result.collections
             .filter((collection) => collection.status === "ready")
@@ -587,15 +596,63 @@ export function App() {
     })
     : "";
   const usesCatalogPicker = selectedOperation === "duplicates" && catalogInventorySupported === true;
-  const duplicateSessionIdentity = usesCatalogPicker ? catalogSetKey : duplicateCatalogPath.trim();
-  const duplicateSessionLookupKey = !catalogInventoryBlocked && duplicateSessionIdentity
-    ? JSON.stringify([catalogContextKey, usesCatalogPicker, duplicateSessionIdentity, reportRevision]) : "";
-  const sessionLookupCurrent = duplicateSessionLookup.key === duplicateSessionLookupKey;
-  const checkingDuplicateSession = selectedOperation === "duplicates" && !!duplicateSessionLookupKey &&
-    (!sessionLookupCurrent || duplicateSessionLookup.loading);
-  const lastDuplicateSession = sessionLookupCurrent ? duplicateSessionLookup.session : null;
-  const duplicateSessionMessage = sessionLookupCurrent ? duplicateSessionLookup.message : "";
-  const duplicateInputsPending = catalogInventoryBlocked || checkingDuplicateSession;
+  const duplicateReportFreshness = duplicateReport && usesCatalogPicker
+      ? (() => {
+        if (!inventoryCurrent || catalogInventoryLoading || inventorySupported !== true)
+          return {
+            state: catalogInventoryMessage ? "unverified" as const : "checking" as const,
+            reasons: catalogInventoryMessage
+              ? ["The current collection list could not be verified."]
+              : ["Checking the current collection list."],
+          };
+
+        const reasons: string[] = [];
+        const submittedPaths = loadedDuplicateCollections.map(({ catalogPath }) => catalogPath).sort();
+        const currentPaths = [...selectedCatalogPaths].sort();
+        if (JSON.stringify(submittedPaths) !== JSON.stringify(currentPaths)) {
+          const submittedSet = new Set(submittedPaths);
+          const currentSet = new Set(currentPaths);
+          const added = selectedCatalogs.filter(({ catalogPath }) => !submittedSet.has(catalogPath))
+            .map(({ name }) => name);
+          const removed = loadedDuplicateCollections.filter(({ catalogPath }) => !currentSet.has(catalogPath))
+            .map(({ name }) => name);
+          const changes = [
+            added.length ? `added ${added.join(", ")}` : "",
+            removed.length ? `removed ${removed.join(", ")}` : "",
+          ].filter(Boolean).join("; ");
+          reasons.push(`The selected collections changed${changes ? ` (${changes})` : ""}.`);
+        }
+
+        if (configurationSnapshot?.revision !== loadedDuplicateConfigRevision)
+          reasons.push("Matching settings changed since this search.");
+        if (catalogContextKey !== loadedDuplicateCatalogContext)
+          reasons.push("The backend or output folder changed since this search.");
+
+        const currentByPath = new Map(catalogInventory.map((collection) => [collection.catalogPath, collection]));
+        const changedCollections = loadedDuplicateCollections.filter((previous) => {
+          const current = currentByPath.get(previous.catalogPath);
+          return !current || current.status !== "ready" || current.contentKey !== previous.contentKey;
+        });
+        if (changedCollections.length > 0) {
+          reasons.push(`Catalog contents changed or are no longer ready for ${changedCollections
+            .map(({ name }) => name).join(", ")}.`);
+        }
+
+        if (loadedDuplicateSetKey !== catalogSetKey && reasons.length === 0)
+          reasons.push("The selected collection or configuration identity changed.");
+
+        return { state: reasons.length === 0 ? "current" as const : "outdated" as const, reasons };
+      })()
+      : duplicateReport
+        ? { state: "current" as const, reasons: [] as string[] }
+        : null;
+  const duplicateReportOutdated = duplicateReportFreshness?.state === "outdated" ||
+    duplicateReportFreshness?.state === "unverified";
+  const duplicateReportMatchesSelection = !usesCatalogPicker ||
+    (!!catalogSetKey && loadedDuplicateSetKey === catalogSetKey &&
+      duplicateReportFreshness?.state === "current");
+  const resultCatalogPaths = new Set(loadedDuplicateCollections.map(({ catalogPath }) => catalogPath));
+  const duplicateInputsPending = catalogInventoryBlocked;
   const inventoryDetail = inventoryCurrent && inventoryProgress
     ? `${inventoryProgress.label || "Checking catalogs"}${inventoryProgress.detail ? ` — ${inventoryProgress.detail}` : ""}` +
       `${inventoryProgress.phase === "catalog.inventory.albums" ? " (current batch)" : ""}: ` +
@@ -604,7 +661,7 @@ export function App() {
     : "";
   const duplicateLoadingMessage = catalogInventoryLoading
     ? `Checking catalog readiness… ${inventoryDetail || "Large catalogs may take a while; no audio is rescanned."}`
-    : checkingDuplicateSession ? "Checking for a completed session…" : duplicatePreparation;
+    : duplicatePreparation;
   const inputPath = usesCatalogPicker ? selectedCatalogDirectories[0] ?? ""
     : usesCatalogInput ? duplicateCatalogPath : operationSourcePath;
   const reportPath = typeof options.reportPath === "string" ? options.reportPath : operationPaths.reportPath;
@@ -615,6 +672,41 @@ export function App() {
   function setInputPath(value: string) {
     if (usesCatalogInput) setCatalogInputPath(value);
     else setAudioInputPath(value);
+  }
+
+  function clearDuplicateResults() {
+    cancelDuplicatePreparation();
+    duplicateReportAvailableRef.current = false;
+    setDuplicateReportAvailable(false);
+    pendingFind.current = null;
+    duplicateSelector.current = null;
+    setDuplicateReport(null);
+    setLoadedDuplicateReportPath("");
+    setLoadedDuplicateSetKey("");
+    setLoadedDuplicateAt("");
+    setLoadedDuplicateCollections([]);
+    setLoadedDuplicateConfigRevision("");
+    setLoadedDuplicateCatalogContext("");
+    setSelectedDuplicatePaths([]);
+    setMovedAlbums([]);
+    setDuplicateAutoSelection(null);
+    setAutoSelectedDuplicatePaths([]);
+    setManuallyChangedDuplicatePaths([]);
+  }
+
+  function closeDuplicateResults() {
+    clearDuplicateResults();
+    setErrorMessage("");
+    void window.audioLibrary.closeDuplicateReport().catch((error: unknown) => {
+      setErrorMessage(`Could not unload the results: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+
+  function setCatalogSelected(catalogPath: string, checked: boolean) {
+    const paths = checked
+      ? [...selectedCatalogPaths.filter((path) => path !== catalogPath), catalogPath]
+      : selectedCatalogPaths.filter((path) => path !== catalogPath);
+    setSelectedCatalogPaths(paths);
   }
 
   useEffect(() => {
@@ -698,74 +790,12 @@ export function App() {
   }, [catalogSourcePath, outputDirectory, reportRevision]);
 
   useEffect(() => {
-    let active = true;
-    const identity = duplicateSessionIdentity;
-    const key = duplicateSessionLookupKey;
-    if (selectedOperation !== "duplicates" || !key) {
-      setDuplicateSessionLookup({ key: "", loading: false, session: null, message: "" });
-      return;
-    }
-    setDuplicateSessionLookup({ key, loading: true, session: null, message: "" });
-    void window.audioLibrary.getLastDuplicateSession(identity, usesCatalogPicker ? identity : undefined).then((session) => {
-      if (active) setDuplicateSessionLookup({ key, loading: false, session, message: "" });
-    }).catch((error: unknown) => {
-      if (active) setDuplicateSessionLookup({ key, loading: false, session: null,
-        message: `Could not read the last completed session: ${error instanceof Error ? error.message : String(error)}` });
-    });
-    return () => { active = false; };
-  }, [selectedOperation, duplicateSessionLookupKey]);
-
-  useEffect(() => {
-    if (selectedOperation !== "duplicates" || !usesCatalogPicker) return;
-    if (activeRequest && activeOperationRef.current === "duplicates") {
-      if (activeMovePathsRef.current.length > 0) return;
-      const cancellationTarget = catalogSetKey || "<no-selection>";
-      if (activeDuplicateSetKeyRef.current !== catalogSetKey &&
-          cancelRequestedForSetRef.current !== cancellationTarget) {
-        cancelRequestedForSetRef.current = cancellationTarget;
-        setRunMessage("Collection selection changed; stopping the previous match run…");
-        void window.audioLibrary.cancelOperation(activeRequest).catch((error: unknown) => {
-          setErrorMessage(`Could not stop the previous match run: ${
-            error instanceof Error ? error.message : String(error)}`);
-        });
-      }
-      return;
-    }
-    if (automaticDuplicatesPaused) return;
-    if (!catalogSetKey) return;
-    if (duplicateInputsPending || savedDuplicateProfile === undefined ||
-        duplicatePreparation) return;
-    if (runState === "running") return;
-    if (activeRequest || loadedDuplicateSetKey === catalogSetKey ||
-        requestedDuplicateSetKeyRef.current === catalogSetKey) return;
-    const timer = window.setTimeout(() => {
-      if (automaticDuplicatesPausedRef.current) return;
-      if (lastDuplicateSession && restoredDuplicateSetKeyRef.current !== catalogSetKey) {
-        restoredDuplicateSetKeyRef.current = catalogSetKey;
-        requestedDuplicateSetKeyRef.current = catalogSetKey;
-        void prepareDuplicateReport(
-          lastDuplicateSession.reportPath,
-          { profile: savedDuplicateProfile ?? null, setKey: catalogSetKey },
-          true,
-        );
-        return;
-      }
-      requestedDuplicateSetKeyRef.current = catalogSetKey;
-      void startOperation(true, selectedCatalogDirectories, catalogSetKey);
-    }, 500);
-    return () => window.clearTimeout(timer);
-  }, [selectedOperation, usesCatalogPicker, duplicateInputsPending, catalogSetKey,
-    checkingDuplicateSession, savedDuplicateProfile, duplicatePreparation, runState, activeRequest,
-    loadedDuplicateSetKey, lastDuplicateSession, selectedCatalogDirectories.join("\n"), automaticDuplicatesPaused]);
-
-  useEffect(() => {
     if (duplicatePreparationRef.current && pendingFind.current &&
-        (duplicatePreparationContextRef.current !== catalogContextKey ||
-          (!!pendingFind.current.setKey && pendingFind.current.setKey !== catalogSetKey))) {
+        duplicatePreparationContextRef.current !== catalogContextKey) {
       cancelDuplicatePreparation();
       pendingFind.current = null;
     }
-  }, [catalogSetKey, catalogContextKey]);
+  }, [catalogContextKey]);
 
   useEffect(() => {
     const unsubscribeEvent = window.audioLibrary.onOperationEvent(({ requestId, event, source }) => {
@@ -828,13 +858,13 @@ export function App() {
           setSelectedDuplicatePaths((current) => current.filter((album) => !moved.includes(album)));
           setAutoSelectedDuplicatePaths((current) => current.filter((album) => !moved.includes(album)));
           setManuallyChangedDuplicatePaths((current) => current.filter((album) => !moved.includes(album)));
-        } else if (activeReportPathRef.current && pendingFind.current) {
-          const find = pendingFind.current;
+        } else if (activeReportPathRef.current && activeFindContextRef.current &&
+            pendingFind.current === activeFindContextRef.current) {
+          const find = activeFindContextRef.current;
           void prepareDuplicateReport(activeReportPathRef.current, find);
         }
       }
       if (activeOperationRef.current === "duplicates") {
-        if (result.duplicateSessionError) setErrorMessage(result.duplicateSessionError);
         setReportRevision((current) => current + 1);
       }
       const duplicateNote = activeOperationRef.current !== "duplicates" ? ""
@@ -890,9 +920,9 @@ export function App() {
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
-      activeDuplicateSetKeyRef.current = "";
       activeResumeRef.current = null;
       activeReportPathRef.current = "";
+      activeFindContextRef.current = null;
       activeMovePathsRef.current = [];
       setActiveRequest("");
       setPauseAvailable(false);
@@ -915,9 +945,9 @@ export function App() {
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
-      activeDuplicateSetKeyRef.current = "";
       activeResumeRef.current = null;
       activeReportPathRef.current = "";
+      activeFindContextRef.current = null;
       activeMovePathsRef.current = [];
       setActiveRequest("");
       setPauseAvailable(false);
@@ -940,27 +970,20 @@ export function App() {
     flacOverrideResult]);
 
   useEffect(() => {
-    cancelDuplicatePreparation();
-    duplicateReportAvailableRef.current = false;
-    setDuplicateReportAvailable(false);
-    pendingFind.current = null;
-    duplicateSelector.current = null;
-    setDuplicateReport(null);
-    setLoadedDuplicateSetKey("");
-    requestedDuplicateSetKeyRef.current = "";
-    restoredDuplicateSetKeyRef.current = "";
-    setSelectedDuplicatePaths([]);
-    setMovedAlbums([]);
-    setDuplicateAutoSelection(null);
-    setAutoSelectedDuplicatePaths([]);
-    setManuallyChangedDuplicatePaths([]);
+    clearDuplicateResults();
   }, [duplicateCatalogPath, settings.backendPath, settings.configPath]);
 
   const isRunning = runState === "running" && activeRequest.length > 0;
-  useEffect(() => {
-    if (selectedOperation === "duplicates" && duplicateReport)
-      duplicateResultsRef.current?.scrollIntoView({ block: "start" });
-  }, [selectedOperation, duplicateReport]);
+  const duplicateSearchBusy = isRunning || !!duplicatePreparation;
+  const duplicateSearchState = duplicateReportFreshness?.state ?? (duplicateSearchBusy ? "searching" : "none");
+  const duplicateSearchDisabled = duplicateSearchBusy || duplicateInputsPending ||
+    (usesCatalogPicker && !catalogSetKey) || (!!reportPath.trim() && savedDuplicateProfile === undefined);
+  const duplicateSearchScope = usesCatalogPicker && selectedCatalogs.length > 0
+    ? ` (${selectedCatalogs.length} ${selectedCatalogs.length === 1 ? "collection" : "collections"})` : "";
+  const duplicateSearchAction = duplicateSearchState === "none" ? `Find duplicates${duplicateSearchScope}`
+    : duplicateSearchState === "outdated" || duplicateSearchState === "unverified" ? `Update results${duplicateSearchScope}`
+      : duplicateSearchState === "current" ? "Search again"
+        : "";
 
   useEffect(() => {
     if (!isRunning) return;
@@ -1301,11 +1324,9 @@ export function App() {
     await createDefaultBackendConfiguration();
   }
 
-  async function startOperation(
-    automaticDuplicateMatch = false,
-    catalogDirectories = usesCatalogPicker ? selectedCatalogDirectories : [],
-    setKey = usesCatalogPicker ? catalogSetKey : "",
-  ) {
+  async function startOperation() {
+    const catalogDirectories = usesCatalogPicker ? selectedCatalogDirectories : [];
+    const setKey = usesCatalogPicker ? catalogSetKey : "";
     if (selectedOperation === "duplicates" && duplicateInputsPending) return;
     const operationInput = selectedOperation === "duplicates" && catalogDirectories.length > 0
       ? catalogDirectories[0] : inputPath.trim();
@@ -1337,7 +1358,7 @@ export function App() {
       tagIssueResolutions, flacOverrideResult.overrides, catalogDirectories);
     const previewable = selectedOperation === "convert" || selectedOperation === "repair";
     const mode = previewable && !previewReady ? "preview" : "run";
-    if (!automaticDuplicateMatch && mode === "run" && isMutating(selectedOperation, parameters)) {
+    if (mode === "run" && isMutating(selectedOperation, parameters)) {
       const target = outputDirectory.trim() || "the configured output directory";
       const accepted = window.confirm(selectedOperation === "duplicates"
         ? `${metadata?.title}\n\nCatalog JSON: ${catalogDirectories.length > 0
@@ -1389,10 +1410,17 @@ export function App() {
     activeModeRef.current = mode;
     activeOperationRef.current = selectedOperation;
     activeResumeRef.current = null;
-    pendingFind.current = selectedOperation === "duplicates"
-      ? { profile: savedDuplicateProfile ?? null, setKey } : null;
-    activeDuplicateSetKeyRef.current = selectedOperation === "duplicates" ? setKey : "";
-    cancelRequestedForSetRef.current = "";
+    const submittedFindContext: DuplicateFindContext | null = selectedOperation === "duplicates"
+      ? {
+        profile: savedDuplicateProfile ?? null,
+        setKey,
+        collections: selectedCatalogs.map(({ catalogPath, name, sourcePath, contentKey }) =>
+          ({ catalogPath, name, sourcePath, contentKey })),
+        configRevision: configurationSnapshot?.revision ?? "",
+        catalogContext: catalogContextKey,
+      } : null;
+    activeFindContextRef.current = submittedFindContext;
+    pendingFind.current = submittedFindContext;
     activeReportPathRef.current = selectedOperation === "duplicates" &&
       typeof parameters.reportPath === "string" ? parameters.reportPath : "";
     activeMovePathsRef.current = [];
@@ -1403,7 +1431,6 @@ export function App() {
         operation: selectedOperation,
         mode,
         parameters,
-        ...(selectedOperation === "duplicates" && setKey ? { catalogSetKey: setKey } : {}),
         ...(usesConfiguredSources ? { inputPaths: selectedSources } : {}),
       });
     } catch (error) {
@@ -1412,6 +1439,7 @@ export function App() {
       activeModeRef.current = "run";
       activeOperationRef.current = null;
       activeResumeRef.current = null;
+      activeFindContextRef.current = null;
       setActiveRequest("");
       setRunState("failed");
       setRunMessage(message);
@@ -1429,19 +1457,6 @@ export function App() {
     }
   }
 
-  async function openDuplicateSession(session?: DuplicateSession) {
-    setErrorMessage("");
-    try {
-      const savedPath = session?.reportPath ?? await window.audioLibrary.openDuplicateReportPath();
-      if (!savedPath) return;
-      const find = { profile: savedDuplicateProfile ?? null,
-        setKey: session && usesCatalogPicker ? catalogSetKey : "" };
-      await prepareDuplicateReport(savedPath, find);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
-    }
-  }
-
   function cancelDuplicatePreparation() {
     duplicatePreparationRef.current?.abort();
     duplicatePreparationRef.current = null;
@@ -1450,17 +1465,11 @@ export function App() {
 
   async function prepareDuplicateReport(
     reportPath: string,
-    find: { profile: DuplicateSelectionProfile | null; setKey: string },
-    preserveExisting = false,
+    find: DuplicateFindContext,
   ) {
     cancelDuplicatePreparation();
     duplicateReportAvailableRef.current = false;
     setDuplicateReportAvailable(false);
-    if (!preserveExisting) {
-      setDuplicateReport(null);
-      setLoadedDuplicateReportPath("");
-      setLoadedDuplicateSetKey("");
-    }
     pendingFind.current = find;
     duplicatePreparationContextRef.current = catalogContextKey;
     const controller = new AbortController();
@@ -1478,7 +1487,7 @@ export function App() {
       const transfer = await window.audioLibrary.loadDuplicateReport(reportPath, requestId);
       controller.signal.removeEventListener("abort", cancelReader);
       controller.signal.throwIfAborted();
-      if (transfer.status !== "completed") throw new Error("This duplicate report did not complete. Start a fresh session.");
+      if (transfer.status !== "completed") throw new Error("This duplicate report did not complete. Run the search again from the status panel above.");
       const groups: DuplicateReviewGroup[] = [];
       while (groups.length < transfer.groupCount) {
         controller.signal.throwIfAborted();
@@ -1490,6 +1499,7 @@ export function App() {
         status: transfer.status,
         statistics: transfer.statistics,
         groups,
+        ...(transfer.context ? { context: transfer.context } : {}),
       };
       controller.signal.throwIfAborted();
       if (pendingFind.current !== find) return;
@@ -1498,6 +1508,10 @@ export function App() {
       setDuplicateReport(report);
       setLoadedDuplicateReportPath(reportPath);
       setLoadedDuplicateSetKey(find.setKey);
+      setLoadedDuplicateAt(new Date().toISOString());
+      setLoadedDuplicateCollections(find.collections);
+      setLoadedDuplicateConfigRevision(find.configRevision);
+      setLoadedDuplicateCatalogContext(find.catalogContext);
       setDuplicateAutoSelection(null);
       setAutoSelectedDuplicatePaths([]);
       setSelectedDuplicatePaths([]);
@@ -1514,10 +1528,9 @@ export function App() {
       setManuallyChangedDuplicatePaths([]);
     } catch (error) {
       if (!controller.signal.aborted) {
-        if (find.setKey) requestedDuplicateSetKeyRef.current = find.setKey;
         setErrorMessage(`Could not prepare duplicate results from ${reportPath}: ` +
           `${error instanceof Error ? error.message : String(error)}. ` +
-          "The report is kept on disk; try Open existing report or start a fresh session.");
+          "The report is kept on disk; run the search again from the status panel above.");
       }
     } finally {
       controller.signal.removeEventListener("abort", cancelReader);
@@ -1647,7 +1660,7 @@ export function App() {
       return;
     }
     const catalogDirectories = usesCatalogPicker ? selectedCatalogDirectories : [];
-    if (usesCatalogPicker && loadedDuplicateSetKey !== catalogSetKey) {
+    if (!duplicateReportMatchesSelection) {
       setErrorMessage("Wait for the duplicate results for the selected collections before moving albums.");
       return;
     }
@@ -1685,8 +1698,8 @@ export function App() {
     activeRequestRef.current = requestId;
     activeModeRef.current = "run";
     activeOperationRef.current = "duplicates";
-    activeDuplicateSetKeyRef.current = usesCatalogPicker ? loadedDuplicateSetKey : "";
     activeReportPathRef.current = "";
+    activeFindContextRef.current = null;
     pendingFind.current = null;
     activeMovePathsRef.current = [...albumPaths];
     activeMoveOutputRef.current = outputDirectory;
@@ -1709,6 +1722,7 @@ export function App() {
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
+      activeFindContextRef.current = null;
       activeReportPathRef.current = "";
       activeMovePathsRef.current = [];
       setActiveRequest("");
@@ -1785,6 +1799,7 @@ export function App() {
     setPendingResumeChanges(null);
     pendingFind.current = null;
     activeReportPathRef.current = "";
+    activeFindContextRef.current = null;
     activeMovePathsRef.current = [];
     setActiveRequest(requestId);
     try {
@@ -2284,53 +2299,55 @@ export function App() {
               </div>
               {selectedOperation === "duplicates" && (
                 <div className="duplicate-session">
+                  <section className={`duplicate-results-status duplicate-results-status--${duplicateSearchState}`}
+                    aria-label="Displayed results status" role="status">
+                    <div>
+                      <strong>
+                        {duplicateSearchState === "current" ? "Up to date"
+                          : duplicateSearchState === "outdated" ? "Out of date"
+                            : duplicateSearchState === "unverified" ? "Unable to verify"
+                              : duplicateSearchState === "checking" ? "Checking results"
+                                : duplicateSearchState === "searching" ? "Searching"
+                                  : "Not searched yet"}
+                      </strong>
+                      {duplicateSearchState === "current" && duplicateReport &&
+                        ` · Search results for ${loadedDuplicateCollections.length} collection(s). ` +
+                        `Searched ${reportDate(duplicateReport.context?.createdUtc ?? loadedDuplicateAt)}.`}
+                      {(duplicateSearchState === "outdated" || duplicateSearchState === "unverified") &&
+                        ` · ${duplicateReportFreshness?.reasons.join(" ")}`}
+                      {duplicateSearchState === "checking" &&
+                        " · Checking whether the displayed search still matches the current catalogs and selection."}
+                      {duplicateSearchState === "searching" &&
+                        " · Results appear here when the search finishes. Progress is shown at the top."}
+                      {duplicateSearchState === "none" && (usesCatalogPicker
+                        ? selectedCatalogs.length > 0
+                          ? " · Ready to search the selected collections."
+                          : " · Select one or more collections below, then find duplicates."
+                        : " · Choose the catalog folder below, then find duplicates.")}
+                    </div>
+                    {duplicateSearchAction && (
+                      <button className={duplicateSearchState === "current" && duplicateReportAvailable
+                        ? "quiet-button compact-button" : "primary-button compact-button"} type="button"
+                        title={duplicateSearchState === "current"
+                          ? "Runs the same search again and writes a new report. The displayed results already match the selection."
+                          : undefined}
+                        disabled={duplicateSearchDisabled}
+                        onClick={() => void startOperation()}>
+                        {duplicateSearchState === "none" && <DuplicateIcon name="search" />}
+                        {duplicateSearchAction}
+                      </button>
+                    )}
+                  </section>
                   {duplicateLoadingMessage && !duplicatePreparation &&
                     <p role="status">{duplicateLoadingMessage}</p>}
-                  {!automaticDuplicatesPaused && (catalogInventoryLoading || checkingDuplicateSession) &&
-                    <button className="quiet-button compact-button" type="button" onClick={() => {
-                      automaticDuplicatesPausedRef.current = true;
-                      setAutomaticDuplicatesPaused(true);
-                    }}>Skip automatic loading</button>}
-                  {automaticDuplicatesPaused && (
-                    <p role="status">
-                      Automatic loading and matching are paused.
-                      {duplicateInputsPending && " Catalog readiness and session checks must finish before continuing."}
-                      {" "}<button className="quiet-button compact-button" type="button" onClick={() => {
-                        requestedDuplicateSetKeyRef.current = "";
-                        restoredDuplicateSetKeyRef.current = "";
-                        automaticDuplicatesPausedRef.current = false;
-                        setAutomaticDuplicatesPaused(false);
-                      }}>Resume automatic loading</button>
-                    </p>
-                  )}
                   {inventoryCurrent && catalogInventoryMessage &&
                     <p className="inline-message" role="alert">{catalogInventoryMessage}</p>}
                   {!usesCatalogPicker && !catalogInventoryLoading &&
                     <button type="button" className="quiet-button compact-button"
+                      title="Re-reads the catalog folders in the output directory. It does not rescan music or change the displayed results."
                       onClick={() => void refreshCatalogInventory()}>
-                      Recheck catalog status
+                      Reload collection list
                     </button>}
-                  {duplicateSessionMessage && <p className="inline-message" role="alert">{duplicateSessionMessage}</p>}
-                  {lastDuplicateSession && (
-                    <div className="notice-line">
-                      <div>
-                        <strong>A completed duplicate session is available.</strong>
-                        <p>Completed {lastDuplicateSession.completedAt}. Open its saved results without rerunning the search,
-                          or start a fresh session below. Saved results are a snapshot; albums may have changed since then.</p>
-                        <p>{lastDuplicateSession.reportPath}</p>
-                        <button className="quiet-button" type="button"
-                          disabled={isRunning || duplicateInputsPending || !!duplicatePreparation || savedDuplicateProfile === undefined}
-                          onClick={() => void openDuplicateSession(lastDuplicateSession)}>
-                          Open last completed session
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  <button className="quiet-button" type="button"
-                    disabled={isRunning || duplicateInputsPending || !!duplicatePreparation || savedDuplicateProfile === undefined}
-                    onClick={() => void openDuplicateSession()}>
-                    Open existing report
-                  </button>
                 </div>
               )}
               {(usesConfiguredSources || (!usesCatalogInput && sourceLibraries.length > 0)) && (
@@ -2399,10 +2416,11 @@ export function App() {
               {usesCatalogPicker && (
                 <div className="configured-source-field">
                   <fieldset className="run-source-list catalog-picker" aria-describedby="catalog-picker-help"
-                    disabled={duplicateInputsPending || !!duplicatePreparation}>
+                    disabled={catalogInventoryBlocked}>
                     <legend>Preprocessed collections</legend>
                     <p id="catalog-picker-help">
-                      Select any ready collections to match. Collections still scanning or with incomplete catalogs
+                      Select the collections, then start the search from the status panel above.
+                      Changing checkboxes does not start or cancel a search. Collections still scanning or with incomplete catalogs
                       remain visible but cannot be selected.
                     </p>
                     {catalogInventory.length === 0 && !catalogInventoryLoading &&
@@ -2435,13 +2453,7 @@ export function App() {
                             <input type="checkbox" name="duplicate-catalog" value={collection.catalogPath}
                               checked={ready && selectedCatalogPaths.includes(collection.catalogPath)}
                               disabled={!ready}
-                              onChange={(event) => {
-                                const { checked } = event.target;
-                                setSelectedCatalogPaths((current) => checked
-                                  ? [...current.filter((value) => value !== collection.catalogPath),
-                                    collection.catalogPath]
-                                  : current.filter((value) => value !== collection.catalogPath));
-                              }} />
+                              onChange={(event) => setCatalogSelected(collection.catalogPath, event.target.checked)} />
                             <span className="run-source-details">
                               <strong title={name}>{name}</strong>
                               <span title={location}>{location}</span>
@@ -2452,6 +2464,8 @@ export function App() {
                               {ready ? `${collection.albumCount.toLocaleString()} albums` :
                                 orphan ? "Not configured" : collection.reason || collection.status}
                             </span>
+                            {resultCatalogPaths.has(collection.catalogPath) &&
+                              <span className="duplicate-result-collection-badge">In results</span>}
                           </label>
                           {orphan && (
                             <button type="button" className="quiet-button compact-button"
@@ -2465,12 +2479,16 @@ export function App() {
                       );
                     })}
                   </fieldset>
-                  <button type="button" className="quiet-button compact-button"
-                    disabled={catalogInventoryLoading}
-                    title="Re-reads which catalogs are ready. It does not rescan any music."
-                    onClick={() => void refreshCatalogInventory()}>
-                    Recheck catalog status
-                  </button>
+                  <div className="catalog-reload">
+                    <button type="button" className="quiet-button compact-button"
+                      disabled={catalogInventoryLoading}
+                      onClick={() => void refreshCatalogInventory()}>
+                      Reload collection list
+                    </button>
+                    <p className="catalog-reload-note">
+                      Re-reads the catalog folders in the output directory. It does not rescan music or change the displayed results.
+                    </p>
+                  </div>
                 </div>
               )}
               {!usesConfiguredSources && !usesCatalogPicker &&
@@ -2679,18 +2697,15 @@ export function App() {
                 <div className="notice-line"><span className="notice-mark">i</span> Imports update the library database transactionally; existing legacy databases are left untouched.</div>
               )}
               <div className="form-actions">
-                <button className="primary-button" disabled={isRunning || !!duplicatePreparation ||
-                  (usesConfiguredSources && selectedSources.length === 0) ||
-                  (selectedOperation === "duplicates" &&
-                    (duplicateInputsPending || (usesCatalogPicker && !catalogSetKey))) ||
-                  (selectedOperation === "duplicates" && !!reportPath.trim() && savedDuplicateProfile === undefined)}
-                  onClick={() => void startOperation()} type="button">
-                  {selectedOperation === "duplicates" && <DuplicateIcon name="search" />}
-                  {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair") && !previewReady
-                    ? "Preview operation"
-                    : selectedOperation === "duplicates" && lastDuplicateSession
-                      ? "Start a fresh session" : metadata?.verb ?? "Start operation"}
-                </button>
+                {selectedOperation !== "duplicates" && (
+                  <button className="primary-button" disabled={isRunning ||
+                    (usesConfiguredSources && selectedSources.length === 0)}
+                    onClick={() => void startOperation()} type="button">
+                    {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair") && !previewReady
+                      ? "Preview operation"
+                      : metadata?.verb ?? "Start operation"}
+                  </button>
+                )}
                 <span className="safety-note">
                   {selectedOperation === "duplicates"
                     ? reportPath.trim() ? "Find writes a report. It never moves albums."
@@ -2698,41 +2713,98 @@ export function App() {
                     : previewReady ? "Preview complete. The backend checks the plan again before writing." :
                     "The backend owns validation and file-safety checks."}
                 </span>
+                {selectedOperation === "duplicates" && duplicateReport && !isRunning && !duplicatePreparation && (
+                  <div className="duplicate-results-notice">
+                    <span role="status">
+                      {duplicateReportAvailable ? "Results available below" : "Previous results below"}
+                      {duplicateReportFreshness?.state === "outdated" ? " (out of date)"
+                        : duplicateReportFreshness?.state === "unverified" ? " (not verified)" : ""}
+                      {" · "}{duplicateReport.groups.length.toLocaleString()} duplicate{" "}
+                      {duplicateReport.groups.length === 1 ? "group" : "groups"}.
+                    </span>
+                    <button className="quiet-button compact-button" type="button" aria-controls="duplicate-results"
+                      onClick={() => {
+                        duplicateResultsRef.current?.scrollIntoView({ block: "start" });
+                        duplicateResultsRef.current?.focus({ preventScroll: true });
+                      }}>
+                      View results
+                    </button>
+                  </div>
+                )}
               </div>
             </section>
-            {selectedOperation === "duplicates" && duplicatePreparation && (
-              <div className="inline-message duplicate-preparation" role="status">
-                {duplicatePreparation}{" "}
-                <button type="button" className="quiet-button compact-button" onClick={() => {
-                  automaticDuplicatesPausedRef.current = true;
-                  setAutomaticDuplicatesPaused(true);
-                  if (pendingFind.current?.setKey) requestedDuplicateSetKeyRef.current = pendingFind.current.setKey;
-                  pendingFind.current = null;
-                  cancelDuplicatePreparation();
-                  setErrorMessage("");
-                }}>Stop loading</button>
-              </div>
-            )}
-            {selectedOperation === "duplicates" && duplicateReport && usesCatalogPicker &&
-              loadedDuplicateSetKey !== catalogSetKey && (
-                <p className="inline-message duplicate-preparation" role="status">
-                  {catalogSetKey
-                    ? automaticDuplicatesPaused
-                      ? "The displayed report does not match the selected collections."
-                      : "Updating matches for the selected collections. The previous report stays visible until the new report is ready."
-                    : "Select at least one ready collection to update matches. The previous report stays visible."}
-                  {" "}Moving albums is disabled until the displayed report matches the selection.
-                </p>
-              )}
-            {selectedOperation === "duplicates" && duplicateReport && (
-              <div ref={duplicateResultsRef}>
-                <p className="duplicate-result-path">Reviewing saved report: {loadedDuplicateReportPath}</p>
+            {selectedOperation === "duplicates" && (
+              <section ref={duplicateResultsRef} id="duplicate-results" aria-labelledby="duplicate-output-title"
+                tabIndex={-1} className={`duplicate-output${duplicateReport ? "" : " duplicate-output--empty"}`}>
+                <header className="duplicate-output-head">
+                  <div className="duplicate-output-title">
+                    <h2 id="duplicate-output-title">Results</h2>
+                    {duplicateReport && <p>
+                      {[
+                        `${duplicateReport.groups.length.toLocaleString()} duplicate ` +
+                          `${duplicateReport.groups.length === 1 ? "group" : "groups"}`,
+                        ...(() => {
+                          const count = duplicateReport.context?.collections.length ?? loadedDuplicateCollections.length;
+                          return count > 0 ? [`${count.toLocaleString()} ${count === 1 ? "collection" : "collections"}`] : [];
+                        })(),
+                        `searched ${reportDate(duplicateReport.context?.createdUtc ?? loadedDuplicateAt)}`,
+                      ].join(" · ")}
+                    </p>}
+                  </div>
+                  {duplicateReport && (
+                    <div className="duplicate-output-actions">
+                      <span className={`duplicate-output-chip duplicate-output-chip--${duplicateReportFreshness?.state ?? "current"}`}>
+                        {!duplicateReportAvailable ? "Unavailable"
+                          : duplicateReportFreshness?.state === "outdated" ? "Out of date"
+                            : duplicateReportFreshness?.state === "unverified" ? "Not verified"
+                              : duplicateReportFreshness?.state === "checking" ? "Checking"
+                                : "Up to date"}
+                      </span>
+                      <button type="button" className="quiet-button compact-button" disabled={isRunning}
+                        title="Unload these results from the window. The results file stays on disk."
+                        onClick={closeDuplicateResults}>
+                        Close results
+                      </button>
+                    </div>
+                  )}
+                </header>
+                <div className="duplicate-output-body">
+                  {duplicatePreparation && (
+                    <div className="inline-message duplicate-preparation" role="status">
+                      {duplicatePreparation}{" "}
+                      <button type="button" className="quiet-button compact-button" onClick={() => {
+                        pendingFind.current = null;
+                        cancelDuplicatePreparation();
+                        setErrorMessage("");
+                      }}>Stop loading</button>
+                    </div>
+                  )}
+                  {!duplicateReport && !duplicatePreparation && (
+                    <div className="duplicate-output-empty">
+                      <DuplicateIcon name={duplicateSearchState === "searching" ? "search" : "compare"} />
+                      <div>
+                        <strong>
+                          {duplicateSearchState === "searching" ? "Searching…" : "No results yet"}
+                        </strong>
+                        <p>
+                          {duplicateSearchState === "searching"
+                            ? "Duplicate groups will appear here when the search finishes. Progress is shown at the top."
+                            : "Set up the search above, then start it from the status panel. Duplicate groups " +
+                              "appear here. Searching only writes a report; no albums are moved."}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                  {duplicateReport && (
+              <div className={`duplicate-results${duplicateReportOutdated ? " duplicate-results-outdated" : ""}`}>
+                <DuplicateReportSummary report={duplicateReport} reportPath={loadedDuplicateReportPath} />
                 {!duplicateReportAvailable && <p role="status">
-                  This displayed report is unavailable. Reopen it to restore folder and move actions.
+                  This displayed report is unavailable. Run the search again from the status panel above to restore folder and move actions.
                 </p>}
                 <DuplicateGroups
-                  key={duplicateReportKey}
+                  key={`${duplicateReportKey}:${duplicateReportFreshness?.state ?? "unknown"}`}
                   report={duplicateReport}
+                  initiallyExpanded={!duplicateReportOutdated}
                   selected={selectedDuplicatePaths}
                   moved={movedAlbums}
                   autoSelected={autoSelectedDuplicatePaths}
@@ -2741,7 +2813,7 @@ export function App() {
                   profiles={duplicateSelectionProfiles?.profiles ?? []}
                   activeProfileId={activeDuplicateProfileId}
                   isRunning={isRunning || duplicateInputsPending || !!duplicatePreparation || !duplicateReportAvailable ||
-                    (usesCatalogPicker && loadedDuplicateSetKey !== catalogSetKey)}
+                    !duplicateReportMatchesSelection}
                   reportAvailable={duplicateReportAvailable}
                   outputDirectory={outputDirectory}
                   onSelect={setAlbumSelected}
@@ -2753,6 +2825,9 @@ export function App() {
                   onResetGroup={resetDuplicateGroup}
                 />
               </div>
+                  )}
+                </div>
+              </section>
             )}
           </div>
         )}

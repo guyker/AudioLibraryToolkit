@@ -39,7 +39,6 @@ function installBridge(profiles) {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
     getDuplicateSelectionProfiles: async () => profiles,
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
-    getLastDuplicateSession: async () => null,
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: (handler) => { logHandler = handler; return () => { logHandler = undefined; }; },
@@ -105,8 +104,9 @@ async function exercise(groupCount) {
   const alert = () => document.querySelector(".alert");
   await until(() => document.querySelector(".settings-page"), "start page");
   button("Find duplicates").click();
-  const find = await until(() => button("Find duplicate albums"), "Find screen");
-  await until(() => !find.disabled, "profile ready");
+  const find = () => [...document.querySelectorAll(".duplicate-results-status button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
+  await until(find, "Find screen");
+  await until(() => !find().disabled, "profile ready");
   await document.fonts.ready;
   await paint();
 
@@ -123,7 +123,7 @@ async function exercise(groupCount) {
     frameHandle = requestAnimationFrame(frame);
   };
   frameHandle = requestAnimationFrame(frame);
-  find.click();
+  find().click();
   await until(() => summaries().length === groupCount || alert(), "report rendered");
   if (alert()) {
     cancelAnimationFrame(frameHandle);

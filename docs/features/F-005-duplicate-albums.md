@@ -49,7 +49,8 @@ Split album fragments are validated and reassembled before matching; incomplete 
 inconsistent fragments fail the operation. Legacy batches without a manifest ID remain readable. With `--open` (CLI)
 or once for the current group in the menu, the folders are opened in the file manager. `--report <file>` writes a
 [version 1 JSON report](../schemas/duplicate-report-v1.schema.json) with statistics, aliases, groups, evidence and
-track pairings; an existing file is never overwritten.
+track pairings, plus a `context` block describing the compared collections (source folder, album/track counts,
+albums found in groups) and matcher settings; an existing file is never overwritten.
 Optional per-group `albumDetails` expose the same current metadata and a recursive folder inventory to report
 consumers: full scoped tag values, audio/file properties, missing/changed track flags and the original scan records
 for artwork descriptors, raw native tags and integrity/hash findings. Reports additionally probe nested CD/bonus
