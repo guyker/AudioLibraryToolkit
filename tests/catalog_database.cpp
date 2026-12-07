@@ -329,6 +329,40 @@ int main()
                 listedLibraries[0].albumCount == 2 && listedLibraries[0].fileCount == 2,
             "library inventory should expose committed run identity and counts");
 
+        const auto olderViewDatabase = database.parent_path() / "older-inventory-view.sqlite";
+        require(CatalogDatabase::Backup(database, olderViewDatabase, "auto"),
+            "the older inventory view fixture should retain the committed catalog");
+        writeSql(olderViewDatabase, R"sql(
+DROP VIEW library_status;
+CREATE VIEW library_status AS
+ SELECT l.library_uid,l.name,l.current_root,l.profile,l.scope_kind,l.lifecycle_state,l.generation,
+        r.status AS latest_full_run_status,r.committed_utc AS latest_full_run_utc,
+        r.album_count,r.file_count
+ FROM libraries l
+ LEFT JOIN catalog_runs r ON r.run_id=(
+   SELECT run_id FROM catalog_runs WHERE library_id=l.id AND scope_kind='full'
+   ORDER BY started_utc DESC,run_id DESC LIMIT 1
+ );
+)sql");
+        const auto olderViewBytes = readBytes(olderViewDatabase);
+        std::vector<CatalogLibraryInfo> olderViewLibraries;
+        require(CatalogDatabase::ListLibraries(olderViewDatabase, olderViewLibraries) &&
+                olderViewLibraries.size() == listedLibraries.size(),
+            "inventory must support an existing v3 view without a projected run ID");
+        for (std::size_t index = 0; index < listedLibraries.size(); ++index) {
+            const auto& expected = listedLibraries[index];
+            const auto& actual = olderViewLibraries[index];
+            require(actual.libraryUid == expected.libraryUid &&
+                    actual.generation == expected.generation &&
+                    actual.latestFullRunId == expected.latestFullRunId &&
+                    actual.latestFullRunStatus == expected.latestFullRunStatus &&
+                    actual.latestFullRunUtc == expected.latestFullRunUtc &&
+                    actual.albumCount == expected.albumCount && actual.fileCount == expected.fileCount,
+                "older views must retain the exact full-run identity, generation and counts");
+        }
+        require(readBytes(olderViewDatabase) == olderViewBytes,
+            "reading an older inventory view must not migrate or rewrite the catalog");
+
         DirectoryContentEntryList all;
         require(CatalogDatabase::ReadAlbums(database, {}, all),
             "shared catalog should be readable");

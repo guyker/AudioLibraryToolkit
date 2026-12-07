@@ -2057,9 +2057,14 @@ bool CatalogDatabase::ListLibraries(const std::filesystem::path& databasePath,
         execute(database.handle, "PRAGMA query_only=ON;");
         execute(database.handle, "BEGIN;");
         auto query = prepare(database.handle, R"sql(
-SELECT library_uid,name,current_root,profile,scope_kind,lifecycle_state,generation,
-       latest_full_run_id,latest_full_run_status,latest_full_run_utc,album_count,file_count
-FROM library_status ORDER BY name,library_uid;
+SELECT l.library_uid,l.name,l.current_root,l.profile,l.scope_kind,l.lifecycle_state,l.generation,
+       r.run_id,r.status,r.committed_utc,r.album_count,r.file_count
+FROM libraries l
+LEFT JOIN catalog_runs r ON r.run_id=(
+    SELECT run_id FROM catalog_runs WHERE library_id=l.id AND scope_kind='full'
+    ORDER BY started_utc DESC,run_id DESC LIMIT 1
+)
+ORDER BY l.name,l.library_uid;
 )sql");
         std::vector<CatalogLibraryInfo> result;
         for (;;) {

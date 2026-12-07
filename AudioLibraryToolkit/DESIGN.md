@@ -1012,6 +1012,9 @@ as usable audio metadata.
 `files.record_json` preserves the complete schema-v2 record; file identity is `(library_id, relative_path)`, where
 `library_id` is the stable configured library GUID.
 `schema_docs`, `enum_docs` and `catalog_meta` provide queryable descriptions, units, examples and AI interpretation hints.
+`CatalogDatabase::ListLibraries` reads library identity and the latest full run directly from `libraries` and
+`catalog_runs`, including for existing v3 catalogs whose `library_status` view does not project the run ID.
+Inventory remains read-only and does not recreate views or migrate the catalog.
 
 ## Threading and process lifetime
 

@@ -71,6 +71,8 @@ manifest. The initial projection is track records and tag values; album summarie
 - [ ] Catalog preview distinguishes estimated cache reuse and metadata rereads; Verify/Analyze estimate decode
       candidates and compressed input bytes with an uncertainty note, while full rescan estimates no cache reuse.
 - [ ] Duplicate menu reads the committed catalog by stable library ID and works without JSON exports.
+- [ ] Collection inventory returns full-run IDs and counts from existing v3 catalogs whose `library_status` view
+      omits the run-ID column, without modifying the database.
 - [ ] A complete run soft-removes files and albums absent from the successful catalog run.
 - [ ] Removals below or exactly at both thresholds publish without extra authorization; over-threshold publication is refused without it and leaves rows/run history unchanged.
 - [ ] CLI/worker mass removal fails closed without explicit authorization; an unreachable source cannot reconcile, even with authorization.
