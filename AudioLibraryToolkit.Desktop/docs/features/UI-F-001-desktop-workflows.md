@@ -80,7 +80,7 @@ because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
 Duplicate review is report-first. **Find duplicates** lists shared SQLite catalogs from the worker inventory.
 Every collection starts unchecked on the first visit, regardless of its configured active state.
-Unready collections stay visible but disabled. The user selects a ready set, then starts the search from the status panel, which always appears below
+The list defaults to **Ready only**; unready collections remain disabled when revealed. The user selects a ready set, then starts the search from the status panel, which always appears below
 the page heading: **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search
 again**, and out-of-date results offer **Update results (N collections)**. There is no separate bottom search button.
 Only that explicit action searches the selected library IDs, without rescanning audio.
@@ -94,7 +94,9 @@ Out-of-date explanations identify selection, catalog-content, settings or backen
 are dimmed and groups collapse by default. Collection rows mark catalogs included in the displayed search. The status
 panel action shows the collection count and becomes **Update results (N collections)** when the displayed search is stale.
 Workers without SQLite inventory support cannot search; there is no JSON-directory fallback.
-A **Show** filter narrows the list to ready or not-ready catalogs.
+Three visible availability buttons (**Ready only**, **Not ready**, **All collections**) show counts and the active
+choice, applying immediately without an extra confirmation. Filtering never clears selections or changes results;
+the summary shows the visible/total count. If no collection is ready, the list points to **Not ready** for details.
 **Reload collection list** re-reads the shared catalog to refresh readiness; it neither
 rescans audio nor changes or reloads the displayed results.
 Initial readiness checking is visible immediately. The picker shows a collection as Ready only after
@@ -262,7 +264,8 @@ rather than an invented cause.
       the report stays visible after a run and after a review copy.
 - [ ] Catalog inventory shows ready SQLite catalogs as selectable and other catalogs as disabled with a reason;
       all collections initially remain unchecked, including active ready ones.
-- [ ] The Show filter switches between all, ready and not-ready entries without changing catalog files.
+- [x] Ready only is the default; counted availability buttons apply immediately, preserve selections across filters
+      and navigation, and explain empty ready/not-ready views without changing catalog files or starting work.
 - [x] Collection selection changes do not search, cancel running work or clear previous groups; explicit Find sends
       only the final selected set. Empty selections disable Find and copies. Draft edits during a run do not change
       its submitted inputs or authorize copies against a different report.

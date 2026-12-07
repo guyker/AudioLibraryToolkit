@@ -351,7 +351,7 @@ export function App() {
   const [inventoryContext, setInventoryContext] = useState("");
   const [catalogInventoryMessage, setCatalogInventoryMessage] = useState("");
   const [selectedCatalogPaths, setSelectedCatalogPaths] = useState<string[]>([]);
-  const [catalogFilter, setCatalogFilter] = useState<"all" | "ready" | "unavailable">("all");
+  const [catalogFilter, setCatalogFilter] = useState<"all" | "ready" | "unavailable">("ready");
   const catalogSelectionContext = useRef("");
   const refreshingCatalogInventory = useRef<{ context: string; promise: Promise<void> } | null>(null);
   const inventoryRequestVersion = useRef(0);
@@ -579,6 +579,11 @@ export function App() {
     collection.status === "ready" && selectedCatalogPaths.includes(collection.libraryId));
   const selectedCatalogIds = selectedCatalogs.map(catalogSelectionKey);
   const readyCatalogCount = catalogInventory.filter((collection) => collection.status === "ready").length;
+  const catalogFilterOptions = [
+    { value: "ready", label: "Ready only", count: readyCatalogCount },
+    { value: "unavailable", label: "Not ready", count: catalogInventory.length - readyCatalogCount },
+    { value: "all", label: "All collections", count: catalogInventory.length },
+  ] as const;
   const visibleCatalogs = catalogInventory.filter((collection) => catalogFilter === "all" ||
     (catalogFilter === "ready") === (collection.status === "ready"));
   const catalogSetKey = selectedCatalogs.length > 0
@@ -2420,26 +2425,32 @@ export function App() {
                     <legend>Preprocessed collections</legend>
                     <p id="catalog-picker-help">
                       Select the collections, then start the search from the status panel above.
-                      Changing checkboxes does not start or cancel a search. Collections still scanning or with incomplete catalogs
-                      remain visible but cannot be selected.
+                      Changing checkboxes does not start or cancel a search. Only ready collections can be selected;
+                      choose Not ready to see why other collections are unavailable.
                     </p>
                     {catalogInventory.length === 0 && !catalogInventoryLoading &&
                       <p>No catalog collections are available yet. Catalog a library first.</p>}
                     {catalogInventory.length > 0 && (
-                      <label className="catalog-picker-filter">
-                        Show
-                        <select value={catalogFilter}
-                          onChange={(event) => setCatalogFilter(event.target.value as typeof catalogFilter)}>
-                          <option value="all">All collections ({catalogInventory.length})</option>
-                          <option value="ready">Ready only ({readyCatalogCount})</option>
-                          <option value="unavailable">
-                            Not ready ({catalogInventory.length - readyCatalogCount})
-                          </option>
-                        </select>
-                      </label>
+                      <>
+                        <div className="catalog-picker-filter" role="group" aria-label="Collection availability">
+                          {catalogFilterOptions.map((filter) => (
+                            <button type="button" className="catalog-filter-button" key={filter.value}
+                              aria-pressed={catalogFilter === filter.value}
+                              onClick={() => setCatalogFilter(filter.value)}>
+                              {filter.label} <span>({filter.count.toLocaleString()})</span>
+                            </button>
+                          ))}
+                        </div>
+                        <p className="catalog-filter-summary" role="status">
+                          Showing {visibleCatalogs.length.toLocaleString()} of {catalogInventory.length.toLocaleString()} collections.
+                          {" "}Filters apply immediately and keep your selections.
+                        </p>
+                      </>
                     )}
                     {visibleCatalogs.length === 0 && catalogInventory.length > 0 &&
-                      <p>No collections match this filter.</p>}
+                      <p>{catalogFilter === "ready"
+                        ? "No collections are ready yet. Choose Not ready to see what needs attention."
+                        : "All collections are ready."}</p>}
                     {visibleCatalogs.map((collection, index) => {
                       const ready = collection.status === "ready";
                       const name = collection.name || collection.sourcePath || "Unnamed collection";

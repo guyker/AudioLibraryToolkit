@@ -50,7 +50,9 @@ raw tags, findings, integrity decoding or signal measurements per run; identity,
 tags and structure remain required. JSON and byte-exact native FLAC metadata are optional exports, not prerequisites.
 **Find duplicates** lists committed libraries and sends their
 stable IDs to the worker; it does not open SQLite or read catalog exports directly.
-On first opening the page, every collection is unchecked. Choose the collections to compare, then click
+On first opening the page, **Ready only** is selected and every collection is unchecked. The **Ready only**,
+**Not ready** and **All collections** buttons show counts and filter immediately without clearing selections.
+Choose the collections to compare, then click
 **Find duplicates (N collections)** in the **Not searched yet** status panel; afterwards the same panel offers
 **Search again** or **Update results**. Checkbox changes do not start or cancel searches, even while a search is running.
 Choices are retained when navigating away and back. Removing the last choice keeps the prior results visible

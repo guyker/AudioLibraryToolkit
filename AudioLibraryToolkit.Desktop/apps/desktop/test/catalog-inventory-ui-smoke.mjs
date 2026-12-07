@@ -56,6 +56,8 @@ async function exercise() {
   const find = () => [...document.querySelectorAll(".duplicate-results-status button")]
     .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
   const checks = () => [...document.querySelectorAll('input[name="duplicate-catalog"]')];
+  const filter = (label) => [...document.querySelectorAll(".catalog-picker-filter button")]
+    .find((item) => item.textContent.trim().startsWith(label));
   const catalogPath = () => document.querySelector('input[placeholder="Path to generated catalog JSON"]');
   const report = () => document.querySelector(".duplicate-review");
   const resultPath = () => document.querySelector(".duplicate-results-file")?.dataset.reportPath;
@@ -123,9 +125,31 @@ async function exercise() {
   button("Reload collection list").click();
   await until(() => window.inventoryRequests.length === 4, "inventory recovery");
   window.inventoryRequests[3].resolve(inventory);
-  await until(() => checks().length === 3, "ready inventory");
-  check(checks().every((item) => !item.checked) && checks()[2].disabled && find().disabled,
-    "All catalogs start unchecked; incomplete catalogs stay disabled");
+  await until(() => checks().length === 2, "ready inventory");
+  check(checks().every((item) => !item.checked && !item.disabled) && find().disabled &&
+    filter("Ready only").getAttribute("aria-pressed") === "true" &&
+    filter("Ready only").textContent.includes("(2)") &&
+    filter("Not ready").textContent.includes("(1)") &&
+    filter("All collections").textContent.includes("(3)") &&
+    document.querySelector(".catalog-filter-summary").textContent.includes("Showing 2 of 3"),
+    "Ready only is the visible default with accurate availability counts; collections start unchecked");
+  const availability = document.querySelector(".catalog-picker-filter");
+  check(availability.scrollWidth <= availability.clientWidth + 1 &&
+    getComputedStyle(filter("Ready only")).borderColor !== getComputedStyle(filter("Not ready")).borderColor,
+    "Availability buttons fit the workbench and visibly distinguish the active choice");
+  filter("Not ready").focus();
+  check(document.activeElement === filter("Not ready"), "Availability filters are keyboard-focusable");
+  filter("Not ready").click();
+  await until(() => checks().length === 1 && checks()[0].disabled, "not-ready filter");
+  check(filter("Not ready").getAttribute("aria-pressed") === "true" &&
+    document.querySelector(".catalog-filter-summary").textContent.includes("Showing 1 of 3"),
+    "Not ready applies immediately and retains the unavailable reason");
+  filter("All collections").click();
+  await until(() => checks().length === 3, "all collections filter");
+  check(checks().every((item) => !item.checked) && checks()[2].disabled,
+    "All collections reveals unready catalogs without enabling them");
+  filter("Ready only").click();
+  await until(() => checks().length === 2, "return to ready collections");
   check(document.querySelector(".duplicate-results-status--none")?.textContent.includes("Not searched yet") &&
     find().textContent.trim() === "Find duplicates" && !document.querySelector(".form-actions .primary-button"),
     "Before any search the status panel owns the only search action");
@@ -139,6 +163,17 @@ async function exercise() {
   await idle();
   check(!find().disabled && window.findRequests.length === 0 && window.reportRequests.length === 0,
     "Repeated checkbox changes must not search or load reports");
+  filter("Not ready").click();
+  await until(() => checks().length === 1, "hide selected ready collections");
+  check(!find().disabled && find().textContent.includes("(2 collections)"),
+    "Hiding ready collections keeps them selected for the next search");
+  filter("All collections").click();
+  await until(() => checks().length === 3, "show retained selections");
+  check(checks()[0].checked && checks()[1].checked && !checks()[2].checked &&
+    window.findRequests.length === 0 && window.reportRequests.length === 0,
+    "Availability filters change visibility only, without selection loss or automatic work");
+  filter("Ready only").click();
+  await until(() => checks().length === 2, "restore ready filter");
   checks()[1].click();
   await settle();
   find().click();
@@ -244,7 +279,7 @@ async function exercise() {
   check(!document.querySelector(".duplicate-session").textContent.includes("Old connection") &&
     !catalogPath() && find().disabled && !report(), "Old responses cannot overwrite new connection state");
   window.inventoryRequests[6].resolve(inventory);
-  await until(() => checks().length === 3 && !checks()[0].disabled, "new inventory");
+  await until(() => checks().length === 2 && !checks()[0].disabled, "new inventory");
   check(checks().every((item) => !item.checked), "New connection starts unchecked");
   checks()[0].click();
   await settle();
@@ -320,8 +355,31 @@ async function exercise() {
   await until(() => window.inventoryRequests.length === 8, "closed results navigation check");
   window.inventoryRequests[7].resolve(inventory);
   await until(() => !find().disabled, "closed results navigation ready");
-  check(!report() && window.findRequests.length === 7 && window.reportRequests.length === 7,
-    "Closed results cannot be restored by navigation or catalog refresh");
+  check(!report() && window.findRequests.length === 7 && window.reportRequests.length === 7 &&
+    filter("Ready only").getAttribute("aria-pressed") === "true",
+    "Navigation preserves the availability filter without restoring closed results");
+
+  button("Reload collection list").click();
+  await until(() => window.inventoryRequests.length === 9, "all-ready inventory");
+  window.inventoryRequests[8].resolve({ supported: true, collections: [ready, readyB] });
+  await until(() => !find().disabled, "all-ready inventory complete");
+  filter("Not ready").click();
+  await until(() => checks().length === 0 && document.body.textContent.includes("All collections are ready."),
+    "empty not-ready filter");
+  check(!find().disabled, "An empty filtered view does not clear selected ready inputs");
+  button("Reload collection list").click();
+  await until(() => window.inventoryRequests.length === 10, "unready inventory");
+  window.inventoryRequests[9].resolve({ supported: true, collections: [unavailable] });
+  await until(() => checks().length === 1 && checks()[0].disabled, "filter retained on inventory refresh");
+  check(filter("Not ready").getAttribute("aria-pressed") === "true",
+    "Inventory refresh retains the chosen filter");
+  filter("Ready only").click();
+  await until(() => checks().length === 0 &&
+    document.body.textContent.includes("Choose Not ready to see what needs attention."),
+    "empty ready filter");
+  check(find().disabled && filter("Ready only").textContent.includes("(0)") &&
+    window.findRequests.length === 7 && window.reportRequests.length === 7,
+    "Unready inventory stays unselectable and availability changes never start work");
 }
 
 const scratch = fileURLToPath(new URL("../build/catalog-inventory-fixture", import.meta.url));

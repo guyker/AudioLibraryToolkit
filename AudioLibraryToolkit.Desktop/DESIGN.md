@@ -110,7 +110,11 @@ collections by stable library ID. Unready entries are visible but disabled; ther
 All collections start unchecked when the app first opens Find;
 configuration activity does not select duplicate inputs. Choices are private to the current Desktop connection
 and survive navigation and inventory rechecks; newly discovered collections remain unchecked.
-A Show filter limits the list to all, ready, or not-ready entries and shows each collection's source.
+The collection availability filter defaults to **Ready only**. Three visible buttons (**Ready only**, **Not ready**,
+**All collections**) show their counts and apply immediately; the pressed state identifies the active filter.
+Filtering changes visibility only, retaining checked collections and displayed results without launching work.
+The list reports how many collections are shown and shows each collection's source. Unready collections remain
+disabled when revealed; an empty ready view directs users to **Not ready** for the reason.
 **Reload collection list** re-runs only the inventory; it never rescans audio and does not affect displayed results.
 Collection checkboxes edit the next search's inputs only. The always-visible status panel owns the only search action:
 **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search again** (primary when the
