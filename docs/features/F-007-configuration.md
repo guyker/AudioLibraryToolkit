@@ -218,6 +218,8 @@ An invalid or newer file is not downgraded. Normal startup does not migrate file
 - [ ] `MetadataSidecars` config comments load; omitting its target policies defaults both to `disabled`.
 - [ ] `MetadataSidecars.Format: "xml"` is rejected; `--no-metadata-sidecar` fails when the target policy is
       `required` and succeeds without a sidecar when it is `optional`.
+- [ ] `--metadata-sidecar json` writes JSON sidecars under a `disabled` policy without changing the config file;
+      `--metadata-sidecar none` fails under `required`; combining it with `--no-metadata-sidecar` is rejected.
 - [ ] `mediaName` containing a path separator is rejected by scan/import.
 - [x] Worker reads/validation of a missing config do not create a file; explicit save creates it from built-in defaults
       without a backup, while `initializeDefaultConfig` uses the shipped template when valid and refuses overwrite.

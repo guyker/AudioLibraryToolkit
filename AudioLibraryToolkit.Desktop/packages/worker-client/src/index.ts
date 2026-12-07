@@ -230,6 +230,8 @@ export interface WorkerOperationParameters {
   preset?: string;
   maxArtworkSize?: number;
   noMetadataSidecar?: boolean;
+  /** Per-run sidecar format; overrides MetadataSidecars except that "none" is rejected when the policy is required. */
+  metadataSidecar?: "none" | "binary" | "json";
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;
   fullRescan?: boolean;
   profile?: "standard" | "verify" | "analyze";

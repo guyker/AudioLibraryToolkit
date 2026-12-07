@@ -525,7 +525,9 @@ Sidecars are configured in `config.json`:
 `Format` is `binary` (`.flac-metadata`) or `json` (`.flac-metadata.json`: readable tags/streams/chapters in the
 scan-JSON shape plus the exact archive as Base64; only the archive is verified). Each target policy is
 `disabled` (never written), `optional` (written by default; the menu asks, CLI `--no-metadata-sidecar` turns it off)
-or `required` (always written; `--no-metadata-sidecar` is an error); both default to `disabled`. The sample
+or `required` (always written; `--no-metadata-sidecar` is an error); both default to `disabled`.
+`convert --metadata-sidecar none|binary|json` chooses the sidecar for one run regardless of the policy and
+`Format`, except that `none` is an error under `required`; the configuration file is not changed. The sample
 `config.json` uses `//` comments, accepted by the config loader, to explain these choices. Without a sidecar,
 metadata the output cannot carry (application blocks, repeated tags, unsupported pictures, etc.) stops the
 conversion instead of being lost, unless a tag-issue choice for MP3 (see FLAC to MP3) explicitly discards it.

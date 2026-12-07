@@ -316,6 +316,20 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             !getBool(params, "update", options.conversion.updateExisting, error) ||
             !getBool(params, "noMetadataSidecar", options.noMetadataSidecar, error) ||
             !parseTagIssueResolutions(params, options.conversion, error)) return false;
+        if (params.HasMember("metadataSidecar")) {
+            std::string format;
+            MetadataSidecarFormat parsed{};
+            if (!getString(params, "metadataSidecar", format, true, error) ||
+                !ParseMetadataSidecarFormat(format, parsed)) {
+                if (error.empty()) error = "metadataSidecar must be 'none', 'binary' or 'json'.";
+                return false;
+            }
+            if (options.noMetadataSidecar && parsed != MetadataSidecarFormat::None) {
+                error = "noMetadataSidecar cannot be combined with metadataSidecar '" + format + "'.";
+                return false;
+            }
+            options.metadataSidecar = parsed;
+        }
         if (params.HasMember("unverifiedOutputPolicy")) {
             std::string policyName;
             if (!getString(params, "unverifiedOutputPolicy", policyName, true, error) ||

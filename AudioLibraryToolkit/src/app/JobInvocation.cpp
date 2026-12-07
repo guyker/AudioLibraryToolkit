@@ -55,6 +55,7 @@ void writeConversion(JsonWriter& writer, const CommandLineOptions& options)
             UpdateUnverifiedOutputPolicyName(conversion.updateUnverifiedOutputPolicy));
     }
     writer.Key("noMetadataSidecar"); writer.Bool(options.noMetadataSidecar);
+    if (options.metadataSidecar) writeString(writer, "metadataSidecar", MetadataSidecarFormatKey(*options.metadataSidecar));
     bool resolutions = false;
     for (const auto kind : Mp3TagIssues::AllKinds) {
         const auto* action = tagActionName(conversion.tagIssues.Get(kind));

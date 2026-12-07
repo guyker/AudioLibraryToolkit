@@ -97,6 +97,15 @@ struct MetadataSidecarSettings
 			return Format;
 		}
 	}
+
+	// A per-run choice overrides the policy, except that a required sidecar cannot be turned off.
+	std::optional<MetadataSidecarFormat> Resolve(AudioTarget target,
+		std::optional<MetadataSidecarFormat> requested, std::string& errorMessage) const
+	{
+		if (!requested) return Resolve(target, false, errorMessage);
+		if (*requested == MetadataSidecarFormat::None) return Resolve(target, true, errorMessage);
+		return requested;
+	}
 };
 
 struct MediaDirectoryElement

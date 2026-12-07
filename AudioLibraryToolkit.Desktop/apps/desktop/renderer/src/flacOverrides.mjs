@@ -3,8 +3,8 @@ import { configurationSections, fieldLabel } from "./configurationFields.mjs";
 
 const prefix = "Tools.FFmpeg.Flac.";
 
-// The FLAC settings a conversion run may override, grouped like the settings tabs. Sidecars are one switch on
-// the form itself, so they have no section here.
+// The FLAC settings a conversion run may override, grouped like the settings tabs. Sidecars are one per-run choice
+// on the form itself (metadataSidecar.mjs), so they have no section here.
 export const flacSessionSections = [
   ...configurationSections["FLAC output"].filter((section) => section.keys.length > 0),
   configurationSections.FFmpeg.find((section) => section.title === "FLAC resampler"),

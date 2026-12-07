@@ -16,7 +16,7 @@ checks, collision handling, and output safety rules remain authoritative.
 
 | Operation | Required parameters | Optional parameters |
 |---|---|---|
-| `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `unverifiedOutputPolicy` (`rebuild` or `keep`, update only), `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
+| `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `unverifiedOutputPolicy` (`rebuild` or `keep`, update only), `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `metadataSidecar` (`none`, `binary` or `json`; run-only, overrides `MetadataSidecars` except that `none` is rejected under `required`; not combinable with `noMetadataSidecar: true`), `tagIssueResolutions`, `outputDirectory`, `configPath` |
 | `catalog` | `inputPath` (configured library ID or directory) | `fullRescan`, `profile` (`standard`, `verify`, `analyze`), `groupOverrides` (optional extraction-group booleans), `exportJson`, `archiveFlacMetadata`, `allowMassRemoval`, `outputDirectory`, `configPath` |
 | `duplicates` | `libraryIds` (non-empty array of committed library IDs) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
 | `trackDuplicates` | `libraryIds` (non-empty array of committed library IDs), `reportPath` | `configPath` |

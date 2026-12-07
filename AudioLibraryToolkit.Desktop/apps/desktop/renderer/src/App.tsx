@@ -37,6 +37,7 @@ import {
 import {
   buildFlacOverrides, describeFlacOverrides, flacSessionSections, flacSessionText, flacSessionValue,
 } from "./flacOverrides.mjs";
+import { describeSidecar, sidecarChoices, sidecarParameter } from "./metadataSidecar.mjs";
 import {
   duplicateFindParameters,
   duplicateCopyParameters,
@@ -246,6 +247,7 @@ function operationParameters(
   flacOverrides: Record<string, unknown> = {},
   libraryIds: string[] = [],
   catalogGroupOverrides: Partial<Record<"rawTags" | "findings" | "integrity" | "signal", boolean>> = {},
+  metadataSidecar: { metadataSidecar?: "none" | "binary" | "json" } = {},
 ): WorkerOperationParameters {
   const output = outputDirectory ? { outputDirectory } : {};
   switch (screen) {
@@ -271,7 +273,7 @@ function operationParameters(
         jobs: Number(options.convertJobs),
         continueOnError: options.continueOnError === true,
         playlists: options.playlists === true,
-        noMetadataSidecar: options.noMetadataSidecar === true,
+        ...metadataSidecar,
       };
     case "catalog":
       return {
@@ -1105,6 +1107,7 @@ export function App() {
     setFlacSessionJson({});
     setOptions((current) => ({ ...current,
       ...configuredConvertDefaults(configuration),
+      metadataSidecar: "",
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
       ...(typeof continueOnError === "boolean" ? { continueOnError } : {}),
       ...(typeof playlists === "boolean" ? { playlists } : {}),
@@ -1356,7 +1359,8 @@ export function App() {
     }
     const parameters = operationParameters(
       selectedOperation, operationInput, outputOverride, { ...options, reportPath: duplicateReportPath },
-      tagIssueResolutions, flacOverrideResult.overrides, selectedCatalogIds, catalogGroupOverrides);
+      tagIssueResolutions, flacOverrideResult.overrides, selectedCatalogIds, catalogGroupOverrides,
+      sidecarParameter(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? "")));
     const previewable = selectedOperation === "convert" || selectedOperation === "repair";
     const mode = previewable && !previewReady ? "preview" : "run";
     if (mode === "run" && isMutating(selectedOperation, parameters)) {
@@ -1376,6 +1380,7 @@ export function App() {
             ? `Existing output files: ${options.existingOutput === "update" ? "update (keep current, convert new and changed)" : options.existingOutput === "replace" ? "replace all" : "stop before writing"}\n` +
               `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n` +
               `Folder playlists: ${options.playlists === true ? "write .m3u8" : "none"}\n` +
+              `${describeSidecar(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? ""))}\n` +
               (isLossyTarget(options.target) ? `Lossy sources: ${options.lossySources === "copy" ? "copy unchanged" : options.lossySources === "transcode" ? `transcode (${targetNames[options.target as ConvertTarget]} sources copied)` : "skip"}\n` : "") +
               (options.target === "opus" || options.target === "aac" ? `Bitrate: ${options.target === "opus" ? options.opusBitrate : options.aacBitrate} kbit/s\n` : "") +
               (isLossyTarget(options.target) ? `ReplayGain: ${options.replayGain === "album" ? "track and album tags" : options.replayGain === "track" ? "track tags" : "off (source tags copied)"}\n` : "") +
@@ -2596,7 +2601,21 @@ export function App() {
                   </label>
                   <CheckField label="Continue after a failed file" checked={options.continueOnError === true} onChange={(value) => setOption("continueOnError", value)} />
                   <CheckField label="Write a playlist (.m3u8) in each album folder" checked={options.playlists === true} onChange={(value) => setOption("playlists", value)} />
-                  <CheckField label="Disable optional metadata sidecars" checked={options.noMetadataSidecar === true} onChange={(value) => setOption("noMetadataSidecar", value)} />
+                  {(() => {
+                    const sidecar = sidecarChoices(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? ""));
+                    return (
+                      <div className="field">
+                        <FieldHeading id="convert-sidecar" htmlFor="convert-sidecar-select" label="Metadata sidecars"
+                          help={"A sidecar file next to each output keeps the original FLAC metadata of files converted from FLAC sources. " +
+                            "This choice applies to this run only; Settings are not changed." +
+                            (sidecar.configured?.policy === "required" ? " Settings require sidecars for this format, so they cannot be turned off here." : "")} />
+                        <select id="convert-sidecar-select" value={sidecar.value} disabled={!sidecar.configured}
+                          onChange={(event) => setOption("metadataSidecar", event.target.value)}>
+                          {sidecar.options.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
+                        </select>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
               {selectedOperation === "convert" && options.target === "flac" && configurationSnapshot && (

@@ -79,6 +79,24 @@ inline const char* AudioTargetEncoder(AudioTarget target)
 // Effective sidecar format for one conversion run, resolved from MetadataSidecars settings.
 enum class MetadataSidecarFormat { None, Binary, Json };
 
+inline bool ParseMetadataSidecarFormat(std::string_view text, MetadataSidecarFormat& format)
+{
+    if (text == "none") format = MetadataSidecarFormat::None;
+    else if (text == "binary") format = MetadataSidecarFormat::Binary;
+    else if (text == "json") format = MetadataSidecarFormat::Json;
+    else return false;
+    return true;
+}
+
+inline const char* MetadataSidecarFormatKey(MetadataSidecarFormat format)
+{
+    switch (format) {
+    case MetadataSidecarFormat::Binary: return "binary";
+    case MetadataSidecarFormat::Json: return "json";
+    default: return "none";
+    }
+}
+
 enum class UpdateUnverifiedOutputPolicy { Unspecified, Rebuild, Keep };
 
 inline bool ParseUpdateUnverifiedOutputPolicy(std::string_view text,

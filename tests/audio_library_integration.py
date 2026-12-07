@@ -3231,6 +3231,23 @@ class ConversionTests(unittest.TestCase):
         self.convert("--overwrite", target="flac", config=config)
         self.assertTrue(Path(str(target) + ".flac-metadata").exists())
 
+    def test_metadata_sidecar_run_choice_overrides_policy(self):
+        self.track.write_bytes(self.plain)
+        self.original_hash = hashlib.sha256(self.plain).digest()
+        result = self.convert("--metadata-sidecar", "none", target="flac", success=False)
+        self.assertIn("required", result.stdout + result.stderr)
+        self.assertFalse(self.destination("flac").exists())
+        result = self.convert("--metadata-sidecar", "json", "--no-metadata-sidecar", target="flac", success=False)
+        self.assertFalse(self.destination("flac").exists())
+        config = self.sidecar_config(ConvertToFlac="disabled")
+        before = config.read_bytes()
+        self.convert("--metadata-sidecar", "json", target="flac", config=config)
+        target = self.destination("flac") / self.track.name
+        self.assertTrue(target.exists())
+        self.assertTrue(Path(str(target) + ".flac-metadata.json").exists())
+        self.assertEqual(self.audit(target.parent)["metadataSidecars"], "json")
+        self.assertEqual(config.read_bytes(), before)
+
     def test_invalid_sidecar_setting_is_rejected(self):
         config = self.sidecar_config(Format="xml")
         result = self.convert(config=config, success=False)

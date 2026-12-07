@@ -494,12 +494,22 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 spdlog::info("Conversion preset '{}' ({}).", preset->Name, AudioTargetKey(preset->Target));
             }
             std::string sidecarError;
-            const auto sidecarFormat = settings->MetadataSidecars.Resolve(
-                conversion.target, options.noMetadataSidecar, sidecarError);
+            if (options.noMetadataSidecar && options.metadataSidecar &&
+                *options.metadataSidecar != MetadataSidecarFormat::None) {
+                return configurationFailure(
+                    "Configuration error: noMetadataSidecar cannot be combined with a metadata sidecar format.");
+            }
+            const auto sidecarFormat = settings->MetadataSidecars.Resolve(conversion.target,
+                options.metadataSidecar ? options.metadataSidecar
+                    : options.noMetadataSidecar ? std::optional(MetadataSidecarFormat::None) : std::nullopt,
+                sidecarError);
             if (!sidecarFormat) {
                 return configurationFailure("Configuration error: " + sidecarError);
             }
             conversion.sidecarFormat = *sidecarFormat;
+            spdlog::info("Metadata sidecars: {} ({}).", MetadataSidecarFormatKey(*sidecarFormat),
+                options.metadataSidecar ? "this run only" : options.noMetadataSidecar ? "turned off for this run"
+                    : "from configuration");
             if (options.preview) {
                 FolderConversionPlan plan;
                 if (FolderConvert::PrepareConversion(
@@ -517,7 +527,10 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                     << "  Directories planned: " << plan.directories.size() << '\n'
                     << "  Unchanged audio skipped: " << plan.skippedAudio.size() << '\n'
                     << "  Parallel jobs: " << plan.workers << '\n'
-                    << "  On file failure: " << (plan.continueOnError ? "record and continue" : "stop") << '\n';
+                    << "  On file failure: " << (plan.continueOnError ? "record and continue" : "stop") << '\n'
+                    << "  Metadata sidecars: " << MetadataSidecarFormatKey(conversion.sidecarFormat)
+                    << (options.metadataSidecar || options.noMetadataSidecar ? " (this run only)" : " (configuration)")
+                    << '\n';
                 if (plan.update) {
                     std::cout << "  Up to date (kept): " << plan.upToDateAudio.size() << " audio, "
                         << plan.upToDateCompanions.size() << " companion\n";

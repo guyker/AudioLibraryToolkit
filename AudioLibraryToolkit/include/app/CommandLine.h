@@ -62,6 +62,8 @@ struct CommandLineOptions
     bool configPathSpecified{ false };
     bool overwrite{ false };
     bool noMetadataSidecar{ false };
+    // Per-run sidecar choice; unset follows MetadataSidecars. Never written to the configuration.
+    std::optional<MetadataSidecarFormat> metadataSidecar;
     bool openDuplicateFolders{ false };
     bool fullRescan{ false };
     bool archiveFlacMetadata{ false };

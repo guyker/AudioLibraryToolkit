@@ -61,7 +61,9 @@ policies in titled sections, Lossy output the MP3/Opus/AAC profiles, and FFmpeg 
 resamplers; analysis settings live on Scanning and allowlisted integer encoder-option maps stay JSON editors (an empty map
 replaces earlier tuning). Convert audio's session-only **FLAC settings for this run** panel (`flacOverrides.mjs`) reuses the
 FLAC field descriptors, compares each value with the saved one and sends only the differences as the worker `flac`
-object; it never writes the configuration. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
+object; it never writes the configuration. Its **Metadata sidecars** choice (`metadataSidecar.mjs`) defaults to the
+effective `MetadataSidecars` policy and `Format` for the target (labelled "from Settings"), omits None when the policy is
+`required`, and sends `metadataSidecar` only when the run differs from Settings. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
 add/remove/browse, and preserves unknown per-entry members. Compact rows keep the name and a minimum-width folder
 field on one line when space permits, wrap on narrower windows, and show a labelled Enabled/Disabled switch.
 Long source lists scroll within the workbench, not the outer document; the Save action remains reachable.

@@ -135,7 +135,7 @@ const std::string kConfigurationHelp =
     "  MediaDirectoryList (array): legacy menu libraries; subcommands use positional input paths instead.\n"
     "    isActive (bool, default true), mediaPath (path), mediaName (string, defaults to the path's folder name): legacy menu properties.\n"
     "  MetadataSidecars.Format (binary|json, default binary): original FLAC metadata sidecar written next to converted audio as .flac-metadata or readable .flac-metadata.json.\n"
-    "  MetadataSidecars.ConvertToFlac / ConvertToMp3 / ConvertToOpus / ConvertToAac (disabled|optional|required, default disabled): sidecar policy per conversion target; optional runs may turn sidecars off (menu prompt or --no-metadata-sidecar), required runs reject that request. Without a sidecar, metadata the output cannot carry stops the conversion.\n"
+    "  MetadataSidecars.ConvertToFlac / ConvertToMp3 / ConvertToOpus / ConvertToAac (disabled|optional|required, default disabled): sidecar policy per conversion target; optional runs may turn sidecars off (menu prompt or --no-metadata-sidecar), required runs reject that request; convert --metadata-sidecar none|binary|json chooses the format for one run. Without a sidecar, metadata the output cannot carry stops the conversion.\n"
     "  RepairCategories: metadata (default fix) and integrity (default off) accept off|detect|fix; container and decode accept off|detect (default off). Repair mode options override individual configured categories for one run.\n"
     "  LogLevel (integer 0-6, default 1): detailed session-log threshold (trace, debug, info, warn, err, critical, off); console output remains concise.\n"
     "  UseAsyncMetadataReads (bool, default true): parallel TagLib metadata reads while scanning; legacy UseAsyncFFmpegCalls is also accepted.\n"
@@ -278,8 +278,16 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         options.conversion.maxArtworkSize = value;
     }, "MP3 output: scale embedded pictures larger than this many pixels to fit (0 keeps originals). Defaults to Tools.FFmpeg.Mp3.MaxArtworkSize.")
         ->check(CLI::Range(0, 8192));
-    convert->add_flag("--no-metadata-sidecar", options.noMetadataSidecar,
+    auto* noSidecar = convert->add_flag("--no-metadata-sidecar", options.noMetadataSidecar,
         "Do not write original-metadata sidecars; allowed only when MetadataSidecars policy for the target is optional.");
+    convert->add_option_function<std::string>("--metadata-sidecar", [&options](const std::string& value) {
+        MetadataSidecarFormat format{};
+        ParseMetadataSidecarFormat(value, format);
+        options.metadataSidecar = format;
+    }, "Original-metadata sidecar for this run only: none, binary or json. Overrides the MetadataSidecars policy for "
+        "the target, except that none is rejected when the policy is required. The configuration file is never changed.")
+        ->check(CLI::IsMember({ "none", "binary", "json" }))
+        ->excludes(noSidecar);
     std::vector<std::string> flacAssignments;
     auto* flacSet = convert->add_option("--flac-set", flacAssignments,
         "FLAC output: override one Tools.FFmpeg.Flac setting for this run only, e.g. --flac-set Channels.Downmix=stereo; repeatable. "
