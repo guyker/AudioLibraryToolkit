@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -41,8 +42,6 @@ struct Result
 
 // verifiedArchive must mean FlacMetadata::Verify succeeded for the archive that will be installed.
 // Differences caused by the selected tag-issue resolutions are reported as non-fatal.
-// maxArtworkSize > 0 accepts a supported source picture larger than the limit when an unused output
-// picture fits within it (re-encoded by the configured artwork resize); it is reported as Normalized.
 // recomputedReplayGain means ReplayGain/R128 tags were deliberately replaced or stripped, so a changed
 // or absent gain tag is reported as Normalized instead of lost.
 // allowances name deliberate changes the run was asked to make: dropping every picture but the front cover,
@@ -53,6 +52,9 @@ struct Allowances
     bool embeddedCueSheet{ false };
     // The channel count or layout was deliberately changed, so the layout mask tag may be dropped or rewritten.
     bool channelLayoutChanged{ false };
+    // Reference encodes keyed by source stream index, never hashes taken from the converted file.
+    std::map<int, std::string> resizedPictureHashes;
+    bool picturesOnly{ false };
 };
 Result Compare(const std::filesystem::path& source,
     const std::filesystem::path& temporaryOutput, bool verifiedArchive,

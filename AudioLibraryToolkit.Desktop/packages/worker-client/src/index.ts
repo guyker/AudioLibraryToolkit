@@ -13,7 +13,8 @@ export type WorkerOperation =
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
   "checkConfigurationUpgrade" | "migrateConfiguration" |
-  "listUnfinishedWork" | "listCatalogs" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
+  "listUnfinishedWork" | "listCatalogs" | "trackDuplicates" | "exportCatalogCsv" |
+  "resume" | "dismissUnfinishedWork" | "retryFailedItems";
 
 /** Where a requested pause stops: after the current album (default) or after the files already running. */
 export type PauseScope = "album" | "item";
@@ -205,7 +206,6 @@ export interface WorkerOperationParameters {
   inputPath?: string;
   libraryPath?: string;
   libraryIds?: string[];
-  shared?: boolean;
   exportJson?: boolean;
   outputDirectory?: string;
   configPath?: string;
@@ -217,8 +217,10 @@ export interface WorkerOperationParameters {
   bitrate?: number;
   downmixToStereo?: boolean;
   overwrite?: boolean;
-  /** Convert: keep destinations newer than their source; replace older ones. Excludes overwrite. */
+  /** Convert: keep outputs verified by a matching audit; replace stale outputs. Excludes overwrite. */
   update?: boolean;
+  /** Convert with update: choose what to do with existing outputs that the audit cannot verify. */
+  unverifiedOutputPolicy?: "rebuild" | "keep";
   /** Convert: record a failed file and convert the rest instead of stopping. */
   continueOnError?: boolean;
   playlists?: boolean;
@@ -234,6 +236,7 @@ export interface WorkerOperationParameters {
   metadataSidecar?: "none" | "binary" | "json" | "both";
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;
   fullRescan?: boolean;
+  allowMassRemoval?: boolean;
   profile?: "standard" | "verify" | "analyze";
   groupOverrides?: Partial<Record<"rawTags" | "findings" | "integrity" | "signal", boolean>>;
   archiveFlacMetadata?: boolean | "none" | "binary" | "json" | "both";
@@ -241,11 +244,17 @@ export interface WorkerOperationParameters {
   removeId3v1?: boolean;
   jobs?: number;
   rules?: string[];
+  repairCategories?: {
+    metadata?: "off" | "detect" | "fix";
+    integrity?: "off" | "detect" | "fix";
+    container?: "off" | "detect";
+    decode?: "off" | "detect";
+  };
+  catalogLibraryId?: string;
+  catalogFindingCodes?: string[];
   openFolders?: boolean;
   reportPath?: string;
   duplicateQuarantinePaths?: string[];
-  /** Desktop duplicate review only copies explicitly selected albums; it never removes source albums. */
-  duplicateSelectionAction?: "copy";
   configRevision?: string;
   configurationPatch?: string;
   /** Unfinished-work operations: the job to resume, dismiss or retry. */

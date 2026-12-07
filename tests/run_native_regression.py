@@ -1,5 +1,6 @@
 """Generate disposable FFmpeg fixtures and run a native regression executable."""
 
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,15 @@ def main():
                 "-map", "0:a", "-map", "1:v", "-c:a", "flac", "-sample_fmt", "s32",
                 "-bits_per_raw_sample", "24", "-c:v", "copy", "-disposition:v", "attached_pic",
                 progress_fixture)
+            for name, color, size in (("large", "red", 128), ("resized", "red", 64), ("substitute", "blue", 64)):
+                image = root / f"{name}.png"
+                run(ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s={size}x{size}",
+                    "-frames:v", "1", image)
+                run(ffmpeg, "-v", "error", "-i", fixture, "-i", image, "-map", "0:a", "-map", "1:v",
+                    "-c", "copy", "-disposition:v", "attached_pic", "-metadata:s:v", "comment=Cover (front)",
+                    "-metadata:s:v", "title=Front", root / f"{name}.flac")
+            (root / "resized.sha256").write_text(hashlib.sha256((root / "resized.png").read_bytes()).hexdigest(),
+                                                  encoding="ascii")
             run(executable, fixture, root, ffmpeg, progress_fixture)
         elif kind == "warnings":
             sine = root / "sine.wav"

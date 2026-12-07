@@ -5199,14 +5199,19 @@ class ConversionTests(unittest.TestCase):
 
     def test_mp3_max_artwork_size_resizes_only_oversized_pictures(self):
         large_path = self.work / "large.jpg"
+        png_path = self.work / "large.png"
         checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1600x1200", "-frames:v", "1",
                 "-pix_fmt", "yuvj420p", large_path)
+        checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=800x600", "-frames:v", "1",
+                png_path)
         large = large_path.read_bytes()
+        large_png = png_path.read_bytes()
         source = self.fixture.read_bytes()
         metadata, offset = blocks(source)
         metadata = [(kind, payload) for kind, payload in metadata if kind != 6]
         metadata += [(6, picture(large, 3, "Front", b"image/jpeg", (1600, 1200, 24))),
-                     (6, picture(self.image, 4, "Back"))]
+                     (6, picture(self.image, 4, "Back")),
+                     (6, picture(large_png, 5, "Leaflet"))]
         self.track.write_bytes(b"fLaC" + b"".join(
             bytes([kind | (128 if index == len(metadata) - 1 else 0)]) +
             len(payload).to_bytes(3, "big") + payload
@@ -5216,7 +5221,7 @@ class ConversionTests(unittest.TestCase):
         self.convert("--max-artwork-size", "500")
         sizes = sorted((s["width"], s["height"]) for s in self.probe(self.mp3())["streams"]
                        if s.get("disposition", {}).get("attached_pic"))
-        self.assertEqual(sizes, sorted([png_descriptor(self.image)[:2], (500, 375)]))
+        self.assertEqual(sizes, sorted([png_descriptor(self.image)[:2], (500, 375), (500, 375)]))
         apic = [payload for name, payload in id3_frames(self.mp3().read_bytes()) if name == b"APIC"]
         self.assertTrue(any(payload.endswith(self.image) for payload in apic))
         self.assertFalse(any(payload.endswith(large) for payload in apic))
@@ -5224,8 +5229,8 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(report["status"], "completed", report)
         self.assertEqual(report["maxArtworkSize"], 500)
         resources = report["files"][0]["resources"]
-        self.assertTrue(any(item["resource"] == "picture-payload" and item["status"] == "Normalized" and
-                            "resized" in item["detail"] for item in resources), resources)
+        self.assertEqual(sum(item["resource"] == "picture-payload" and item["status"] == "Normalized" and
+                             "Verified image resized" in item["detail"] for item in resources), 2, resources)
         self.assertFalse(any(item["fatal"] for item in resources))
 
         shutil.rmtree(self.output)
@@ -5283,6 +5288,9 @@ class ConversionTests(unittest.TestCase):
                 "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", "-metadata", "ALBUM=Image Album",
                 "-metadata", "TITLE=Whole image", "-metadata", "REPLAYGAIN_TRACK_GAIN=-3.00 dB",
                 "-metadata", "REPLAYGAIN_TRACK_PEAK=0.5", album / "image.flac")
+        cover = self.work / "cue-cover.png"
+        checked(ARGS.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=128x96", "-frames:v", "1", cover)
+        self.with_pictures(album / "image.flac", [picture(cover.read_bytes(), 3, "Front")])
         (album / "image.cue").write_text(
             'REM DATE 2001\nPERFORMER "Cue Artist"\nTITLE "Cue Album"\nFILE "IMAGE.flac" WAVE\n'
             '  TRACK 01 AUDIO\n    TITLE "Intro"\n    INDEX 01 00:00:00\n'
@@ -5298,7 +5306,7 @@ class ConversionTests(unittest.TestCase):
         self.config = self.work / "cue-auto-tag-issues.json"
         self.config.write_text(json.dumps(settings), encoding="utf-8")
 
-        self.convert("--split-cue", "--replaygain", "album", "--playlists")
+        self.convert("--split-cue", "--replaygain", "album", "--playlists", "--max-artwork-size", "64")
         destination = self.destination() / "Image"
         expected = {"01 - Intro.mp3": ("Intro", "1/3", "Cue Artist", 3.0),
                     "02 - TwoParts.mp3": ("Two/Parts", "2/3", "Guest", 3.0 + 37 / 75),
@@ -5312,16 +5320,21 @@ class ConversionTests(unittest.TestCase):
                              (title, track, artist, "Cue Album"), name)
             self.assertIn("REPLAYGAIN_ALBUM_GAIN", tags)
             self.assertAlmostEqual(float(probe["format"]["duration"]), duration, delta=0.1, msg=name)
+            self.assertEqual([(s["width"], s["height"]) for s in probe["streams"]
+                              if s.get("disposition", {}).get("attached_pic")], [(64, 48)])
         self.assertEqual((destination / "Image.m3u8").read_text(encoding="utf-8"),
                          "#EXTM3U\n" + "".join(f"{name}\n" for name in sorted(expected)))
         report = self.audit(self.destination())
         self.assertEqual((report["status"], report["splitCueSheets"], report["counts"]["splitCueImages"]),
                          ("completed", True, 1), report)
         self.assertTrue(any(item["name"] == "cue-split" for entry in report["files"] for item in entry["resources"]))
+        self.assertEqual(sum("Verified image resized" in item["detail"]
+                             for entry in report["files"] for item in entry["resources"]), 3)
         self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
 
         result = run(ARGS.converter, "convert", self.source, "--output-dir", self.output, "--config", self.config,
-                     "--to", "mp3", "--split-cue", "--replaygain", "album", "--playlists", "--update",
+                     "--to", "mp3", "--split-cue", "--replaygain", "album", "--playlists", "--max-artwork-size", "64",
+                     "--update",
                      env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("all 6 destinations are up to date", result.stdout)
@@ -5687,6 +5700,9 @@ class ConversionTests(unittest.TestCase):
 
         convert("Artwork.FrontCoverOnly=true")
         self.assertEqual(self.picture_payloads(destination / "pictured.flac"), [large])
+
+        convert("Artwork.FrontCoverOnly=true", "Artwork.MaxSize=500")
+        self.assertEqual(sizes("pictured.flac"), [(500, 375)])
 
         convert("Artwork.EmbedFolderArt=true")
         self.assertEqual(self.picture_payloads(destination / "bare.flac"), [self.image])

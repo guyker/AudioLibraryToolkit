@@ -3,7 +3,8 @@ id: K-090
 kind: decision
 title: "MP3 artwork resizing is opt-in and audited as a normalized picture"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-125
 created: 2026-12-03
 reviewed: 2026-12-03
 cites:

@@ -240,7 +240,8 @@ and actionable preservation warnings and errors remain visible.
    `atrim` filter (keeping cover art), drops chapters, writes no sidecar, drops whole-image track gain/peak unless
    ReplayGain is computed, replaces the track tags
    (`Mp3TagMetadata::ApplyOverrides`) and verifies TITLE/TRACKNUMBER by readback instead of the whole-image
-   preservation comparison. ReplayGain slices the image measurement per track (peak is the image peak).
+   preservation comparison. When artwork is resized, the picture audit still runs. ReplayGain slices the
+   image measurement per track (peak is the image peak).
    FLAC runs use `Tools.FFmpeg.Flac` for the same planning decisions: `Sources.ExtraFormats` extensions are converted
    only when the probed codec is lossless, `Sources.LossySources: skip` lists lossy audio (including lossy `.m4a`) in
    `skippedAudio`, `Cue: split` plans per-track outputs like the lossy case (named `NN - Title.flac`, `.cue` not
@@ -304,7 +305,7 @@ Per file, `MediaConversionTask::ConvertFile`:
    merged over the configured profile by `PrepareConversion`; the configuration file is never written (K-096).
    Attached pictures are copied per output stream (`-c:v:N copy`); for MP3 with an effective
    `Mp3.MaxArtworkSize` above 0, pictures larger than the limit are scaled to fit (PNG stays PNG, others become
-   JPEG at `ArtworkJpegQuality`) (K-090).
+   JPEG at `ArtworkJpegQuality`) (K-125).
    Input/output paths, stream mapping, codec/container identity, tag preservation, overwrite/error handling,
    progress and strict repair decoding stay application-owned, never raw configurable command lines.
    `-progress pipe:1` reports mux-wide
@@ -336,8 +337,8 @@ Per file, `MediaConversionTask::ConvertFile`:
    metadata not represented in verifiable output (for example, FLAC application
    blocks) remains fatal (fail-closed), unless a selected tag-issue resolution explains the difference: then the
    resolved value is recorded as `Normalized` and discarded FLAC-only blocks as non-fatal `SourceOnly`.
-   An oversized picture replaced by a resized one that fits the run's artwork limit is a non-fatal `Normalized`
-   `picture-payload` entry (K-090).
+   An oversized embedded picture is a non-fatal `Normalized` `picture-payload` entry only if the staged
+   candidate fits the artwork limit and its bytes match the independent FFmpeg resize of that source stream (K-125).
    A tag-write failure is recorded as a fatal `NotVerified` tags entry.
    For MP4-family sources, container descriptors (`major_brand`, `minor_version`, `compatible_brands`) and
    FFmpeg's default stream tags (`handler_name=SoundHandler`, `language=und`, `vendor_id=0x0000`) are treated as
@@ -949,7 +950,7 @@ The template and worker snapshots use the following groups. Leaf names below are
 | `Tools.FFmpeg.Executable` | `bundled` | App-relative encoder or explicit absolute override; never PATH lookup |
 | `Tools.FFmpeg.Flac`, `Tools.FFmpeg.Mp3` | separate profiles above | Typed format, resampler and allowlisted encoder tuning; output verified against effective profile |
 | `Tools.FFmpeg.Flac` policies (1.11.0) | fixed 16-bit/44.1 kHz, `keep` channels, `reencode`, lossy `copy`, `Cue: keep`, tags/artwork unchanged | Sample-rate/bit-depth modes, channel downmix and layout, frame size, `ExistingFlac`, `Sources.*` (extra formats, lossy policy, HDCD, de-emphasis, DSD), `Tags.*`, `Cue`, `Artwork.*`; see F-007. Seek tables and padding are not configurable (FFmpeg's muxer always writes the MD5 and an 8 KiB padding block). CLI `--flac-set` / worker `flac` override them for one run |
-| `Tools.FFmpeg.Mp3.MaxArtworkSize`, `ArtworkJpegQuality` | 0, 2 | Scale MP3 pictures larger than N px to fit (0 keeps originals; 64-8192); JPEG `-q:v` 1-31 for resized artwork; `--max-artwork-size`/worker `maxArtworkSize` override per run (K-090) |
+| `Tools.FFmpeg.Mp3.MaxArtworkSize`, `ArtworkJpegQuality` | 0, 2 | Scale MP3 pictures larger than N px to fit (0 keeps originals; 64-8192); JPEG `-q:v` 1-31 for resized artwork; `--max-artwork-size`/worker `maxArtworkSize` override per run (K-125) |
 | `Tools.FFmpeg.Probe` | 10485760 bytes / 5000000 microseconds | Linked-library metadata probe budget; does not relax strict repair decoding |
 | `Tools.FFmpeg.Analysis` | true peak on / -60 dBFS | Optional inter-sample true peak and decoded leading/trailing silence threshold |
 

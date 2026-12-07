@@ -11,7 +11,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && tsc --noEmit --strict --skipLibCheck --module NodeNext test/request-types.ts && node --test test/*.test.mjs",
     "test:integration": "npm run build && node test/integration.mjs",
     "test:pause-integration": "npm run build && node test/pause-resume-integration.mjs"
   },

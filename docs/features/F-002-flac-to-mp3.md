@@ -21,7 +21,7 @@ example AAC, MP3, Ogg Vorbis, Opus) follows `LossySources`/`--lossy-sources`/wor
 (default) reports it in `skippedAudio`; `copy` copies it unchanged and lists it in `copiedLossyAudio`; `transcode`
 re-encodes it to MP3 with a lossy-quality warning, but copies MP3 sources unchanged. Copied lossy tracks appear in
 folder playlists. Embedded artwork is copied byte-identical unless `Tools.FFmpeg.Mp3.MaxArtworkSize` /
-`--max-artwork-size` / worker `maxArtworkSize` is above 0, which scales only larger pictures to fit (K-090).
+`--max-artwork-size` / worker `maxArtworkSize` is above 0, which scales only larger pictures to fit (K-125).
 `ReplayGain`/`--replaygain`/worker `replayGain` `track` or `album` measures the source audio (ReplayGain 2.0,
 -18 LUFS) and writes track, and per source folder album, gain/peak tags replacing source gain tags (K-091).
 `SplitCueSheets`/`--split-cue`/worker `splitCueSheets` cuts a single-file album with a matching `.cue` sheet into

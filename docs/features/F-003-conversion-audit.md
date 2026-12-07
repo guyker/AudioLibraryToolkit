@@ -17,9 +17,10 @@ the folder is not renamed. Reports record `playlists` and the counts `plannedPla
 MP3 reports record `lossySources` (`skip`/`copy`/`transcode`), `counts.copiedLossyAudio` and `copiedLossyAudio[]`
 (relative lossy sources copied unchanged as companions; F-002), `replayGain` (`off`/`track`/`album`; measured
 gain tags differing from the source are non-fatal `Normalized`, K-091) and `maxArtworkSize` (0 keeps original artwork); a
-picture resized to fit that limit is a non-fatal `Normalized` `picture-payload` entry (K-090). With cue splitting, `splitCueSheets`
+resized embedded picture is a non-fatal `Normalized` `picture-payload` entry only when its bytes match the independent
+resize of the source image; missing or substituted resizes fail verification (K-125). With cue splitting, `splitCueSheets`
 and `counts.splitCueImages` are recorded; each track has a non-fatal `Normalized` `cue-split` entry instead of the
-whole-image tag comparison, and a TITLE/TRACKNUMBER readback mismatch is fatal.
+whole-image tag comparison, and a TITLE/TRACKNUMBER readback mismatch is fatal. Resized artwork is still verified.
 FLAC reports record `splitCueSheets` and `embedCueSheets` (cue embed stores the CUESHEET tag), the counts
 `splitCueImages` and `embeddedCueSheets`, `replayGain` when `Tags.ReplayGain` recomputes it, and `flacOverrides`
 (the run's session overrides, exactly as validated) when a CLI `--flac-set` or worker `flac` object was supplied.
@@ -60,6 +61,8 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
   K-089 complete folders and skipped unchanged folders, K-088 direct TagLib verification of MP3 tags
 
 ## Acceptance checks
+- [x] The audit accepts a verified resized cover and rejects a different cover with the same size and descriptors
+      (`preservation-audit`).
 - [ ] Successful run: report `status: completed`, `errorType: ""`, counts equal plan, no marker.
 - [x] Continue mode with one invalid source: report `status: completed-with-errors`, `counts.failed: 1`, the file's
       `errorType` recorded, no marker and no rename.

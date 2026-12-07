@@ -1,6 +1,7 @@
 #include "PreservationAudit.h"
 
 #include "CommonUtils.h"
+#include "DecodeAnalyzer.h"
 #include "FFmpegWrapper.h"
 #include "Mp3TagMetadata.h"
 
@@ -79,6 +80,7 @@ struct Picture
     std::uint32_t depth{ 0 };
     std::uint32_t colors{ 0 };
     AVCodecID codec{ AV_CODEC_ID_NONE };
+    int streamIndex{ -1 };
     bool supported{ false };
     bool descriptorsVerified{ true };
     bool nativeDimensions{ true };
@@ -547,6 +549,7 @@ std::vector<Picture> readAttachedPictures(const AVFormatContext* context)
             throw ParseError("invalid attached-picture packet");
         }
         Picture picture;
+        picture.streamIndex = stream->index;
         picture.codec = stream->codecpar->codec_id;
         picture.mime = avcodec_get_name(picture.codec);
         picture.description = streamText(stream, "title");
@@ -979,11 +982,49 @@ bool sameDescriptor(const Picture& left, const Picture& right)
 
 void comparePictures(PreservationAudit::Result& result, const std::vector<Picture>& sourcePictures,
     const std::vector<Picture>& outputPictures, bool verifiedArchive, int maxArtworkSize,
-    bool droppedNonFrontPictures)
+    const PreservationAudit::Allowances& allowances)
 {
     std::vector<bool> used(outputPictures.size(), false);
+    std::set<int> verifiedResizes;
+    std::vector<std::optional<std::string>> outputHashes(outputPictures.size());
+    const auto verifyResize = [&](const Picture& sourcePicture, std::size_t sourceIndex,
+        const std::string& expectedHash) {
+        const auto limit = static_cast<std::uint32_t>(maxArtworkSize);
+        for (std::size_t outputIndex = 0; maxArtworkSize > 0 && outputIndex < outputPictures.size(); ++outputIndex) {
+            const auto& candidate = outputPictures[outputIndex];
+            if (used[outputIndex] || !candidate.supported || candidate.payload.empty() ||
+                candidate.width == 0 || candidate.height == 0 || candidate.width > limit || candidate.height > limit)
+                continue;
+            if (sourcePicture.descriptorsVerified && candidate.descriptorsVerified &&
+                (sourcePicture.type != candidate.type || sourcePicture.description != candidate.description)) continue;
+            auto& hash = outputHashes[outputIndex];
+            if (!hash) {
+                hash = DecodeAnalyzer::BytesSha256({reinterpret_cast<const char*>(candidate.payload.data()),
+                    candidate.payload.size()});
+            }
+            if (!hash || *hash != expectedHash) continue;
+            used[outputIndex] = true;
+            verifiedResizes.insert(sourcePicture.streamIndex);
+            addEntry(result, PreservationAudit::Status::Normalized, "picture-payload",
+                "picture[" + std::to_string(sourceIndex) + "]",
+                "Verified image resized to " + std::to_string(candidate.width) + "x" +
+                std::to_string(candidate.height) + " to fit the " + std::to_string(maxArtworkSize) +
+                " px artwork limit.");
+            return;
+        }
+    };
+    const auto verifyResizes = [&] {
+        for (std::size_t index = 0; index < sourcePictures.size(); ++index) {
+            const auto& picture = sourcePictures[index];
+            const auto resize = allowances.resizedPictureHashes.find(picture.streamIndex);
+            if (resize != allowances.resizedPictureHashes.end()) verifyResize(picture, index, resize->second);
+        }
+    };
+    // Front-cover-only leaves just one picture. Otherwise reserve unchanged payloads first.
+    if (allowances.droppedNonFrontPictures) verifyResizes();
     for (std::size_t sourceIndex = 0; sourceIndex < sourcePictures.size(); ++sourceIndex) {
         const auto& sourcePicture = sourcePictures[sourceIndex];
+        if (allowances.resizedPictureHashes.contains(sourcePicture.streamIndex)) continue;
         if (!sourcePicture.supported) {
             bool matched = false;
             for (std::size_t outputIndex = 0; outputIndex < outputPictures.size(); ++outputIndex) {
@@ -1025,28 +1066,6 @@ void comparePictures(PreservationAudit::Result& result, const std::vector<Pictur
         if (match == outputPictures.size()) {
             match = descriptorMatch != outputPictures.size() ? descriptorMatch : payloadMatch;
         }
-        if (match == outputPictures.size() && maxArtworkSize > 0) {
-            const auto limit = static_cast<std::uint32_t>(maxArtworkSize);
-            const bool oversized = sourcePicture.width == 0 || sourcePicture.height == 0 ||
-                sourcePicture.width > limit || sourcePicture.height > limit;
-            for (std::size_t outputIndex = 0; oversized && outputIndex < outputPictures.size(); ++outputIndex) {
-                const auto& candidate = outputPictures[outputIndex];
-                if (used[outputIndex] || !candidate.supported || candidate.width == 0 || candidate.height == 0 ||
-                    candidate.width > limit || candidate.height > limit) continue;
-                if (sourcePicture.descriptorsVerified && candidate.descriptorsVerified &&
-                    (sourcePicture.type != candidate.type || sourcePicture.description != candidate.description)) continue;
-                used[outputIndex] = true;
-                addEntry(result, PreservationAudit::Status::Normalized, "picture-payload",
-                    "picture[" + std::to_string(sourceIndex) + "]",
-                    "Image resized from " + std::to_string(sourcePicture.width) + "x" +
-                    std::to_string(sourcePicture.height) + " to " + std::to_string(candidate.width) + "x" +
-                    std::to_string(candidate.height) + " to fit the " + std::to_string(maxArtworkSize) +
-                    " px artwork limit.");
-                match = outputIndex;
-                break;
-            }
-            if (match != outputPictures.size()) continue;
-        }
         if (match == outputPictures.size()) {
             constexpr std::uint32_t frontCoverType = 3;
             const bool front = sourcePicture.descriptorsVerified && sourcePicture.type == frontCoverType;
@@ -1054,7 +1073,7 @@ void comparePictures(PreservationAudit::Result& result, const std::vector<Pictur
             const bool frontKept = std::any_of(outputPictures.begin(), outputPictures.end(), [&](const Picture& picture) {
                 return picture.descriptorsVerified && picture.type == frontCoverType;
             });
-            if (droppedNonFrontPictures && (!front || frontKept)) {
+            if (allowances.droppedNonFrontPictures && (!front || frontKept)) {
                 addEntry(result, PreservationAudit::Status::Normalized, "picture-payload",
                     "picture[" + std::to_string(sourceIndex) + "]",
                     "Picture dropped because only the front cover is embedded.");
@@ -1106,6 +1125,15 @@ void comparePictures(PreservationAudit::Result& result, const std::vector<Pictur
         }
     }
 
+    if (!allowances.droppedNonFrontPictures) verifyResizes();
+    for (const auto& [streamIndex, hash] : allowances.resizedPictureHashes) {
+        (void)hash;
+        if (!verifiedResizes.contains(streamIndex)) {
+            addEntry(result, PreservationAudit::Status::MissingOrChanged, "picture-payload",
+                "source stream " + std::to_string(streamIndex),
+                "The verified resize of this source picture is missing from the output.", true);
+        }
+    }
     for (std::size_t outputIndex = 0; outputIndex < outputPictures.size(); ++outputIndex) {
         if (!used[outputIndex]) {
             addEntry(result, PreservationAudit::Status::Normalized, "picture-payload",
@@ -1307,8 +1335,9 @@ Result Compare(const std::filesystem::path& source,
             return result;
         }
         // Lossy outputs are tagged by TagLib; audit them through the same unified view.
-        if (outputMedia.audioCodec == AV_CODEC_ID_MP3 || outputMedia.audioCodec == AV_CODEC_ID_OPUS ||
-            outputMedia.audioCodec == AV_CODEC_ID_AAC) {
+        if (outputMedia.audioCodec == AV_CODEC_ID_MP3) readMp3PictureDescriptors(temporaryOutput, outputMedia.pictures);
+        if (!allowances.picturesOnly && (outputMedia.audioCodec == AV_CODEC_ID_MP3 ||
+            outputMedia.audioCodec == AV_CODEC_ID_OPUS || outputMedia.audioCodec == AV_CODEC_ID_AAC)) {
             outputMedia.id3Tags.emplace();
             if (!Mp3TagMetadata::Read(temporaryOutput, *outputMedia.id3Tags, error)) {
                 addFatalNotVerified(result, "media-metadata", "TagLib output tags", error);
@@ -1324,7 +1353,6 @@ Result Compare(const std::filesystem::path& source,
                 (void)key;
                 std::sort(values.begin(), values.end());
             }
-            if (outputMedia.audioCodec == AV_CODEC_ID_MP3) readMp3PictureDescriptors(temporaryOutput, outputMedia.pictures);
             if (!sourceMedia.nativeFlac) {
                 // Non-FLAC sources are written from TagLib's unified properties; compare the same view.
                 Mp3TagMetadata::TagMap sourceProperties;
@@ -1363,11 +1391,12 @@ Result Compare(const std::filesystem::path& source,
         }
         if (sourceNative != nullptr) {
             sourceMedia.pictures = std::move(sourceNativeStorage.pictures);
-            const auto observedPictures = readAttachedPictures(sourceMedia.context.get());
+            auto observedPictures = readAttachedPictures(sourceMedia.context.get());
             for (auto& picture : sourceMedia.pictures) {
-                for (const auto& observed : observedPictures) {
-                    if (samePayload(picture, observed) && observed.supported) {
+                for (auto& observed : observedPictures) {
+                    if (observed.streamIndex >= 0 && samePayload(picture, observed) && observed.supported) {
                         picture.supported = true;
+                        picture.streamIndex = std::exchange(observed.streamIndex, -1);
                         break;
                     }
                 }
@@ -1378,6 +1407,11 @@ Result Compare(const std::filesystem::path& source,
         }
 
         const bool hasVerifiedFlacArchive = verifiedArchive && sourceNative != nullptr;
+        if (allowances.picturesOnly) {
+            comparePictures(result, sourceMedia.pictures, outputMedia.pictures, hasVerifiedFlacArchive,
+                maxArtworkSize, allowances);
+            return result;
+        }
         if (sourceNative == nullptr) {
             addEntry(result, Status::NotVerified, "opaque-metadata", "source container",
                 "Original non-native-FLAC opaque metadata is not exposed by the available FFmpeg dictionaries; "
@@ -1386,7 +1420,7 @@ Result Compare(const std::filesystem::path& source,
         compareTags(result, sourceMedia, outputMedia, sourceNative, outputNative,
             hasVerifiedFlacArchive, resolutions, recomputedReplayGain, allowances);
         comparePictures(result, sourceMedia.pictures, outputMedia.pictures, hasVerifiedFlacArchive, maxArtworkSize,
-            allowances.droppedNonFrontPictures);
+            allowances);
         compareChapters(result, sourceMedia.chapters, outputMedia.chapters, hasVerifiedFlacArchive);
         if (sourceNative != nullptr) {
             compareOpaqueBlocks(result, *sourceNative, outputNative, hasVerifiedFlacArchive,

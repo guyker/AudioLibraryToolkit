@@ -233,6 +233,25 @@ int main(int argc, char** argv) {
         require(audit.ok && std::any_of(audit.entries.begin(), audit.entries.end(),
             [](const auto& entry) { return entry.status == PreservationAudit::Status::Normalized; }),
             "Normalized picture descriptors not reported");
+        if (argc == 5) {
+            std::ifstream checksum(scratch / "resized.sha256");
+            std::string expectedHash;
+            require(static_cast<bool>(checksum >> expectedHash), "Missing resized fixture checksum");
+            PreservationAudit::Allowances resize;
+            resize.resizedPictureHashes.emplace(1, expectedHash);
+            const auto large = scratch / "large.flac";
+            const auto resized = scratch / "resized.flac";
+            const auto substitute = scratch / "substitute.flac";
+            require(PreservationAudit::Compare(large, resized, true, {}, 64, false, resize).ok,
+                "Verified resized picture rejected");
+            require(!PreservationAudit::Compare(large, substitute, true, {}, 64, false, resize).ok,
+                "Unrelated picture with matching descriptors and dimensions accepted as a resize");
+            require(!PreservationAudit::Compare(large, resized, true, {}, 64).ok,
+                "Picture change without a verified resize accepted");
+            resize.droppedNonFrontPictures = true;
+            require(!PreservationAudit::Compare(large, substitute, true, {}, 64, false, resize).ok,
+                "Front-cover-only exception excused a substituted resized picture");
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

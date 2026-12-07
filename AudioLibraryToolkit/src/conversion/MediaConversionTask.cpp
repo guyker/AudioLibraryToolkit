@@ -11,6 +11,7 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -63,6 +64,24 @@ class FFmpegProgressOutput
 public:
     FFmpegProgressOutput(std::optional<double> duration, const MediaConversionTask::ProgressCallback& callback)
         : _duration(duration), _callback(callback) {}
+
+    bool ConsumePictureHash(std::string_view line, std::map<int, std::string>& hashes)
+    {
+        constexpr std::string_view separator = ",v,SHA256=";
+        const auto offset = line.find(separator);
+        if (offset == std::string_view::npos) return false;
+        int index = -1;
+        const auto parsed = std::from_chars(line.data(), line.data() + offset, index);
+        const auto hash = line.substr(offset + separator.size());
+        if (parsed.ec != std::errc{} || parsed.ptr != line.data() + offset || index < 0 || hash.size() != 64 ||
+            hash.find_first_not_of("0123456789abcdef") != std::string_view::npos ||
+            !hashes.emplace(index, hash).second) {
+            invalidPictureHashes = true;
+        }
+        return true;
+    }
+
+    bool invalidPictureHashes{ false };
 
     bool Consume(std::string_view line)
     {
@@ -124,7 +143,7 @@ private:
 };
 
 void logFFmpegOutput(std::string& pending, std::string_view chunk, const fs::path& source,
-    FFmpegProgressOutput& progress)
+    FFmpegProgressOutput& progress, std::map<int, std::string>& pictureHashes)
 {
     pending.append(chunk);
     std::size_t newline = 0;
@@ -132,7 +151,7 @@ void logFFmpegOutput(std::string& pending, std::string_view chunk, const fs::pat
         auto line = pending.substr(0, newline);
         pending.erase(0, newline + 1);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty() && !progress.Consume(line)) {
+        if (!line.empty() && !progress.ConsumePictureHash(line, pictureHashes) && !progress.Consume(line)) {
             RunLogging::RecordWarning(fmt::format("FFmpeg [{}]: {}", CommonUtils::path_to_utf8(source), line));
         }
     }
@@ -144,10 +163,11 @@ void logFFmpegOutput(std::string& pending, std::string_view chunk, const fs::pat
     }
 }
 
-void flushFFmpegOutput(std::string& pending, const fs::path& source, FFmpegProgressOutput& progress)
+void flushFFmpegOutput(std::string& pending, const fs::path& source, FFmpegProgressOutput& progress,
+    std::map<int, std::string>& pictureHashes)
 {
     if (!pending.empty() && pending.back() == '\r') pending.pop_back();
-    if (!pending.empty() && !progress.Consume(pending)) {
+    if (!pending.empty() && !progress.ConsumePictureHash(pending, pictureHashes) && !progress.Consume(pending)) {
         RunLogging::RecordWarning(fmt::format("FFmpeg [{}]: {}", CommonUtils::path_to_utf8(source), pending));
     }
 }
@@ -542,7 +562,8 @@ std::optional<fs::path> findFolderArt(const fs::path& folder)
 }
 
 std::vector<std::string> conversionArguments(const ConversionOptions& options,
-    const FFprobeOutput& metadata, const FlacTarget* flacTarget, const FolderArt* folderArt = nullptr)
+    const FFprobeOutput& metadata, const FlacTarget* flacTarget, const FolderArt* folderArt,
+    std::vector<std::string>& artworkReference, std::vector<int>& resizedStreams)
 {
     std::vector<std::string> arguments{ "-map", "0:a:0" };
     std::vector<std::string> pictureCodecs;
@@ -556,16 +577,25 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
     const int jpegQuality = flacOutput ? flacArtwork.JpegQuality : options.ffmpeg.Mp3.ArtworkJpegQuality;
     // Only oversized pictures are re-encoded; the rest keep their exact payload bytes.
     const auto addPicture = [&](const std::string& input, const std::string& codec,
-        std::optional<int> width, std::optional<int> height) {
+        std::optional<int> width, std::optional<int> height, std::optional<int> sourceIndex) {
         arguments.insert(arguments.end(), { "-map", input });
         const auto output = std::to_string(mappedPictures++);
         if (maxArtwork > 0 && width && height && (*width > maxArtwork || *height > maxArtwork)) {
             const bool png = codec == "png";
             const auto size = std::to_string(maxArtwork);
-            pictureCodecs.insert(pictureCodecs.end(), { "-c:v:" + output, png ? "png" : "mjpeg",
-                "-filter:v:" + output, "scale=w=" + size + ":h=" + size +
-                ":force_original_aspect_ratio=decrease:flags=lanczos" + (png ? "" : ",format=yuvj420p") });
-            if (!png) pictureCodecs.insert(pictureCodecs.end(), { "-q:v:" + output, std::to_string(jpegQuality) });
+            const auto appendResize = [&](std::vector<std::string>& args, const std::string& index) {
+                args.insert(args.end(), { "-c:v:" + index, png ? "png" : "mjpeg",
+                    "-filter:v:" + index, "scale=w=" + size + ":h=" + size +
+                    ":force_original_aspect_ratio=decrease:flags=lanczos" + (png ? "" : ",format=yuvj420p") });
+                if (!png) args.insert(args.end(), { "-q:v:" + index, std::to_string(jpegQuality) });
+            };
+            appendResize(pictureCodecs, output);
+            if (sourceIndex) {
+                // Encode the same input independently of the destination muxer.
+                artworkReference.insert(artworkReference.end(), { "-map", input });
+                appendResize(artworkReference, std::to_string(resizedStreams.size()));
+                resizedStreams.push_back(*sourceIndex);
+            }
             spdlog::info("Resizing embedded picture {}x{} to fit {} px.", *width, *height, maxArtwork);
         }
         else {
@@ -598,7 +628,7 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
         }
         if (embeddable(stream)) {
             if (stream.index) {
-                addPicture("0:" + std::to_string(*stream.index), *stream.codec_name, stream.width, stream.height);
+                addPicture("0:" + std::to_string(*stream.index), *stream.codec_name, stream.width, stream.height, stream.index);
             }
             else {
                 spdlog::warn("Picture stream has no index and cannot be mapped; original native FLAC pictures remain in the metadata sidecar.");
@@ -610,7 +640,7 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
         }
     }
     if (flacOutput && folderArt != nullptr && mappedPictures == 0) {
-        const auto output = addPicture("1:0", folderArt->codec, folderArt->width, folderArt->height);
+        const auto output = addPicture("1:0", folderArt->codec, folderArt->width, folderArt->height, std::nullopt);
         pictureCodecs.insert(pictureCodecs.end(), { "-disposition:v:" + output, "attached_pic",
             "-metadata:s:v:" + output, "comment=Cover (front)" });
         spdlog::info("Embedding folder artwork '{}'.", CommonUtils::path_to_utf8(folderArt->path.filename()));
@@ -670,9 +700,13 @@ std::vector<std::string> conversionArguments(const ConversionOptions& options,
 int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::path& destination,
     bool overwrite, const std::vector<std::string>& conversion, const fs::path& diagnosticSource,
     std::optional<double> duration, const MediaConversionTask::ProgressCallback& callback,
-    const fs::path& extraInput = {})
+    const fs::path& extraInput, std::vector<std::string> artworkReference, std::map<int, std::string>& pictureHashes)
 {
     FFmpegProgressOutput progress(duration, callback);
+    if (!artworkReference.empty()) {
+        artworkReference.insert(artworkReference.end(), { "-f", "streamhash", "-hash", "sha256",
+            "-format_version", "1", "pipe:1" });
+    }
 #ifdef _WIN32
     std::vector<std::wstring> arguments{ executable, L"-nostdin", L"-xerror", L"-i",
         PlatformUtils::WindowsLongPath(source) };
@@ -686,6 +720,7 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
         L"-nostats", L"-stats_period", L"0.25", L"-progress", L"pipe:1",
         L"-stats_enc_post:a:0", L"pipe:1", L"-stats_enc_post_fmt:a:0", L"afc_audio_time={t}",
         PlatformUtils::WindowsLongPath(destination) });
+    for (const auto& argument : artworkReference) arguments.push_back(CommonUtils::utf8ToWstring(argument));
     std::vector<std::wstring> quotedArguments;
     quotedArguments.reserve(arguments.size());
     for (const auto& argument : arguments) {
@@ -778,9 +813,9 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
             break;
         }
         if (bytesRead == 0) break;
-        logFFmpegOutput(pending, std::string_view(buffer, bytesRead), diagnosticSource, progress);
+        logFFmpegOutput(pending, std::string_view(buffer, bytesRead), diagnosticSource, progress, pictureHashes);
     }
-    flushFFmpegOutput(pending, diagnosticSource, progress);
+    flushFFmpegOutput(pending, diagnosticSource, progress, pictureHashes);
     CloseHandle(readPipe);
 
     const DWORD waitResult = WaitForSingleObject(process.hProcess, INFINITE);
@@ -805,6 +840,7 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
             std::system_category().message(static_cast<int>(captureError)));
         return -1;
     }
+    if (progress.invalidPictureHashes) pictureHashes.clear();
     return static_cast<int>(exitCode);
 #else
     const std::string executableUtf8 = PlatformUtils::wstringToUtf8_ver2(executable);
@@ -816,6 +852,7 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
         overwrite ? "-y" : "-n", "-v", "warning", "-nostats",
         "-stats_period", "0.25", "-progress", "pipe:1",
         "-stats_enc_post:a:0", "pipe:1", "-stats_enc_post_fmt:a:0", "afc_audio_time={t}", destination.string() });
+    arguments.insert(arguments.end(), artworkReference.begin(), artworkReference.end());
     std::vector<char*> pointers;
     pointers.reserve(arguments.size() + 1);
     for (const auto& argument : arguments) {
@@ -875,9 +912,9 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
         }
         if (bytesRead == 0) break;
         logFFmpegOutput(pending, std::string_view(buffer, static_cast<std::size_t>(bytesRead)),
-            diagnosticSource, progress);
+            diagnosticSource, progress, pictureHashes);
     }
-    flushFFmpegOutput(pending, diagnosticSource, progress);
+    flushFFmpegOutput(pending, diagnosticSource, progress, pictureHashes);
     close(diagnosticPipe[0]);
 
     int status = 0;
@@ -888,6 +925,7 @@ int runFFmpeg(const std::wstring& executable, const fs::path& source, const fs::
         }
     }
     if (WIFEXITED(status)) {
+        if (progress.invalidPictureHashes) pictureHashes.clear();
         if (captureFailed) {
             spdlog::error("Failed to capture FFmpeg diagnostics: {}",
                 std::system_category().message(captureError));
@@ -1141,8 +1179,10 @@ int MediaConversionTask::ConvertFile()
             }
         }
     }
+    std::vector<std::string> artworkReference;
+    std::vector<int> resizedStreams;
     const auto arguments = segmentArguments(conversionArguments(_options, metadata,
-        flacTarget ? &*flacTarget : nullptr, folderArt ? &*folderArt : nullptr));
+        flacTarget ? &*flacTarget : nullptr, folderArt ? &*folderArt : nullptr, artworkReference, resizedStreams));
     // A cue track lasts until the next track's start, the last one until the end of the image.
     std::optional<double> expectedDuration = metadata.format.duration;
     if (_segment) {
@@ -1157,6 +1197,7 @@ int MediaConversionTask::ConvertFile()
     }
     if (_progressCallback) _progressCallback(std::nullopt, copyExisting ? "Copying FLAC" : "Starting encoder");
     int result = 0;
+    std::map<int, std::string> pictureHashes;
     if (copyExisting) {
         std::error_code copyError;
         fs::copy_file(preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath, _targetTMPPath,
@@ -1176,7 +1217,7 @@ int MediaConversionTask::ConvertFile()
     else {
         result = runFFmpeg(executable, preparedInput ? temporaryInputPath(_targetTMPPath) : _sourcePath,
             _targetTMPPath, false, arguments, _sourcePath, expectedDuration, _progressCallback,
-            folderArt ? folderArt->path : fs::path{});
+            folderArt ? folderArt->path : fs::path{}, std::move(artworkReference), pictureHashes);
     }
     if (preparedInput) {
         removeTemporary(temporaryInputPath(_targetTMPPath));
@@ -1240,6 +1281,23 @@ int MediaConversionTask::ConvertFile()
 
     _failureType = "PRESERVATION";
     if (_progressCallback) _progressCallback(std::nullopt, "Verifying metadata");
+    PreservationAudit::Allowances allowances;
+    allowances.droppedNonFrontPictures = !lossyTarget && _options.ffmpeg.Flac.Artwork.FrontCoverOnly;
+    const int auditMaxArtwork = !lossyTarget ? _options.ffmpeg.Flac.Artwork.MaxSize
+        : _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0;
+    for (std::size_t index = 0; index < resizedStreams.size(); ++index) {
+        const auto hash = pictureHashes.find(static_cast<int>(index));
+        if (hash != pictureHashes.end()) allowances.resizedPictureHashes.emplace(resizedStreams[index], hash->second);
+    }
+    if (pictureHashes.size() != resizedStreams.size() || allowances.resizedPictureHashes.size() != resizedStreams.size()) {
+        constexpr auto error = "FFmpeg did not provide a valid reference checksum for each resized picture.";
+        spdlog::error("Cannot verify artwork for '{}': {}", CommonUtils::path_to_utf8(_sourcePath), error);
+        _audit = { {{ PreservationAudit::Status::NotVerified, "picture-payload", "resize reference", error, true }}, false };
+        removeTemporary(_targetTMPPath);
+        if (_preserveOriginalMetadata) removeSidecars(_targetTMPPath, _options.sidecarFormat);
+        _status = -1;
+        return _status;
+    }
     if (lossyTarget) {
         std::string tagError;
         if (!Mp3TagMetadata::WriteFromSource(_sourcePath, _targetTMPPath, _options.tagIssues, tagError,
@@ -1308,6 +1366,17 @@ int MediaConversionTask::ConvertFile()
         Mp3TagMetadata::TagMap written;
         std::string readError;
         _audit = {};
+        if (!resizedStreams.empty()) {
+            allowances.picturesOnly = true;
+            _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, _preserveOriginalMetadata,
+                {}, auditMaxArtwork, false, allowances);
+            if (!_audit.ok) {
+                removeTemporary(_targetTMPPath);
+                if (_preserveOriginalMetadata) removeSidecars(_targetTMPPath, _options.sidecarFormat);
+                _status = -1;
+                return _status;
+            }
+        }
         bool matches = Mp3TagMetadata::Read(_targetTMPPath, written, readError);
         for (const auto& [key, value] : _segment->tags) {
             if (!matches) break;
@@ -1347,12 +1416,8 @@ int MediaConversionTask::ConvertFile()
     }
     const bool replayGainReplaced = _computedReplayGain ||
         (!lossyTarget && _options.ffmpeg.Flac.Tags.ReplayGain == "strip");
-    PreservationAudit::Allowances allowances;
-    allowances.droppedNonFrontPictures = !lossyTarget && _options.ffmpeg.Flac.Artwork.FrontCoverOnly;
     allowances.embeddedCueSheet = embeddedCueText.has_value();
     allowances.channelLayoutChanged = !lossyTarget && flacTarget && (flacTarget->downmix || !flacTarget->relabelLayout.empty());
-    const int auditMaxArtwork = !lossyTarget ? _options.ffmpeg.Flac.Artwork.MaxSize
-        : _options.target == AudioTarget::Mp3 ? _options.ffmpeg.Mp3.MaxArtworkSize : 0;
     _audit = PreservationAudit::Compare(_sourcePath, _targetTMPPath, verifiedArchive,
         lossyTarget ? _options.tagIssues : Mp3TagIssues::Resolutions{}, auditMaxArtwork, replayGainReplaced, allowances);
     if (!_audit.ok) {
