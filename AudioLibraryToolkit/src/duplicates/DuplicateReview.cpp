@@ -349,7 +349,7 @@ DuplicateReview::GroupResult DuplicateReview::ReviewGroup(const std::vector<fs::
     const std::vector<std::pair<std::size_t, std::size_t>>& directMatches,
     const std::vector<fs::path>& libraryRoots, const fs::path& outputRoot, bool offerOpenFolders,
     std::istream& input, std::ostream& output,
-    const std::function<void(const std::vector<bool>&)>& validateEvidence)
+    const ConfirmedCopy& runConfirmedCopy)
 {
     GroupResult result;
     fs::path pendingDestination;
@@ -457,8 +457,9 @@ DuplicateReview::GroupResult DuplicateReview::ReviewGroup(const std::vector<fs::
                 output << "Copy cancelled; nothing was written.\n";
                 continue;
             }
-            if (validateEvidence) validateEvidence(copied);
-            copyAlbumToQuarantine(source, paths[*keepIndex], roots, root, pendingDestination);
+            const auto copy = [&] { copyAlbumToQuarantine(source, paths[*keepIndex], roots, root, pendingDestination); };
+            if (runConfirmedCopy) runConfirmedCopy(copied, copy);
+            else copy();
             copied[sourceIndex] = true;
             result.copiedAlbums.push_back(sourceIndex);
             result.destinations.push_back(pendingDestination);

@@ -39,6 +39,8 @@ namespace DuplicateReview
         std::vector<std::filesystem::path> destinations;
     };
 
+    using ConfirmedCopy = std::function<void(const std::vector<bool>& copied, const std::function<void()>& copy)>;
+
     // Reviews a group of two or more duplicate albums. Albums can be copied to quarantine one at a time,
     // each with an explicit COPY confirmation; source albums are never modified. At least one album always
     // remains; selections that would disconnect the remaining direct-match graph are refused.
@@ -47,5 +49,5 @@ namespace DuplicateReview
         const std::vector<std::filesystem::path>& libraryRoots,
         const std::filesystem::path& outputRoot, bool offerOpenFolders,
         std::istream& input, std::ostream& output,
-        const std::function<void(const std::vector<bool>& copied)>& validateEvidence = {});
+        const ConfirmedCopy& runConfirmedCopy = {});
 }

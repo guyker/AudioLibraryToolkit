@@ -1524,22 +1524,82 @@ WHERE l.library_uid=? AND l.lifecycle_state='active' AND r.status='committed' AN
     }
 }
 
+namespace {
+void openCatalogSnapshot(Database& database, const fs::path& databasePath, std::string_view storageKind)
+{
+    const auto file = fs::canonical(databasePath);
+    std::string error;
+    if (!PlatformUtils::IsLocalCatalogStorage(file, storageKind, error)) throw std::runtime_error(error);
+    const auto path = pathUtf8(file);
+#ifdef _WIN32
+    const auto* vfs = "win32-longpath";
+#else
+    const char* vfs = nullptr;
+#endif
+    checkSqlite(sqlite3_open_v2(path.c_str(), &database.handle, SQLITE_OPEN_READONLY, vfs),
+        database.handle, "Opening catalog snapshot");
+    checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle, "Setting catalog busy timeout");
+}
+
+void validateCatalogContract(sqlite3* db)
+{
+    Database expected;
+    checkSqlite(sqlite3_open(":memory:", &expected.handle), expected.handle, "Opening reference catalog");
+    createSchema(expected.handle);
+    const auto rows = [](sqlite3* handle, const char* sql) {
+        auto query = prepare(handle, sql);
+        std::set<std::vector<std::string>> result;
+        int step;
+        while ((step = sqlite3_step(query.handle)) == SQLITE_ROW) {
+            std::vector<std::string> row;
+            for (int column = 0; column < sqlite3_column_count(query.handle); ++column) {
+                const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(query.handle, column));
+                row.emplace_back(text ? text : "", sqlite3_column_bytes(query.handle, column));
+            }
+            result.insert(std::move(row));
+        }
+        if (step != SQLITE_DONE) checkSqlite(step, handle, "Reading catalog contract");
+        return result;
+    };
+    const auto requireExpectedRows = [&](const char* sql, const char* description) {
+        const auto actual = rows(db, sql);
+        for (const auto& row : rows(expected.handle, sql)) {
+            if (!actual.contains(row)) {
+                throw std::runtime_error(std::string("Missing or incompatible catalog ") + description + ": " +
+                    row[0] + (row[1].empty() ? "" : "." + row[1]));
+            }
+        }
+    };
+    requireExpectedRows("SELECT name,type,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%';",
+        "schema object");
+    requireExpectedRows("SELECT object_name,column_name FROM schema_docs;", "schema documentation");
+    requireExpectedRows("SELECT domain,value FROM enum_docs;", "enum documentation");
+
+    if (pragmaInteger(db, R"sql(
+SELECT EXISTS(SELECT 1 FROM catalog_runs WHERE status!='committed' OR committed_utc IS NULL
+              OR committed_utc='' OR album_count<0 OR file_count<0);
+)sql")) throw std::runtime_error("Catalog contains an invalid committed run.");
+    const auto verifyReferences = [&](const char* table) {
+        const auto sql = std::string("SELECT EXISTS(SELECT 1 FROM ") + table + R"sql( item
+WHERE NOT EXISTS (SELECT 1 FROM catalog_runs r WHERE r.run_id=item.first_seen_run AND r.library_id=item.library_id)
+   OR NOT EXISTS (SELECT 1 FROM catalog_runs r WHERE r.run_id=item.last_seen_run AND r.library_id=item.library_id)
+   OR (item.removed_run IS NOT NULL AND NOT EXISTS
+       (SELECT 1 FROM catalog_runs r WHERE r.run_id=item.removed_run AND r.library_id=item.library_id)));
+)sql";
+        if (pragmaInteger(db, sql.c_str())) {
+            throw std::runtime_error(std::string("Invalid catalog run reference in ") + table);
+        }
+    };
+    verifyReferences("albums");
+    verifyReferences("files");
+}
+}
+
 bool CatalogDatabase::Validate(const std::filesystem::path& databasePath, std::string_view storageKind)
 {
     try {
-        const auto file = fs::canonical(databasePath);
-        std::string error;
-        if (!PlatformUtils::IsLocalCatalogStorage(file, storageKind, error)) throw std::runtime_error(error);
         Database database;
-        const auto path = pathUtf8(file);
-#ifdef _WIN32
-        const auto* vfs = "win32-longpath";
-#else
-        const char* vfs = nullptr;
-#endif
-        checkSqlite(sqlite3_open_v2(path.c_str(), &database.handle, SQLITE_OPEN_READONLY, vfs),
-            database.handle, "Opening catalog for validation");
-        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle, "Setting catalog busy timeout");
+        openCatalogSnapshot(database, databasePath, storageKind);
         execute(database.handle, "BEGIN;");
         if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
             throw std::runtime_error("The catalog database has an unsupported schema version.");
@@ -1560,10 +1620,62 @@ bool CatalogDatabase::Validate(const std::filesystem::path& databasePath, std::s
             throw std::runtime_error(std::string("Invalid foreign key in table ") + (table ? table : "(unknown)"));
         }
         if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Checking catalog foreign keys");
+        validateCatalogContract(database.handle);
         return true;
     }
     catch (const std::exception& error) {
         spdlog::error("Catalog validation failed: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::VerifyCommittedRun(const std::filesystem::path& databasePath, std::string_view libraryUid,
+    std::string_view runId, std::string_view storageKind)
+{
+    try {
+        Database database;
+        openCatalogSnapshot(database, databasePath, storageKind);
+        auto run = prepare(database.handle, R"sql(
+SELECT 1 FROM catalog_runs r JOIN libraries l ON l.id=r.library_id
+WHERE r.run_id=? AND l.library_uid=? AND r.status='committed' AND r.committed_utc IS NOT NULL;
+)sql");
+        bindText(database.handle, run.handle, 1, runId);
+        bindText(database.handle, run.handle, 2, libraryUid);
+        const int step = sqlite3_step(run.handle);
+        if (step == SQLITE_ROW) return true;
+        if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Checking catalog export provenance");
+        throw std::runtime_error("The producing run is not a committed run of the selected library.");
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot verify catalog export provenance: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::Backup(const std::filesystem::path& databasePath, const std::filesystem::path& destination,
+    std::string_view storageKind)
+{
+    try {
+        Database database;
+        openCatalogSnapshot(database, databasePath, storageKind);
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        std::string error;
+        if (!PlatformUtils::IsLocalCatalogStorage(destination.parent_path(), "auto", error)) {
+            throw std::runtime_error(error);
+        }
+        const auto status = fs::symlink_status(destination);
+        if (status.type() != fs::file_type::not_found) {
+            throw std::runtime_error("The backup destination already exists.");
+        }
+        auto backup = prepare(database.handle, "VACUUM INTO ?;");
+        bindText(database.handle, backup.handle, 1, pathUtf8(destination));
+        stepDone(database.handle, backup.handle, "Creating consistent catalog backup");
+        return Validate(destination, "auto");
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Catalog backup failed: {}", error.what());
         return false;
     }
 }

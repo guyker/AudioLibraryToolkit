@@ -3745,6 +3745,7 @@ class ConversionTests(unittest.TestCase):
         preview = self.legacy(libraries, "3\nALL\nRUN\n")
         self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
         self.assertIn("Source: shared SQLite catalog", preview.stdout)
+        self.assertIn("Matching policy: duration tolerance", preview.stdout)
         self.assertIn("Selected collections: Library", preview.stdout)
         self.assertIn(str(self.output / "quarantine"), preview.stdout)
         with closing(sqlite3.connect(self.catalog_database)) as connection:
@@ -3753,6 +3754,59 @@ class ConversionTests(unittest.TestCase):
             self.assertEqual(connection.execute(
                 "SELECT library_uid FROM libraries").fetchone()[0], libraries[0]["LibraryId"])
         self.assertEqual({path: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}, original)
+
+    def test_duplicates_on_empty_committed_library_succeed_with_no_groups(self):
+        self.track.unlink()
+        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+        scanned = self.legacy(libraries, "2\nJSON\n\nRUN\n")
+        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
+        report = self.work / "empty-duplicates.json"
+        duplicates = run(ARGS.converter, "duplicates", "--library-id", libraries[0]["LibraryId"],
+                         "--report", report, "--config", self.menu_config_path)
+        self.assertEqual(duplicates.returncode, 0, duplicates.stdout + duplicates.stderr)
+        written = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(written["status"], "completed")
+        self.assertEqual(written["groups"], [])
+        [collection] = written["context"]["collections"]
+        self.assertEqual((collection["libraryId"], collection["albums"], collection["groups"]),
+                         (libraries[0]["LibraryId"], 0, 0))
+        self.assertTrue(collection["catalogRunId"], collection)
+        menu = self.legacy(libraries, "3\nALL\nRUN\n")
+        self.assertEqual(menu.returncode, 0, menu.stdout + menu.stderr)
+        unknown = run(ARGS.converter, "duplicates", "--library-id", str(uuid.uuid4()),
+                      "--config", self.menu_config_path)
+        self.assertNotEqual(unknown.returncode, 0, unknown.stdout + unknown.stderr)
+        self.assertEqual(list(self.source.rglob("*")), [])
+
+    def test_menu_preset_preview_keeps_configured_defaults(self):
+        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+        preview = self.legacy(libraries, "1\nPRESET\n1\n" + DEFAULT_MP3_SETTINGS + "\n")
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertIn("Preset: portable-mp3", preview.stdout)
+        self.assertIn("Quality: LAME VBR 2; multichannel stereo downmix enabled", preview.stdout)
+        self.assertIn("Conversion profile fingerprint:", preview.stdout)
+        self.assertFalse((self.output / "converted-mp3").exists())
+
+    def test_menu_repair_can_inspect_only_the_selected_subtree(self):
+        self.track.unlink()
+        for name in ("ChosenCase", "Outside"):
+            album = self.source / name
+            album.mkdir()
+            (album / "track.flac").write_bytes(self.fixture.read_bytes())
+        other = self.work / "other-source"
+        other.mkdir()
+        (other / "track.flac").write_bytes(self.fixture.read_bytes())
+        libraries = [{"isActive": root == other, "mediaPath": str(root), "mediaName": root.name}
+                     for root in (self.source, other)]
+        before = {path: path.read_bytes() for root in (self.source, other) for path in root.rglob("*.flac")}
+        result = self.legacy(libraries, "4\nLIBRARIES\n1\nSUBTREE\nChosenCase\n1\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Input: {self.source / 'ChosenCase'}", result.stdout)
+        self.assertEqual(result.stdout.count("FLAC/MP3 files inspected: 1"), 1)
+        self.assertNotIn(f"Input: {other}", result.stdout)
+        self.assertFalse((self.output / "repaired-metadata").exists())
+        self.assertEqual({path: path.read_bytes() for root in (self.source, other)
+                          for path in root.rglob("*.flac")}, before)
 
     def test_worker_lists_only_complete_catalogs_and_matches_selected_catalog_set(self):
         output = self.work / "out"
@@ -3832,6 +3886,8 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual([(c["albums"], c["tracks"], c["albumsInGroups"], c["groups"])
                           for c in context["collections"]], [(2, 2, 2, 1), (2, 2, 2, 1)], context)
         self.assertTrue(all(c["sourcePath"] for c in context["collections"]), context)
+        self.assertTrue(all(c["catalogRunId"] and c["catalogCommittedUtc"] and c["catalogProfile"]
+                            and c["catalogGeneration"] >= 1 for c in context["collections"]), context)
         self.assertEqual(context["matching"]["minMatchingTracks"] >= 1, True)
 
         key = "library-" + hashlib.sha256(by_name["D"]["libraryId"].encode()).hexdigest()
@@ -3958,10 +4014,9 @@ class ConversionTests(unittest.TestCase):
             (album / "CD2" / "bonus.flac").write_bytes(self.fixture.read_bytes())
         (albums[1] / "CD2" / "extra.flac").write_bytes(self.fixture.read_bytes())
         source_before = source_snapshot()
-        environment = os.environ.copy()
-        environment["LOCALAPPDATA"] = str(self.work / "local-app-data")
+        environment = self.job_environment()
 
-        def worker_request(request_id, parameters):
+        def worker_request(request_id, parameters, *, env=environment):
             request = {
                 "protocolVersion": 1,
                 "requestId": request_id,
@@ -3972,7 +4027,7 @@ class ConversionTests(unittest.TestCase):
             return subprocess.run(
                 [str(ARGS.converter), "--worker"],
                 input=json.dumps(request, ensure_ascii=False) + "\n",
-                capture_output=True, text=True, encoding="utf-8", env=environment, timeout=120)
+                capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
 
         report_result = worker_request("duplicate-report", {
             "libraryIds": [library_id],
@@ -4036,6 +4091,39 @@ class ConversionTests(unittest.TestCase):
         # Removing the generated broken fixture changes only its parent timestamp.
         source_before = source_snapshot()
         selected_album = report["groups"][0]["albums"][0]
+
+        unsafe_state = worker_source / "unsafe-job-state"
+        unsafe = worker_request("duplicate-unsafe-state", {
+            "libraryIds": [library_id], "outputDirectory": str(worker_output),
+            "configPath": str(config), "duplicateQuarantinePaths": [selected_album],
+        }, env={**environment, "AUDIOLIBRARYTOOLKIT_STATE_DIR": str(unsafe_state)})
+        self.assertIn("reservation registry overlaps a source library", unsafe.stdout + unsafe.stderr)
+        self.assertFalse(unsafe_state.exists())
+        self.assertFalse((worker_output / "quarantine").exists())
+
+        paused = run(ARGS.converter, "catalog", worker_source, "--output-dir", worker_output,
+                     "--config", config, "--profile", "verify", env={
+                         **environment, "AUDIOLIBRARYTOOLKIT_TEST_PAUSE_AFTER_DISCOVERY": "1",
+                     })
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        [catalog_job] = self.job_records(environment)
+        read_only = worker_request("duplicate-read-while-reserved", {
+            "libraryIds": [library_id], "configPath": str(config),
+        })
+        self.assertTrue(any(event.get("type") == "completed" and event.get("status") == "succeeded"
+                            for event in map(json.loads, read_only.stdout.splitlines())), read_only.stdout)
+        reserved = worker_request("duplicate-reserved", {
+            "libraryIds": [library_id], "outputDirectory": str(worker_output),
+            "configPath": str(config), "duplicateQuarantinePaths": [selected_album],
+        })
+        reserved_events = [json.loads(line) for line in reserved.stdout.splitlines()]
+        completion = next(event for event in reserved_events if event.get("requestId") == "duplicate-reserved"
+                          and event["type"] == "completed")
+        self.assertEqual(completion["status"], "failed", reserved_events)
+        self.assertIn(f"reserved by job {catalog_job['jobId']}", reserved.stdout + reserved.stderr)
+        self.assertFalse((worker_output / "quarantine").exists())
+        released = run(ARGS.converter, "jobs", "dismiss", catalog_job["jobId"], env=environment)
+        self.assertEqual(released.returncode, 0, released.stdout + released.stderr)
 
         added_track = albums[1] / "added-after-scan.flac"
         added_track.write_bytes(self.fixture.read_bytes())

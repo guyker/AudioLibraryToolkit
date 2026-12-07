@@ -9,14 +9,17 @@ numbered menu: **Convert library**, **Catalog library**, **Find duplicate albums
 libraries. Every mutating option prints
 an operation preview (inputs, outputs, counts, overwrite effects) and runs only after the user types exactly `RUN`;
 `BACK` returns to the menu; `EXIT`, Enter, any other text or EOF cancels without executing the operation.
-The Convert library flow contains the target selection for FLAC, MP3, Opus or AAC. The menu lists unfinished jobs at
+The Convert library flow contains the target selection for FLAC, MP3, Opus or AAC. `PRESET` uses an existing configured
+preset; the preview shows the effective profile fingerprint. The menu lists unfinished jobs at
 start (F-014).
 Conflicts block the run before installing output. For option 1, when only existing destinations
 block (no duplicate paths or overwrite), the preview offers `UPDATE` to keep current outputs and convert new or
 changed sources for that run; Enter still cancels. After a started or failed operation a summary reports Completed, Partially
 completed or Failed with confirmed counts, and the program exits. Duplicate review also reports `Stopped by user`
 when ended early. `0` or EOF at the menu exits; `?` shows help.
-Option 4 shows its current category settings first. Enter `CATEGORIES` to change them or answer the existing
+Option 4 defaults to all active libraries. `LIBRARIES` changes the selection; `SUBTREE` selects a contained relative
+folder when one library is selected. The subtree path is preserved under the library's repair output.
+Enter `CATEGORIES` to change categories or answer the existing
 overwrite prompt directly. Metadata repair is the default; optional stream repairs change file bytes but never
 decoded PCM. Option 4 writes into `OutDirectory/repaired-metadata/<mediaName>` without
 modifying sources; it copies only folders with safe repairs and requires `RUN` after preview. A repair output that
@@ -66,6 +69,9 @@ Menu option 3 and Desktop duplicate matching use committed records from the shar
   source audio or replacing scan-time exports.
 - [ ] Manage catalogs also verifies existing JSON export manifests, hashes, records and album fragments, plus the
   latest FLAC archive manifest and hashes, without opening source audio; absent optional exports are not errors.
+- [ ] A valid older JSON export is identified by its producing run and labelled older, not corrupt.
+- [ ] `BACKUP` requires `RUN` and produces a standalone SQLite snapshot and matching SHA-256 manifest outside sources.
+- [ ] Validate rejects missing schema/enum documentation or inconsistent run references without repairing the database.
 - [ ] Catalog library can enable or disable FLAC archives before the preview without changing saved configuration.
 - [ ] `GROUPS` toggles optional groups for the current run, preserves mandatory duplicate-matching evidence, and
       does not alter saved configuration.

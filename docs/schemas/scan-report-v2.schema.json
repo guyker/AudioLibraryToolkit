@@ -26,6 +26,14 @@
       "type": "boolean",
       "description": "For SQLite-first catalog runs, whether the extracted snapshot was committed even if an export failed."
     },
+    "catalogJsonOutcome": {
+      "enum": ["not-requested", "not-attempted", "installed", "failed"],
+      "description": "Per-run JSON publication outcome, independent of the SQLite commit."
+    },
+    "catalogArchiveOutcome": {
+      "enum": ["not-requested", "not-attempted", "installed", "failed"],
+      "description": "Per-run native archive publication outcome, independent of the SQLite commit."
+    },
     "status": {
       "enum": ["completed", "failed"]
     },

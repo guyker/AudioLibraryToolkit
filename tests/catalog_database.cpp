@@ -1,7 +1,9 @@
 #include "CatalogDatabase.h"
 #include "DecodeAnalyzer.h"
+#include "JobJournal.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -165,6 +167,24 @@ int main()
         fs::create_directories(looseLibrary);
         std::ofstream(looseLibrary / "loose.flac", std::ios::binary).put('x');
         fs::create_directories(database.parent_path());
+        const auto state = root / "job-state";
+#ifdef _WIN32
+        require(_wputenv_s(L"AUDIOLIBRARYTOOLKIT_STATE_DIR", state.c_str()) == 0, "could not isolate job state");
+#else
+        require(setenv("AUDIOLIBRARYTOOLKIT_STATE_DIR", state.c_str(), 1) == 0, "could not isolate job state");
+#endif
+        Jobs::JobBinding binding;
+        binding.id = Jobs::NewJobId("catalog");
+        binding.catalogReservation = "library-a-reservation";
+        Jobs::JobRun catalogJob;
+        std::string reservationError;
+        Jobs::WithCatalogCopyLease({{binding.catalogReservation, libraryA}}, [&] {
+            require(!catalogJob.Begin(binding, "catalog", libraryA, root / "export", 0, 0, reservationError) &&
+                reservationError.find("registry is busy") != std::string::npos,
+                "a catalog reservation must not start during a confirmed copy");
+        });
+        require(catalogJob.Begin(binding, "catalog", libraryA, root / "export", 0, 0, reservationError) &&
+            catalogJob.Finished("completed"), "a catalog reservation should start after the copy lease releases");
 
         auto extraction = options("stable-library-a", "Library A", libraryA);
         extraction.extractionFingerprint = "reader=1;probe=100";
@@ -411,6 +431,16 @@ int main()
             "rollback should remove an earlier album written by the failed transaction");
 
         require(CatalogDatabase::Validate(database, "auto"), "a healthy committed catalog must validate");
+        const auto backup = database.parent_path() / "verified-backup.sqlite";
+        require(CatalogDatabase::Backup(database, backup, "auto"), "the catalog should have a standalone backup");
+        writeSql(backup, "UPDATE files SET last_seen_run='no-such-run' WHERE id=(SELECT MIN(id) FROM files);");
+        const auto invalidRunBytes = readBytes(backup);
+        require(!CatalogDatabase::Validate(backup, "auto") && readBytes(backup) == invalidRunBytes,
+            "validation must detect dangling same-library run references without writing");
+        const auto docsBackup = database.parent_path() / "docs-backup.sqlite";
+        require(CatalogDatabase::Backup(database, docsBackup, "auto"), "a second snapshot should be independent");
+        writeSql(docsBackup, "DELETE FROM enum_docs WHERE domain=(SELECT MIN(domain) FROM enum_docs);");
+        require(!CatalogDatabase::Validate(docsBackup, "auto"), "validation must reject missing enum documentation");
         const auto nested = libraryARenamed / "Album A";
         require(!CatalogDatabase::Import({}, options("overlapping-library", "Nested", nested), database) &&
                 scalarInt(database, "SELECT COUNT(*) FROM libraries WHERE library_uid='overlapping-library';") == 0,

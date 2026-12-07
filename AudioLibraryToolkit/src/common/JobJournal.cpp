@@ -688,6 +688,68 @@ private:
 #endif
 };
 
+bool lockCatalogReservations(ScopedJobLock& lock, std::string& error)
+{
+    const auto root = jobsDirectory();
+    std::error_code ec;
+    fs::create_directories(native(root), ec);
+    if (ec) {
+        error = "cannot create the catalog reservation directory: " + ec.message();
+        return false;
+    }
+    if (!lock.Open(root / "catalog-reservations.lock", error)) {
+        error = "catalog reservation registry is busy or unavailable (a catalog job or duplicate copy may be "
+            "acquiring it); retry after it releases the lock: " + error;
+        return false;
+    }
+    return true;
+}
+
+bool checkCatalogReservations(const std::vector<CatalogReservationTarget>& targets,
+    const std::string& ownJob, bool includeOverlappingRoots, std::string& error)
+{
+    const auto isAncestor = [](const fs::path& ancestor, fs::path child) {
+        for (; !child.empty();) {
+            std::error_code ec;
+            if (fs::equivalent(native(ancestor), native(child), ec)) return true;
+            const auto parent = child.parent_path();
+            if (parent == child) break;
+            child = parent;
+        }
+        return false;
+    };
+    std::error_code ec;
+    for (fs::directory_iterator entry(native(jobsDirectory()), ec), end; !ec && entry != end;
+         entry.increment(ec)) {
+        if (!entry->is_directory(ec)) {
+            if (ec) break;
+            continue;
+        }
+        const auto id = utf8(entry->path().filename());
+        if (id == ownJob) continue;
+        const auto other = LoadRecord(id);
+        if (!other || other->operation != "catalog" ||
+            (other->status != "running" && other->status != "paused" && other->status != "interrupted")) continue;
+        const auto previousRoot = CommonUtils::path_from_utf8(other->input);
+        for (const auto& target : targets) {
+            std::error_code identityError;
+            if ((!target.key.empty() && target.key == other->catalogReservation) ||
+                previousRoot == target.root ||
+                fs::equivalent(native(previousRoot), native(target.root), identityError) ||
+                (includeOverlappingRoots &&
+                    (isAncestor(previousRoot, target.root) || isAncestor(target.root, previousRoot)))) {
+                error = "catalog source is reserved by job " + other->id + "; resume or dismiss that job first";
+                return false;
+            }
+        }
+    }
+    if (ec) {
+        error = "cannot inspect catalog reservations: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
 bool removeRecordContents(const std::string& id, bool keepLock, std::string& error)
 {
     const auto directory = jobDirectory(id);
@@ -713,6 +775,18 @@ bool removeRecordContents(const std::string& id, bool keepLock, std::string& err
     }
     return true;
 }
+}
+
+void WithCatalogCopyLease(const std::vector<CatalogReservationTarget>& targets,
+    const std::function<void()>& copy)
+{
+    if (targets.empty()) throw std::runtime_error("Duplicate copy has no trusted catalog reservation targets.");
+    ScopedJobLock lock;
+    std::string error;
+    if (!lockCatalogReservations(lock, error) || !checkCatalogReservations(targets, {}, true, error)) {
+        throw std::runtime_error("Cannot start duplicate copy: " + error);
+    }
+    copy();
 }
 
 bool RemoveRecord(const std::string& id, std::string& error)
@@ -1080,34 +1154,8 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
     std::error_code ec;
     ScopedJobLock reservationUpdate;
     if (operation == "catalog") {
-        const auto root = jobsDirectory();
-        fs::create_directories(native(root), ec);
-        if (ec) {
-            error = "cannot create the catalog reservation directory: " + ec.message();
-            return false;
-        }
-        // Serialize the registry check and write; the persisted job keeps the reservation while paused.
-        if (!reservationUpdate.Open(root / "catalog-reservations.lock", error)) {
-            error = "cannot update catalog reservations: " + error;
-            return false;
-        }
-        for (fs::directory_iterator entry(native(root), ec), end; !ec && entry != end; entry.increment(ec)) {
-            if (!entry->is_directory(ec)) continue;
-            const auto id = utf8(entry->path().filename());
-            if (id == binding.id) continue;
-            const auto other = LoadRecord(id);
-            if (!other || other->operation != "catalog" ||
-                (other->status != "running" && other->status != "paused" && other->status != "interrupted")) continue;
-            const auto previousRoot = CommonUtils::path_from_utf8(other->input);
-            std::error_code identityError;
-            if ((!binding.catalogReservation.empty() && binding.catalogReservation == other->catalogReservation) ||
-                previousRoot == input || fs::equivalent(native(previousRoot), native(input), identityError)) {
-                error = "catalog source is reserved by job " + other->id + "; resume or dismiss that job first";
-                return false;
-            }
-        }
-        if (ec) {
-            error = "cannot inspect catalog reservations: " + ec.message();
+        if (!lockCatalogReservations(reservationUpdate, error) ||
+            !checkCatalogReservations({{binding.catalogReservation, input}}, binding.id, false, error)) {
             return false;
         }
     }

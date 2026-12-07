@@ -48,8 +48,9 @@ Malformed catalog records without usable audio technical metadata fail matching 
 Split album fragments are reassembled before matching; incomplete or inconsistent fragments fail the operation. Folders open in
 the file manager only when requested with `--open` (CLI) or `OPEN` during menu group review. `--report <file>` writes a
 [version 1 JSON report](../schemas/duplicate-report-v1.schema.json) with statistics, aliases, groups, evidence and
-track pairings, plus a `context` block describing the compared collections (source folder, album/track counts,
-albums found in groups) and matcher settings; an existing file is never overwritten.
+track pairings, plus a `context` block describing the compared collections (source folder, committed run ID, commit
+time, profile and generation, album/track counts, albums found in groups) and matcher settings; an existing file is
+never overwritten. Selecting a committed library that has no current albums succeeds with zero groups.
 Optional per-group `albumDetails` expose the same current metadata and a recursive folder inventory to report
 consumers: full scoped tag values, audio/file properties, missing/changed track flags and the original scan records
 for artwork descriptors, raw native tags and integrity/hash findings. Reports additionally probe nested CD/bonus
@@ -124,6 +125,11 @@ The obsolete worker `duplicateSelectionAction` parameter is rejected; there is n
 - [ ] Missing or damaged JSON exports do not change SQLite catalog inventory or readiness.
 - [ ] A relink or publication between selection and the album read requires refreshing the selection.
 - [ ] CLI and worker requests reject JSON-directory duplicate inputs; matching uses only selected committed library IDs.
+- [ ] A committed library with no current albums produces a successful zero-group result and report; an unknown ID still fails.
+- [ ] Report `context.collections` records the committed run ID, commit time, profile and generation actually read.
+- [ ] The menu preview shows the effective matching policy; read-only matching remains available during a catalog job.
+- [ ] Running, paused and interrupted catalog jobs for selected libraries block confirmed quarantine copies;
+      the refusal identifies the job, and no quarantine output is created by a refused copy.
 - [ ] Malformed catalog track metadata fails instead of producing partial duplicate results.
 - [ ] Menu option 3 selects multiple libraries by stable ID and matches from one shared SQLite snapshot.
 - [ ] Unreadable re-probed tracks fail the command rather than producing a successful comparison.

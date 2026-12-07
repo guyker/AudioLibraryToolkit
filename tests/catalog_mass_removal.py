@@ -167,6 +167,8 @@ def main():
         reports = [json.loads(path.read_text(encoding="utf-8"))
                    for path in (output / "catalog-reports" / export_key).glob("*/scan-report.json")]
         if not any(report["status"] == "failed" and report.get("sqliteCommitted") is True
+                   and report.get("catalogJsonOutcome") == "failed"
+                   and report.get("catalogArchiveOutcome") == "not-requested"
                    for report in reports):
             raise AssertionError("The export failure report did not distinguish the SQLite commit.")
         blocked_export.unlink()
@@ -266,7 +268,7 @@ def main():
             raise AssertionError("Canceling the menu REMOVE prompt changed the catalog.")
 
         menu_approved = subprocess.run(
-            [executable], input="2\n\nRUN\nREMOVE\n", env=env, capture_output=True,
+            [executable], input="2\nJSON\n\nRUN\nREMOVE\n", env=env, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=120)
         if menu_approved.returncode:
             raise AssertionError(
@@ -286,6 +288,33 @@ def main():
             raise AssertionError(
                 "The menu should load the SQLite cache without refreshing the optional JSON export.\n"
                 f"{menu_incremental.stdout}\n{menu_incremental.stderr}")
+        validated = subprocess.run(
+            [executable], input="5\n2\n1\n1\n0\n", env=env, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=120)
+        if validated.returncode or "older snapshot" not in validated.stdout:
+            raise AssertionError(f"Valid older export was rejected.\n{validated.stdout}\n{validated.stderr}")
+        unknown_manifest = json.loads(previous_export)
+        unknown_manifest["scanId"] = "unknown-producing-run"
+        (menu_export / "scan-manifest.json").write_text(json.dumps(unknown_manifest), encoding="utf-8")
+        try:
+            unverified = subprocess.run(
+                [executable], input="5\n2\n1\n1\n0\n", env=env, capture_output=True,
+                text=True, encoding="utf-8", errors="replace", timeout=120)
+            if not unverified.returncode or "not a committed run of the selected library" not in unverified.stdout:
+                raise AssertionError(f"Unknown producing run was accepted.\n{unverified.stdout}\n{unverified.stderr}")
+        finally:
+            (menu_export / "scan-manifest.json").write_bytes(previous_export)
+        backup = subprocess.run(
+            [executable], input="5\n2\nBACKUP\nRUN\n0\n", env=env, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=120)
+        copies = list((output / "catalog-backups").glob("catalog-backup-*/catalog.sqlite"))
+        if backup.returncode or len(copies) != 1:
+            raise AssertionError(f"Backup failed.\n{backup.stdout}\n{backup.stderr}")
+        copy = copies[0]
+        backup_manifest = json.loads(copy.with_name("backup-manifest.json").read_text(encoding="utf-8"))
+        if (current_file_counts(copy) != (1, 1) or
+                hashlib.sha256(copy.read_bytes()).hexdigest() != backup_manifest["sha256"]):
+            raise AssertionError("The standalone backup did not preserve records or match its manifest.")
         verified = subprocess.run(
             [executable], input="2\nVERIFY\nJSON\n\nRUN\n", env=env, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=120)
@@ -321,6 +350,7 @@ def main():
                 text=True, encoding="utf-8", errors="replace", timeout=120)
             if not rejected.returncode or unowned.read_bytes() != b"unowned" or manifest_path.read_bytes() != before:
                 raise AssertionError(f"Re-export replaced an unowned batch.\n{rejected.stdout}\n{rejected.stderr}")
+            unowned.unlink()
         finally:
             parked_track.rename(first_track)
         forgotten = subprocess.run(

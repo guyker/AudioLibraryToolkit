@@ -157,14 +157,17 @@ Run `AudioLibraryToolkit catalogs` to list stable library IDs, then use
 <h3>Interactive menu (no arguments):</h3>
 The workflow-oriented menu offers **Convert library**, **Catalog library**, **Find duplicate albums**,
 **Inspect & repair files**, and **More tools**. Conversion target selection includes FLAC, MP3, Opus and AAC.
+Type `PRESET` at the conversion target prompt to choose an existing preset for this run.
 Catalog library defaults to the active sources; type `LIBRARIES` to select configured sources for this run.
 It publishes extracted records into SQLite; JSON and native FLAC archives are optional exports. Advanced extraction
 groups let each run omit raw tags, findings, integrity work or signal measurements without omitting duplicate-matching
 identity, technical properties, normalized tags or structure.
-Duplicate matching reads the committed shared catalog; it does not require the JSON export. Inspect & repair files
-creates separate verified copies and never modifies sources. More tools contains Unfinished work and Manage catalogs.
-Manage catalogs can validate committed records and any present JSON/archive export manifests and hashes, or regenerate
-JSON from SQLite without reopening source audio.
+Duplicate matching reads the committed shared catalog and shows its matching policy. Catalog jobs can block
+quarantine copies without blocking read-only matching. Inspect & repair files creates separate verified copies and
+never modifies sources; use `LIBRARIES` and `SUBTREE` to limit the scan. More tools contains Unfinished work and Manage catalogs.
+Manage catalogs can validate committed records and present JSON/archive manifests and hashes, or regenerate
+JSON from SQLite without reopening source audio. `BACKUP` creates a verified standalone database snapshot with
+a SHA-256 manifest under `OutDirectory/catalog-backups`; it does not copy audio or automatically prune backups.
 After changing a library's configured root, use Manage catalogs and confirm `RELINK` to retain its ID and history
 if the files at the new path match the committed evidence.
 Operations show a preview and require `RUN`; confirmed duplicate quarantine copies require a separate `COPY`.

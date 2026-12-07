@@ -18,11 +18,16 @@
           "description": "One entry per committed SQLite library compared in this search.",
           "items": {
             "type": "object",
-            "required": ["catalogPath", "libraryId", "sourcePath", "albums", "tracks", "albumsInGroups", "groups"],
+            "required": ["catalogPath", "libraryId", "sourcePath", "catalogRunId", "catalogCommittedUtc", "catalogProfile",
+              "catalogGeneration", "albums", "tracks", "albumsInGroups", "groups"],
             "properties": {
               "catalogPath": { "type": "string", "minLength": 1, "description": "Shared SQLite catalog database path." },
               "libraryId": { "type": "string", "minLength": 1 },
               "sourcePath": { "type": "string", "minLength": 1, "description": "Source library root recorded by the catalog." },
+              "catalogRunId": { "type": "string", "minLength": 1, "description": "Committed full run whose records were compared." },
+              "catalogCommittedUtc": { "type": "string", "description": "UTC time of that committed run (ISO 8601)." },
+              "catalogProfile": { "type": "string", "description": "Extraction profile of the committed snapshot." },
+              "catalogGeneration": { "type": "integer", "minimum": 0, "description": "Library generation verified while reading the records." },
               "albums": { "type": "integer", "minimum": 0, "description": "Distinct album folders loaded from this catalog." },
               "tracks": { "type": "integer", "minimum": 0 },
               "albumsInGroups": { "type": "integer", "minimum": 0, "description": "Albums from this catalog that appear in a duplicate group." },

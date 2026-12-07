@@ -45,7 +45,8 @@ Example:
 `verify` adds integrity decoding and `analyze` adds signal measurements. `exportJson`, `archiveFlacMetadata`,
 `fullRescan`, and `allowMassRemoval` are booleans defaulting to `false`. An optional export failure yields
 `completed.status: failed` with an error diagnostic; a successfully
-committed SQLite snapshot remains available. The run report distinguishes this with `sqliteCommitted: true`.
+committed SQLite snapshot remains available. The run report distinguishes this with `sqliteCommitted: true`
+and records the two optional sink outcomes in `catalogJsonOutcome` and `catalogArchiveOutcome`.
 `groupOverrides` may contain `rawTags`, `findings`, `integrity`, or `signal` boolean members; omitted members use
 the selected profile's defaults. G1 identity, G2 technical properties, G3 normalized tags and G5 structure are
 always extracted. These optional groups correspond to G4 raw tags, G6 findings, G7 integrity and G8 signal; signal
@@ -57,8 +58,10 @@ before relying on group selection because older v1 workers may ignore new fields
 `listCatalogs` inventories the SQLite database, not export folders. The `libraryId` identifies
 the collection and `contentKey` changes when its committed generation changes. Multiple rows can share the same
 `catalogPath`. Pass one or more ready `libraryId` values as `duplicates.libraryIds` to match the committed records.
-Shared-catalog reports carry those IDs on `context.collections`; optional review copies still revalidate the source
-evidence before copying.
+Shared-catalog reports carry those IDs on `context.collections`, with the committed run ID, commit time, profile and
+generation that were read; optional review copies refuse active reservations for the selected libraries and
+revalidate the catalog snapshot and source evidence before copying. Selecting a
+committed library without current albums completes successfully with no groups.
 
 For MP3 conversion, `tagIssueResolutions` is an optional object keyed by `emptyValues`, `numericGenre`,
 `embeddedNul`, `flacOnlyBlocks`, and `replayGain`. Values are `apply`, `alternative`, `skipFiles`, or `stop`,

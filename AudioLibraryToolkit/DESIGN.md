@@ -577,6 +577,14 @@ matching stable `LibraryId`, and an unchanged configured root. It loads the sele
 generation within the same SQLite read transaction; a publication or relink between selection and reading requires
 reselection rather than mixing inventory with newer albums. Catalogs with changed roots, incomplete runs, or
 no configured library are shown as unavailable. The menu duplicate path does not depend on JSON files.
+A selected committed library with zero current albums is valid input: matching succeeds with no candidates or
+groups (and an empty report when requested). An empty selection, unknown ID, missing commit or unreadable catalog
+still fails.
+The menu preview shows the effective duplicate policy without editing or saving it. For a confirmed quarantine
+copy, the backend holds the job registry's catalog reservation lock across catalog generation verification,
+fresh source checks and the verified copy. A running, paused or interrupted catalog job for a selected
+library refuses the copy with the job ID. Read-only matching does not acquire the copy lease. New catalog
+reservations may have to retry while any copy holds the registry lock; existing unrelated jobs can continue.
 
 CLI `catalogs` and worker `listCatalogs` use `ListSharedCatalogs` to serialize SQLite inventory as JSON lines.
 Records use stable library IDs and a generation-based content key. They never discover, parse, or delete export
@@ -636,7 +644,8 @@ sibling `.partial` and atomic no-overwrite publication; an
 existing report or a path inside any source library is refused. Report generation fails for legacy input without a
 trusted library root, and a failed or stopped run still records its status.
 Current reports also carry a descriptive top-level `context` (creation time, matcher settings and, per compared
-library, its source root plus album, track, albums-in-groups and group counts), built in
+library, its source root, the committed snapshot it read (run ID, commit time, extraction profile and generation
+verified by `CatalogDatabase::ReadAlbums`) plus album, track, albums-in-groups and group counts), built in
 `ProcessCatalogDuplicateAlbums` and written by `writeDuplicateReport`. It is optional for readers,
 absent in older reports, and never authorizes changing source albums.
 Groups optionally carry `albumDetails`, serialized by `DuplicateComparison::AlbumDetailsJson` from the same
@@ -734,12 +743,19 @@ current-file and removal counts inside its `BEGIN IMMEDIATE` transaction and rol
 `CatalogDatabase::ListLibraries` exposes status and counts; `ReadAlbums` filters by stable library ID. JSON export
 remains an optional catalog artifact and can be regenerated from a committed snapshot without reopening source audio.
 
-Manage catalogs lists SQLite library status and counts and can validate the database, committed records and counts
-without rereading source audio. If present, it also verifies the current JSON export's run ID, complete batch
-inventory, hashes, record schemas and album fragments, and the latest run's archive manifest and hashes; absent
-optional exports are not errors. It can regenerate a manifest-backed JSON export from a read snapshot under
+Manage catalogs separates catalog status and counts, configuration membership, source availability, current job,
+and artifact presence. Presence is not validation. Validate checks the schema definitions, schema and enum
+documentation, integrity, foreign keys, record/run associations and selected committed records and counts without
+rereading source audio. It verifies present JSON exports against their producing committed run and library,
+including complete batch inventory, hashes, record schemas and fragments. A valid older export is labelled
+older rather than corrupt; absent optional exports are not errors. It verifies the latest run's native archive
+manifest and hashes and can regenerate a manifest-backed JSON export from a read snapshot under
 `catalog-json-reexports/library-<id>/`, after confirmation. This does not reopen audio or replace scan-time
-exports and native archives.
+exports and native archives. Scan-time manifests use their scan ID as the catalog run ID; re-exports carry a
+separate `producingCatalogRunId`. Re-exports without that association cannot be verified against the catalog.
+`BACKUP` previews and creates a verified standalone SQLite snapshot and SHA-256 manifest under
+`OutDirectory/catalog-backups`, on local storage outside the sources. It does not restore or prune backups,
+or include audio and external artifacts.
 `FORGET` changes an active library's lifecycle state
 without deleting rows or exports; matching and incremental reuse exclude it until a new run commits. The update
 requires the generation displayed to the user to still be current.
@@ -747,6 +763,9 @@ requires the generation displayed to the user to still be current.
 SQLite uses WAL with `synchronous=FULL`; imports update the live database under a transaction rather than replacing
 the whole file or manually deleting journal sidecars (K-111). Unsupported or network storage is refused before live
 catalog writes. Schema documentation and interpretation guidance remain queryable from the database.
+Per-run scan reports distinguish the SQLite commit (`sqliteCommitted`) from JSON and native archive
+publication (`catalogJsonOutcome`, `catalogArchiveOutcome`). Missing reports after interruption do not imply
+that a sink succeeded or failed. These are report artifacts, not an additional SQLite run-attempt history.
 
 ### Operation-based output layout
 

@@ -180,7 +180,7 @@ fs::path scanOutputIoPath(const fs::path& path)
 #endif
 }
 
-fs::path uniqueSiblingPath(const fs::path& path, const char* marker)
+fs::path uniqueSiblingPath(const fs::path& path, const char* marker, const char* prefix = ".afc")
 {
     static std::atomic_uint64_t sequence{ 0 };
     const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -189,7 +189,7 @@ fs::path uniqueSiblingPath(const fs::path& path, const char* marker)
 #else
     const auto processId = getpid();
 #endif
-    fs::path filename = ".afc";
+    fs::path filename = prefix;
     filename += fs::path(marker);
     filename += fs::path(std::to_string(processId) + "-" + std::to_string(timestamp) +
         "-" + std::to_string(++sequence));
@@ -300,6 +300,7 @@ struct ScanManifestArchive
 struct ScanManifestData
 {
     std::string id;
+    std::string producingCatalogRunId;
     std::vector<ScanManifestBatch> batches;
     std::vector<ScanManifestArchive> archives;
     std::map<std::string, std::size_t> unsupportedFormats;
@@ -359,7 +360,7 @@ std::optional<std::string> sha256Text(std::string_view value)
     return result;
 }
 
-bool isLowerHex(const std::string& value)
+bool isLowerHex(std::string_view value)
 {
     return std::ranges::all_of(value, [](unsigned char ch) {
         return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
@@ -415,6 +416,14 @@ bool parseScanManifest(const fs::path& path, ScanManifestData& manifest)
     ScanManifestData parsed;
     parsed.id = std::string(document["scanId"].GetString(),
         document["scanId"].GetStringLength());
+    if (document.HasMember("producingCatalogRunId")) {
+        const auto& run = document["producingCatalogRunId"];
+        if (!run.IsString() || run.GetStringLength() == 0) {
+            spdlog::error("Invalid producing catalog run in scan manifest '{}'.", pathToUtf8(path));
+            return false;
+        }
+        parsed.producingCatalogRunId.assign(run.GetString(), run.GetStringLength());
+    }
     std::set<std::string> names;
     for (const auto& batch : document["batches"].GetArray()) {
         if (!batch.IsObject() || !batch.HasMember("file") || !batch["file"].IsString() ||
@@ -510,6 +519,11 @@ bool writeScanManifest(const fs::path& stagedDirectory, ScanManifestData& manife
     writer.Key("schemaVersion"); writer.Int(1);
     writer.Key("scanId"); writer.String(manifest.id.data(),
         static_cast<rapidjson::SizeType>(manifest.id.size()));
+    if (!manifest.producingCatalogRunId.empty()) {
+        writer.Key("producingCatalogRunId");
+        writer.String(manifest.producingCatalogRunId.data(),
+            static_cast<rapidjson::SizeType>(manifest.producingCatalogRunId.size()));
+    }
     writer.Key("batchIntegrity");
     writer.String("SHA-256 of every staged media_out_*.json file; consumers must match the complete set.");
     writer.Key("archivePolicy");
@@ -729,6 +743,8 @@ struct ScanReport
     std::string sourceRoot;
     std::string outputDirectory;
     std::optional<bool> sqliteCommitted;
+    const char* catalogJsonOutcome{nullptr};
+    const char* catalogArchiveOutcome{nullptr};
     ScanDiscoveryCounts discovery;
     std::size_t albumsSerialized{ 0 };
     std::size_t tracksSerialized{ 0 };
@@ -759,6 +775,10 @@ std::string serializeScanReport(const ScanReport& report)
     if (report.sqliteCommitted.has_value()) {
         writer.Key("sqliteCommitted");
         writer.Bool(*report.sqliteCommitted);
+    }
+    if (report.catalogJsonOutcome) {
+        writer.Key("catalogJsonOutcome"); writer.String(report.catalogJsonOutcome);
+        writer.Key("catalogArchiveOutcome"); writer.String(report.catalogArchiveOutcome);
     }
     writer.Key("counts");
     writer.StartObject();
@@ -1286,14 +1306,17 @@ std::map<std::string, MediaRecord> loadCatalogCache(
     return cache;
 }
 
-bool validateCatalogExport(const fs::path& directory, const std::string& expectedRunId)
+bool validateCatalogExport(const fs::path& directory, const fs::path& database,
+    const CatalogLibraryInfo& library, std::string_view storageKind, bool reexport)
 {
     ScanManifestData manifest;
-    if (!parseScanManifest(directory / "scan-manifest.json", manifest) ||
-        manifest.id != expectedRunId) {
-        spdlog::error("Catalog export manifest does not match the producing run.");
+    if (!parseScanManifest(directory / "scan-manifest.json", manifest)) return false;
+    const auto& runId = reexport ? manifest.producingCatalogRunId : manifest.id;
+    if (runId.empty()) {
+        spdlog::error("Catalog re-export has no verifiable producing run.");
         return false;
     }
+    if (!CatalogDatabase::VerifyCommittedRun(database, library.libraryUid, runId, storageKind)) return false;
     const auto files = findJsonFiles(directory);
     AlbumCollection collection;
     auto albums = std::make_shared<DirectoryContentEntryList>();
@@ -1311,6 +1334,8 @@ bool validateCatalogExport(const fs::path& directory, const std::string& expecte
         spdlog::error("Catalog export contains incomplete or inconsistent album fragments.");
         return false;
     }
+    std::cout << "Validated JSON batches, manifest hashes, records, and album fragments: "
+        << (runId == library.latestFullRunId ? "current snapshot" : "older snapshot") << " [" << runId << "].\n";
     return true;
 }
 
@@ -1867,7 +1892,7 @@ MenuConfirmation SelectDuplicateCatalogs(const std::vector<CatalogInventoryEntry
     }
 }
 
-MenuConfirmation ReadManualSetting(const char* prompt, std::string& response)
+MenuConfirmation ReadManualSetting(const char* prompt, std::string& response, bool uppercase = true)
 {
     std::cout << prompt << std::flush;
     if (!std::getline(std::cin, response)) {
@@ -1879,13 +1904,15 @@ MenuConfirmation ReadManualSetting(const char* prompt, std::string& response)
         return MenuConfirmation::Exit;
     }
     response = trimMenuResponse(response);
-    std::transform(response.begin(), response.end(), response.begin(),
+    auto command = response;
+    std::transform(command.begin(), command.end(), command.begin(),
         [](unsigned char character) { return static_cast<char>(std::toupper(character)); });
-    if (response == "BACK") {
+    if (uppercase) response = command;
+    if (command == "BACK") {
         std::cout << "Back to menu. No action was started.\n";
         return MenuConfirmation::Back;
     }
-    if (response == "EXIT") {
+    if (command == "EXIT") {
         std::cout << "Cancelled. No action was started.\n";
         return MenuConfirmation::Exit;
     }
@@ -1920,7 +1947,8 @@ MenuConfirmation ConfigureManualMp3(ConversionOptions& options, bool& overwrite)
             if (choice != MenuConfirmation::Run) {
                 return choice;
             }
-            if (response.empty() || response == "NO") {
+            if (response.empty()) return MenuConfirmation::Run;
+            if (response == "NO") {
                 value = false;
                 return MenuConfirmation::Run;
             }
@@ -1931,8 +1959,9 @@ MenuConfirmation ConfigureManualMp3(ConversionOptions& options, bool& overwrite)
             std::cout << "Invalid selection. Enter YES or NO.\n";
         }
     };
-    const auto downmix = readBoolean(
-        "Allow multichannel audio to be downmixed to stereo [NO] (YES/NO): ", options.downmixToStereo);
+    const auto downmix = readBoolean(options.downmixToStereo
+        ? "Allow multichannel audio to be downmixed to stereo [YES] (YES/NO): "
+        : "Allow multichannel audio to be downmixed to stereo [NO] (YES/NO): ", options.downmixToStereo);
     if (downmix != MenuConfirmation::Run) {
         return downmix;
     }
@@ -2395,6 +2424,8 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
                 return false;
             }
             ShowConversionPreview(plan);
+            if (!options.preset.empty()) std::cout << "  Preset: " << options.preset << '\n';
+            std::cout << "  Conversion profile fingerprint: " << plan.profileFingerprint << '\n';
             plans.push_back(std::move(plan));
         }
         return true;
@@ -2530,11 +2561,37 @@ int ConvertFLACToMP3(const std::vector<MediaDirectoryElement>& libraries, const 
 MenuConfirmation ConfigureMenuConversion(ConversionOptions& options, bool& overwrite)
 {
     std::cout << "\nChoose an output target: 1 FLAC, 2 MP3, 3 Opus, 4 AAC [1].\n"
-        "Enter keeps FLAC; BACK returns to the menu; EXIT quits.\n";
+        "Enter keeps FLAC; PRESET chooses an existing conversion preset; BACK returns to the menu; EXIT quits.\n";
     for (;;) {
         std::string response;
         const auto choice = ReadManualSetting("Target [1-4]: ", response);
         if (choice != MenuConfirmation::Run) return choice;
+        if (response == "PRESET") {
+            const auto& presets = AppSettingsJson::AppSetting()->Presets;
+            for (std::size_t index = 0; index < presets.size(); ++index) {
+                std::cout << "  " << index + 1 << " - " << presets[index].Name
+                    << " (" << AudioTargetName(presets[index].Target) << ")\n";
+            }
+            const auto presetChoice = ReadManualSetting("Preset number (Enter returns to targets): ", response);
+            if (presetChoice != MenuConfirmation::Run) return presetChoice;
+            if (response.empty()) continue;
+            std::size_t index = 0;
+            const auto end = response.data() + response.size();
+            const auto parsed = std::from_chars(response.data(), end, index);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !index || index > presets.size()) {
+                std::cout << "Invalid preset number.\n";
+                continue;
+            }
+            const auto& preset = presets[index - 1];
+            options.targetSpecified = false;
+            std::string error;
+            if (!ApplyConversionPreset(preset, options, error)) {
+                spdlog::error("Cannot apply conversion preset: {}", error);
+                return MenuConfirmation::Error;
+            }
+            options.preset = preset.Name;
+            break;
+        }
         if (response.empty() || response == "1" || response == "FLAC") {
             options.target = AudioTarget::Flac;
             break;
@@ -2565,7 +2622,8 @@ MenuConfirmation ConfigureMenuConversion(ConversionOptions& options, bool& overw
             std::string response;
             const auto choice = ReadManualSetting(prompt, response);
             if (choice != MenuConfirmation::Run) return choice;
-            if (response.empty() || response == "NO") {
+            if (response.empty()) return MenuConfirmation::Run;
+            if (response == "NO") {
                 value = false;
                 return MenuConfirmation::Run;
             }
@@ -2578,8 +2636,9 @@ MenuConfirmation ConfigureMenuConversion(ConversionOptions& options, bool& overw
     };
 
     if (IsLossyTarget(options.target)) {
-        const auto downmix = readBoolean(
-            "Allow multichannel audio to be downmixed to stereo [NO] (YES/NO): ",
+        const auto downmix = readBoolean(options.downmixToStereo
+            ? "Allow multichannel audio to be downmixed to stereo [YES] (YES/NO): "
+            : "Allow multichannel audio to be downmixed to stereo [NO] (YES/NO): ",
             options.downmixToStereo);
         if (downmix != MenuConfirmation::Run) return downmix;
     }
@@ -2644,23 +2703,61 @@ int RepairConfiguredLibraries(const std::vector<MediaDirectoryElement>& librarie
     const fs::path& outputRoot, RepairIntegrity::Categories categories, ManualOperationSummary& summary)
 {
     summary.unit = "audio files repaired";
-    if (libraries.empty()) {
+    std::vector<MediaDirectoryElement> selected;
+    std::vector<MediaDirectoryElement> protectedLibraries;
+    for (const auto& library : libraries) {
+        if (library.isActive) selected.push_back(library);
+        if (!library.mediaPath.empty()) {
+            protectedLibraries.push_back(library);
+            protectedLibraries.back().isActive = true;
+        }
+    }
+    if (selected.empty()) {
         spdlog::error("No active media libraries configured for repair.");
         return 1;
     }
 
+    std::map<std::string, fs::path> subtrees;
     bool inspectOnly = true;
     for (;;) {
         std::string response;
         const auto choice = ReadManualSetting(
-            "Choose mode: Inspect only [1] or Create repaired copies [2] (default: 1): ", response);
+            "Choose mode: Inspect only [1] or Create repaired copies [2] (default: 1), LIBRARIES or SUBTREE: ", response);
         if (choice != MenuConfirmation::Run) return cancelledMenuResult(choice);
+        if (response == "LIBRARIES") {
+            const auto selection = ChooseCatalogLibraries(libraries, selected);
+            if (selection != MenuConfirmation::Run) return cancelledMenuResult(selection);
+            continue;
+        }
+        if (response == "SUBTREE") {
+            if (selected.size() != 1) {
+                std::cout << "Select one library with LIBRARIES before setting its subtree.\n";
+                continue;
+            }
+            const auto scope = ReadManualSetting("Relative folder (Enter clears the subtree): ", response, false);
+            if (scope != MenuConfirmation::Run) return cancelledMenuResult(scope);
+            const auto& library = selected.front();
+            if (response.empty()) {
+                subtrees.erase(library.mediaPath);
+                continue;
+            }
+            const auto relative = pathFromUtf8(response);
+            if (relative.has_root_path() || std::ranges::any_of(relative, [](const auto& part) {
+                    return part == "." || part == "..";
+                })) {
+                std::cout << "Choose a relative folder without traversal components.\n";
+                continue;
+            }
+            subtrees[library.mediaPath] = relative;
+            std::cout << "  Selected subtree: " << pathToUtf8(relative) << '\n';
+            continue;
+        }
         if (response.empty() || response == "1") break;
         if (response == "2") {
             inspectOnly = false;
             break;
         }
-        std::cout << "Invalid selection. Enter 1 or 2.\n";
+        std::cout << "Invalid selection. Enter 1, 2, LIBRARIES or SUBTREE.\n";
     }
 
     bool overwrite = false;
@@ -2707,17 +2804,42 @@ int RepairConfiguredLibraries(const std::vector<MediaDirectoryElement>& librarie
 
     std::vector<AudioRepair::Plan> plans;
     plans.reserve(libraries.size());
-    for (const auto& library : libraries) {
-        const fs::path source = pathFromUtf8(library.mediaPath);
+    for (const auto& library : selected) {
+        const fs::path libraryRoot = pathFromUtf8(library.mediaPath);
+        const auto subtree = subtrees.find(library.mediaPath);
+        auto source = libraryRoot;
+        if (subtree != subtrees.end()) {
+            for (const auto& part : subtree->second) {
+                source /= part;
+                std::error_code ec;
+                if (!fs::is_directory(source, ec) || ec || PlatformUtils::IsLinkOrReparsePoint(source)) {
+                    spdlog::error("Repair subtree is unavailable or uses a link: '{}'.", pathToUtf8(source));
+                    return 1;
+                }
+            }
+            if (!isSameOrChildPath(fs::canonical(source), fs::canonical(libraryRoot))) {
+                spdlog::error("Repair subtree resolves outside the configured library.");
+                return 1;
+            }
+        }
+        const auto sourceKey = fs::canonical(source);
+        if (std::ranges::any_of(plans, [&](const auto& previous) {
+            const auto previousKey = fs::canonical(previous.input);
+            return isSameOrChildPath(sourceKey, previousKey) || isSameOrChildPath(previousKey, sourceKey);
+        })) {
+            spdlog::error("Selected repair input scopes overlap: '{}'.", pathToUtf8(source));
+            return 1;
+        }
         const fs::path name = pathFromUtf8(library.mediaName && !library.mediaName->empty()
-            ? *library.mediaName : directoryNameUtf8(source));
+            ? *library.mediaName : directoryNameUtf8(libraryRoot));
         if (name.empty() || name == "." || name == ".." || name.has_root_path() || name.has_parent_path()) {
             spdlog::error("Library name must be a single directory name: '{}'.", pathToUtf8(name));
             return 1;
         }
         AudioRepair::Plan plan;
-        const auto target = OutputLayout::Repair(outputRoot, name);
-        if (!ApplicationServiceOperations::ValidateRepairOutput(target, libraries)) return 1;
+        auto target = OutputLayout::Repair(outputRoot, name);
+        if (subtree != subtrees.end()) target /= subtree->second;
+        if (!ApplicationServiceOperations::ValidateRepairOutput(target, protectedLibraries)) return 1;
         if (AudioRepair::Prepare(source, target, overwrite, rules, plan, plan.workers, inspectOnly, categories) != 0) return 1;
         if (!inspectOnly) summary.outputs.push_back(absoluteDisplayPath(target));
         std::cout << (inspectOnly ? "\nInspect FLAC/MP3 (no repaired copies)\n"
@@ -3160,7 +3282,11 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         scanReport.scanTier = AppSettingsJson::AppSetting()->ScanTier;
         scanReport.sourceRoot = pathToUtf8(libraryIoPath);
         scanReport.outputDirectory = pathToUtf8(targetDirectory);
-        if (publication) scanReport.sqliteCommitted = false;
+        if (publication) {
+            scanReport.sqliteCommitted = false;
+            scanReport.catalogJsonOutcome = publication->exportJson ? "not-attempted" : "not-requested";
+            scanReport.catalogArchiveOutcome = publication->exportArchives ? "not-attempted" : "not-requested";
+        }
         const auto reportDirectory = publication ? publication->reportRoot / scanReport.runId : targetDirectory;
         FFmpeg::ScopedRunLogCapture unscopedFfmpegLogs("scan");
         const auto appendUnscopedFfmpegLogs = [&] {
@@ -3670,8 +3796,13 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                 return 1;
             }
             scanReport.sqliteCommitted = true;
-            if (publication->exportArchives &&
-                !publication->exportArchives(albums, libraryIoPath, scanReport)) partial = true;
+            if (publication->exportArchives) {
+                const bool archived = publication->exportArchives(albums, libraryIoPath, scanReport);
+                scanReport.catalogArchiveOutcome = archived ? "installed" : "failed";
+                partial = !archived;
+            }
+            // Until verified installation succeeds, all subsequent JSON publication errors leave this outcome failed.
+            if (publication->exportJson) scanReport.catalogJsonOutcome = "failed";
             if (publication->exportJson && !jsonStagingFailed && count == 0) {
                 const auto emptyBatch = mediaEntry.getMediaJsonPath(stagingRoot, ++count);
                 std::ofstream emptyOutput(emptyBatch, std::ios::binary);
@@ -3775,6 +3906,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             summary->completed += count;
         }
         scanReport.batchesInstalled = scanReport.batchesStaged;
+        if (publication) scanReport.catalogJsonOutcome = "installed";
         appendUnscopedFfmpegLogs();
         scanReport.status = partial ? "failed" : "completed";
         scanReport.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3851,6 +3983,11 @@ struct DuplicateReportContext
         std::size_t albums = 0;
         std::size_t tracks = 0;
         std::string libraryUid;
+        // Committed snapshot that ReadAlbums verified for the loaded records.
+        std::string runId;
+        std::string committedUtc;
+        std::string profile;
+        std::uint64_t generation = 0;
     };
     std::string createdUtc;
     std::vector<Collection> collections;
@@ -3897,6 +4034,10 @@ bool writeDuplicateReport(const fs::path& reportPath, const char* status,
         writer.Key("catalogPath"); writeJsonString(writer, pathToUtf8(collection.catalogPath));
         writer.Key("libraryId"); writeJsonString(writer, collection.libraryUid);
         writer.Key("sourcePath"); writeJsonString(writer, pathToUtf8(collection.sourcePath));
+        writer.Key("catalogRunId"); writeJsonString(writer, collection.runId);
+        writer.Key("catalogCommittedUtc"); writeJsonString(writer, collection.committedUtc);
+        writer.Key("catalogProfile"); writeJsonString(writer, collection.profile);
+        writer.Key("catalogGeneration"); writer.Uint64(collection.generation);
         writer.Key("albums"); writer.Uint64(collection.albums);
         writer.Key("tracks"); writer.Uint64(collection.tracks);
         writer.Key("albumsInGroups"); writer.Uint64(albumsInGroups[index]);
@@ -4035,6 +4176,20 @@ bool writeDuplicateReport(const fs::path& reportPath, const char* status,
 }
 }
 
+DuplicateMatcher::Options effectiveDuplicateOptions()
+{
+    const auto settings = AppSettingsJson::AppSetting();
+    DuplicateMatcher::Options options;
+    options.durationTolerancePercent = settings->SizeMatchPercentageThreshold;
+    options.durationToleranceSeconds = settings->DuplicateDurationToleranceSeconds;
+    options.minMatchingTracks = static_cast<std::size_t>((std::max)(1, settings->MinMatchingTracksForDuplicate));
+    options.fuzzyNames = settings->DuplicateFuzzyNames;
+    options.stripEditionText = settings->DuplicateStripEditionText;
+    options.partialMatches = settings->DuplicatePartialMatches;
+    options.partialMinCoverage = settings->DuplicatePartialMinCoverage;
+    return options;
+}
+
 int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums, bool openDuplicateFolders,
     ManualOperationSummary* summary = nullptr, const DuplicateReview::Options* review = nullptr,
     const fs::path& reportPath = {}, const std::vector<fs::path>* quarantinePaths = nullptr,
@@ -4043,9 +4198,13 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
 	AlbumCollection albumCollection;
 	std::shared_ptr<DirectoryContentEntryList> albumListPtr = std::make_shared<DirectoryContentEntryList>();
 
-    if (catalogAlbums.empty()) {
-        spdlog::error("Selected catalogs contain no current albums.");
+    // A committed but empty library is a valid input with zero candidates; only a missing selection fails.
+    if (catalogAlbums.empty() && catalogLibraries.empty()) {
+        spdlog::error("No committed catalogs were selected for duplicate matching.");
         return 1;
+    }
+    if (catalogAlbums.empty()) {
+        spdlog::info("Selected catalogs contain no current albums; there are no duplicate candidates.");
     }
     if (!reportPath.empty()) {
         std::error_code ec;
@@ -4060,7 +4219,8 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
     *albumListPtr = catalogAlbums;
     for (const auto& library : catalogLibraries) {
         reportContext.collections.push_back({
-            databasePath, library.currentRoot, 0, 0, library.libraryUid});
+            databasePath, library.currentRoot, 0, 0, library.libraryUid,
+            library.latestFullRunId, library.latestFullRunUtc, library.profile, library.generation});
     }
     for (const auto& album : *albumListPtr) {
         for (const auto& track : album.trackList) {
@@ -4121,6 +4281,16 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
         }
         std::set<fs::path> sourceRoots;
         bool unknownSourceRoot = false;
+        for (const auto& library : catalogLibraries) {
+            std::error_code rootError;
+            const auto root = fs::canonical(library.currentRoot, rootError);
+            if (rootError || !fs::is_directory(root, rootError) || rootError) {
+                spdlog::error("Cannot resolve source library root for duplicate report safety: '{}'.",
+                    pathToUtf8(library.currentRoot));
+                return 1;
+            }
+            sourceRoots.insert(root);
+        }
         for (const auto& album : albums) {
             if (album.trackList.empty()) continue;
             for (const auto& track : album.trackList) {
@@ -4160,14 +4330,7 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
     }
 
     const auto settings = AppSettingsJson::AppSetting();
-    DuplicateMatcher::Options matchOptions;
-    matchOptions.durationTolerancePercent = settings->SizeMatchPercentageThreshold;
-    matchOptions.durationToleranceSeconds = settings->DuplicateDurationToleranceSeconds;
-    matchOptions.minMatchingTracks = static_cast<std::size_t>((std::max)(1, settings->MinMatchingTracksForDuplicate));
-    matchOptions.fuzzyNames = settings->DuplicateFuzzyNames;
-    matchOptions.stripEditionText = settings->DuplicateStripEditionText;
-    matchOptions.partialMatches = settings->DuplicatePartialMatches;
-    matchOptions.partialMinCoverage = settings->DuplicatePartialMinCoverage;
+    const auto matchOptions = effectiveDuplicateOptions();
     reportContext.matching = matchOptions;
 
     spdlog::info("Finding duplicated albums...");
@@ -4577,6 +4740,50 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
                         }
                     }
                 };
+                const auto runConfirmedCopy = [&](const std::vector<bool>& copied, const std::function<void()>& copy) {
+                    const auto storageKind = settings->CatalogStorageKind;
+                    std::vector<CatalogLibraryInfo> current;
+                    if (!CatalogDatabase::ListLibraries(databasePath, current, storageKind)) {
+                        throw std::runtime_error("Cannot verify catalog source roots before duplicate copy.");
+                    }
+                    const auto state = fs::weakly_canonical(Jobs::StateDirectory() / "jobs");
+                    const auto reservationPath = fs::weakly_canonical(state / "catalog-reservations.lock");
+                    const auto unsafeState = [&](const fs::path& root) {
+                        const auto key = fs::weakly_canonical(root);
+                        return isSameOrChildPath(state, key) || isSameOrChildPath(reservationPath, key);
+                    };
+                    if (std::ranges::any_of(current, [&](const auto& library) {
+                            return unsafeState(library.currentRoot);
+                        }) || std::ranges::any_of(settings->MediaDirectoryList, [&](const auto& library) {
+                            return !library.mediaPath.empty() && unsafeState(pathFromUtf8(library.mediaPath));
+                        })) {
+                        throw std::runtime_error("The catalog reservation registry overlaps a source library.");
+                    }
+                    const auto dbKey = normalizedCatalogPath(databasePath);
+                    std::vector<Jobs::CatalogReservationTarget> targets;
+                    for (const auto& library : catalogLibraries) {
+                        const auto key = sha256Text(dbKey + '\n' + library.libraryUid);
+                        if (!key) throw std::runtime_error("Cannot identify the catalog reservation for duplicate copy.");
+                        targets.push_back({*key, library.currentRoot});
+                    }
+                    Jobs::WithCatalogCopyLease(targets, [&] {
+                        if (!CatalogDatabase::ListLibraries(databasePath, current, storageKind)) {
+                            throw std::runtime_error("Cannot verify the catalog snapshot before duplicate copy.");
+                        }
+                        for (const auto& selected : catalogLibraries) {
+                            if (std::ranges::none_of(current, [&](const CatalogLibraryInfo& library) {
+                                return library.libraryUid == selected.libraryUid &&
+                                    library.lifecycleState == "active" &&
+                                    library.generation == selected.generation &&
+                                    library.currentRoot == selected.currentRoot;
+                            })) {
+                                throw std::runtime_error("The selected catalog changed. Match again before copying.");
+                            }
+                        }
+                        validateEvidence(copied);
+                        copy();
+                    });
+                };
                 DuplicateReview::GroupResult decision;
                 if (quarantinePaths) {
                     std::vector<std::size_t> selectedPositions;
@@ -4641,7 +4848,7 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
                     std::istringstream scriptedInput(scripted.str());
                     std::ostringstream scriptedOutput;
                     decision = DuplicateReview::ReviewGroup(paths, directMatches, review->libraryRoots,
-                        review->outputRoot, false, scriptedInput, scriptedOutput, validateEvidence);
+                        review->outputRoot, false, scriptedInput, scriptedOutput, runConfirmedCopy);
                     std::cout << scriptedOutput.str();
                     if (decision.action != DuplicateReview::Action::Continue ||
                         decision.copiedAlbums.size() != selectedPositions.size()) {
@@ -4652,7 +4859,7 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
                 else {
                     decision = DuplicateReview::ReviewGroup(paths, directMatches,
                         review->libraryRoots, review->outputRoot, openDuplicateFolders, std::cin, std::cout,
-                        validateEvidence);
+                        runConfirmedCopy);
                 }
                 for (std::size_t i = 0; i < decision.copiedAlbums.size(); ++i) {
                     const auto& copiedKey = albumKeys[remaining[decision.copiedAlbums[i]]];
@@ -5317,10 +5524,6 @@ int ApplicationServiceOperations::FindCatalogDuplicates(const CommandLineOptions
     std::vector<std::string> ids(seen.begin(), seen.end());
     DirectoryContentEntryList albums;
     if (!CatalogDatabase::ReadAlbums(database, ids, albums, settings->CatalogStorageKind, selected)) return 1;
-    if (albums.empty()) {
-        spdlog::error("Selected catalogs contain no current albums.");
-        return 1;
-    }
     std::vector<fs::path> paths;
     for (const auto& path : options.duplicateQuarantinePaths) paths.push_back(pathFromUtf8(path));
     return ProcessCatalogDuplicateAlbums(albums, paths.empty() && options.openDuplicateFolders, nullptr,
@@ -5350,6 +5553,101 @@ bool ApplicationServiceOperations::ValidateRepairOutput(const fs::path& output,
         }
     }
     return true;
+}
+
+int BackupCatalogMenu(const fs::path& database, const fs::path& output, std::string_view storageKind,
+    const std::vector<fs::path>& sources)
+{
+    const auto root = absoluteDisplayPath(output / "catalog-backups");
+    const auto key = fs::weakly_canonical(root);
+    const auto overlapsSource = [&](const fs::path& path) {
+        return std::ranges::any_of(sources, [&](const auto& source) {
+            const auto sourceKey = fs::weakly_canonical(source);
+            return isSameOrChildPath(path, sourceKey) || isSameOrChildPath(sourceKey, path);
+        });
+    };
+    const auto databaseKey = fs::canonical(database);
+    if (sources.empty() || overlapsSource(key) || isSameOrChildPath(databaseKey, key)) {
+        spdlog::error("Catalog backup destination overlaps a source or the live database.");
+        return 1;
+    }
+    std::string error;
+    if (!PlatformUtils::IsLocalCatalogStorage(key, "auto", error)) {
+        spdlog::error("Catalog backup destination is not supported: {}", error);
+        return 1;
+    }
+    std::cout << "\nBack up the shared SQLite catalog:\n  Database: " << pathToUtf8(database)
+        << "\n  Destination: " << pathToUtf8(root)
+        << "\nOnly the database is backed up; audio and exported artifacts are not copied.\n";
+    const auto confirmation = ConfirmPreview();
+    if (confirmation != MenuConfirmation::Run) return cancelledMenuResult(confirmation);
+    PlatformUtils::ScopedCurrentDirectory anchor;
+    if (overlapsSource(fs::weakly_canonical(root)) ||
+        !anchor.EnterValidatedDirectory(root, fs::weakly_canonical(sources.front()), true) ||
+        !anchor.IsAnchored(key)) return 1;
+    const auto target = uniqueSiblingPath(key / "catalog", "-backup-", "catalog");
+    const auto staged = anchor.ResolvePath(uniqueSiblingPath(target, ".staging-").filename());
+    if (!fs::create_directory(staged)) {
+        spdlog::error("Could not reserve the catalog backup staging directory.");
+        return 1;
+    }
+    struct RemoveBackupStaging {
+        const fs::path& path;
+        bool published{false};
+        ~RemoveBackupStaging() {
+            if (published) return;
+            std::error_code ec;
+            fs::remove_all(path, ec);
+            if (ec) spdlog::warn("Cannot clean catalog backup staging: {}", ec.message());
+        }
+    } cleanup{staged};
+    const auto backupFile = staged / "catalog.sqlite";
+    if (!CatalogDatabase::Backup(database, fs::absolute(backupFile), storageKind)) return 1;
+    const auto digest = sha256File(backupFile);
+    if (!digest) {
+        spdlog::error("Could not verify the catalog backup SHA-256.");
+        return 1;
+    }
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    writer.StartObject();
+    writer.Key("schemaVersion"); writer.Int(1);
+    writer.Key("createdUtc"); writer.String(Jobs::NowUtc().c_str());
+    writer.Key("sourceDatabase"); writer.String(pathToUtf8(databaseKey).c_str());
+    writer.Key("file"); writer.String("catalog.sqlite");
+    writer.Key("sha256"); writer.String(digest->c_str());
+    writer.EndObject();
+    std::ofstream manifest(staged / "backup-manifest.json", std::ios::binary);
+    manifest << buffer.GetString() << '\n';
+    manifest.close();
+    const auto destination = anchor.ResolvePath(target.filename());
+    if (!manifest || !anchor.IsAnchored(root) || overlapsSource(target) ||
+        fs::symlink_status(destination).type() != fs::file_type::not_found) {
+        spdlog::error("Catalog backup could not be safely published.");
+        return 1;
+    }
+    fs::rename(staged, destination);
+    cleanup.published = true;
+    if (!anchor.Restore()) {
+        spdlog::error("Catalog backup was published at '{}' but the working directory could not be restored.",
+            pathToUtf8(target));
+        return 1;
+    }
+    std::cout << "Verified catalog backup: " << pathToUtf8(target) << '\n';
+    return ReturnToMenu;
+}
+
+std::optional<fs::path> catalogReexportPath(const fs::path& output, std::string directoryId)
+{
+    if (directoryId.starts_with("adhoc:")) {
+        const auto digest = std::string_view(directoryId).substr(6);
+        if (digest.size() != 64 || !isLowerHex(digest)) return std::nullopt;
+        directoryId[5] = '-';
+    } else if (directoryId.empty() ||
+        directoryId.find_first_not_of("0123456789abcdefABCDEF-") != std::string::npos) {
+        return std::nullopt;
+    }
+    return absoluteDisplayPath(output / "catalog-json-reexports" / ("library-" + directoryId));
 }
 
 int ManageCatalogsMenu()
@@ -5415,18 +5713,30 @@ int ManageCatalogsMenu()
             << "; last full run: " << entry.latestFullRunStatus << ' ' << entry.latestFullRunUtc
             << " [" << entry.latestFullRunId << "]\n"
             << "    Source: " << pathToUtf8(entry.currentRoot)
-            << (sourceReachable ? " [reachable]" : " [unavailable]") << '\n'
+            << (sourceReachable ? " [reachable]" : " [unavailable]") << "; "
+            << (std::ranges::any_of(settings->MediaDirectoryList, [&](const auto& configured) {
+                    return configured.libraryId == entry.libraryUid;
+                }) ? "configured" : "not configured") << '\n'
             << "    Current job: " << (activeJob == jobs.end() ? "none" :
                 activeJob->id + " [" + activeJob->status + "]") << '\n'
-            << "    Exports: JSON " << jsonExportState
+            << "    Exports (presence only; use Validate for integrity): JSON " << jsonExportState
             << "; native archives for latest run " << archiveExportState << '\n';
     }
     for (;;) {
         std::string response;
         const auto choice = ReadManualSetting(
-            "Enter a catalog number to manage, or press Enter/BACK to return: ", response);
+            "Enter a catalog number, BACKUP for a verified SQLite backup, or Enter/BACK to return: ", response);
         if (choice != MenuConfirmation::Run) return cancelledMenuResult(choice);
         if (response.empty() || response == "BACK") return ReturnToMenu;
+        if (response == "BACKUP") {
+            std::vector<fs::path> sources;
+            for (const auto& library : settings->MediaDirectoryList) {
+                if (!library.mediaPath.empty()) sources.push_back(pathFromUtf8(library.mediaPath));
+            }
+            for (const auto& library : entries) sources.push_back(library.currentRoot);
+            return BackupCatalogMenu(databasePath, pathFromUtf8(settings->OutDirectory),
+                settings->CatalogStorageKind, sources);
+        }
         std::size_t selected = 0;
         const auto parsed = std::from_chars(response.data(), response.data() + response.size(), selected);
         if (parsed.ec != std::errc{} || parsed.ptr != response.data() + response.size() ||
@@ -5478,37 +5788,38 @@ int ManageCatalogsMenu()
                 spdlog::error("Catalog JSON export directory is unsafe or unavailable.");
                 return 1;
             }
-            if (jsonExportState == "present") {
-                if (!validateCatalogExport(jsonDirectory, library.latestFullRunId)) return 1;
-                std::cout << "Validated JSON batches, manifest hashes, records, and album fragments.\n";
+            if (jsonExportState == "present" &&
+                !validateCatalogExport(jsonDirectory, databasePath, library, settings->CatalogStorageKind, false)) return 1;
+            const auto reexport = catalogReexportPath(outputRoot, library.libraryUid);
+            if (!reexport || exportDirectoryState(*reexport) == "unsafe or unavailable") {
+                spdlog::error("Catalog JSON re-export location is unsafe or unavailable.");
+                return 1;
             }
+            if (exportDirectoryState(*reexport) == "present" &&
+                !validateCatalogExport(*reexport, databasePath, library, settings->CatalogStorageKind, true)) return 1;
             if (archiveExportState == "unsafe or unavailable") {
                 spdlog::error("Catalog native archive directory is unsafe or unavailable.");
                 return 1;
             }
             if (archiveExportState == "present") {
+                ScanManifestData archived;
+                if (!parseScanManifest(archiveDirectory / "scan-manifest.json", archived) ||
+                    archived.id != library.latestFullRunId) {
+                    spdlog::error("Native archive manifest does not match the committed run.");
+                    return 1;
+                }
                 if (!validateScanManifest(archiveDirectory, {}, nullptr, nullptr, true)) return 1;
                 std::cout << "Validated native archive manifest and archive hashes.\n";
             }
             return ReturnToMenu;
         }
         if (action == "3") {
-            auto directoryId = library.libraryUid;
-            if (directoryId.starts_with("adhoc:")) {
-                const auto digest = std::string_view(directoryId).substr(6);
-                if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
-                    spdlog::error("The ad-hoc catalog ID is not a safe export directory name.");
-                    return 1;
-                }
-                directoryId[5] = '-';
-            }
-            else if (directoryId.empty() ||
-                directoryId.find_first_not_of("0123456789abcdefABCDEF-") != std::string::npos) {
+            const auto reexport = catalogReexportPath(outputRoot, library.libraryUid);
+            if (!reexport) {
                 spdlog::error("The catalog ID is not a safe export directory name.");
                 return 1;
             }
-            const auto target = absoluteDisplayPath(pathFromUtf8(settings->OutDirectory) /
-                "catalog-json-reexports" / ("library-" + directoryId));
+            const auto& target = *reexport;
             const auto targetKey = fs::weakly_canonical(target);
             if (isSameOrChildPath(databaseKey, targetKey) || isSameOrChildPath(targetKey, databaseKey)) {
                 spdlog::error("Catalog JSON destination overlaps the live database.");
@@ -5554,6 +5865,7 @@ int ManageCatalogsMenu()
             } cleanup{staging};
             ScanManifestData manifest;
             manifest.id = pathToUtf8(staging.filename());
+            manifest.producingCatalogRunId = library.latestFullRunId;
             for (auto& album : *albums) album.scanManifestId = manifest.id;
             std::size_t nextBatch = 0;
             const auto openBatch = [&] {
@@ -5950,10 +6262,6 @@ int RunLegacyMenu()
                     appSettingPtr->CatalogStorageKind, selectedSnapshots)) {
                 return 1;
             }
-            if (catalogAlbums.empty()) {
-                spdlog::error("Selected catalogs contain no current albums. Catalog the libraries before matching.");
-                return 1;
-            }
             for (std::size_t i = 0; i < review.libraryRoots.size(); ++i) {
                 for (std::size_t j = i + 1; j < review.libraryRoots.size(); ++j) {
                     std::error_code ec1, ec2;
@@ -5976,6 +6284,13 @@ int RunLegacyMenu()
                 std::cout << "    Library: " << entry.name << " — "
                     << pathToUtf8(entry.sourcePath) << '\n';
             }
+            const auto policy = effectiveDuplicateOptions();
+            const auto enabled = [](bool value) { return value ? "on" : "off"; };
+            std::cout << "  Matching policy: duration tolerance " << policy.durationTolerancePercent
+                << "% or " << policy.durationToleranceSeconds << " s (whichever is greater); minimum tracks "
+                << policy.minMatchingTracks << "; fuzzy names " << enabled(policy.fuzzyNames)
+                << "; edition stripping " << enabled(policy.stripEditionText) << "; partial matches "
+                << enabled(policy.partialMatches) << " (minimum coverage " << policy.partialMinCoverage * 100 << "%).\n";
             std::cout << "  Output: console reports and matching album folders only on request.\n"
                 "  Matches are grouped; Enter continues, STOP ends review, and OPEN opens the group folders.\n"
                 "  Optional: choose an album number, then type COPY to copy its entire folder to:\n"
@@ -5989,14 +6304,15 @@ int RunLegacyMenu()
                 return cancelledMenuResult(confirmation);
             }
             summary.Start();
-            return ProcessCatalogDuplicateAlbums(catalogAlbums, true, &summary, &review);
+            return ProcessCatalogDuplicateAlbums(catalogAlbums, true, &summary, &review, {}, nullptr,
+                selectedSnapshots, databasePath);
         }
 
         case ConvertActionEnum::ExitEnum: //0 or end of input
             return 0;
 
         case ConvertActionEnum::RepairEnum: //7
-            return RepairConfiguredLibraries(mediaList, pathFromUtf8(appSettingPtr->OutDirectory),
+            return RepairConfiguredLibraries(appSettingPtr->MediaDirectoryList, pathFromUtf8(appSettingPtr->OutDirectory),
                 appSettingPtr->RepairCategories, summary);
 
         case ConvertActionEnum::UnfinishedWorkEnum: //8

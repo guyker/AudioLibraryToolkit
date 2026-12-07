@@ -78,4 +78,9 @@ public:
     static bool RelinkLibrary(const std::filesystem::path& databasePath, const CatalogLibraryInfo& library,
         const std::filesystem::path& newRoot, std::string_view storageKind);
     static bool Validate(const std::filesystem::path& databasePath, std::string_view storageKind);
+    static bool VerifyCommittedRun(const std::filesystem::path& databasePath, std::string_view libraryUid,
+        std::string_view runId, std::string_view storageKind);
+    // The destination is a new file in a caller-owned staging directory.
+    static bool Backup(const std::filesystem::path& databasePath, const std::filesystem::path& destination,
+        std::string_view storageKind);
 };

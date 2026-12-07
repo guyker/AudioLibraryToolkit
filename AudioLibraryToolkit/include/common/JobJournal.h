@@ -117,6 +117,16 @@ bool RemoveRecord(const std::string& id, std::string& error);
 bool IsRunning(const std::string& id);
 std::string RecordJson(const JobRecord& record);
 
+struct CatalogReservationTarget
+{
+    std::string key;
+    std::filesystem::path root;
+};
+
+// Holds the reservation registry lock for the duration of one confirmed copy.
+void WithCatalogCopyLease(const std::vector<CatalogReservationTarget>& targets,
+    const std::function<void()>& copy);
+
 struct InstalledEntry
 {
     std::string source;
