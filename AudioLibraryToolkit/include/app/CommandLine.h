@@ -17,7 +17,9 @@ enum class CommandAction
     Repair,
     Catalog,
     Duplicates,
+    TrackDuplicates,
     ListCatalogs,
+    ExportCatalogCsv,
     InitializeConfig,
     InitializeDefaultConfig,
     ReadConfiguration,
@@ -40,8 +42,13 @@ struct CommandLineOptions
     std::string logLevel;
     std::string reportPath;
     std::vector<std::string> duplicateLibraryIds;
+    std::vector<std::string> trackDuplicateLibraryIds;
+    std::vector<std::string> exportLibraryIds;
     std::vector<std::string> catalogLibraries;
     std::set<std::string> repairRules;
+    std::string repairCatalogLibraryId;
+    std::vector<std::string> repairCatalogFindingCodes;
+    std::optional<std::uint64_t> repairCatalogGeneration;
     RepairCategoryOptions::Overrides repairCategories;
     std::vector<std::string> duplicateQuarantinePaths;
     std::size_t repairJobs{ 4 };

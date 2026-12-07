@@ -199,11 +199,42 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             options.duplicateLibraryIds.emplace_back(id.GetString(), id.GetStringLength());
         }
     }
+    else if (operation == "trackDuplicates") {
+        options.action = CommandAction::TrackDuplicates;
+        if (!params.HasMember("libraryIds") || !params["libraryIds"].IsArray() ||
+            params["libraryIds"].Empty()) {
+            error = "libraryIds must be a non-empty array.";
+            return false;
+        }
+        for (const auto& id : params["libraryIds"].GetArray()) {
+            if (!id.IsString() || id.GetStringLength() == 0) {
+                error = "libraryIds must contain only non-empty strings.";
+                return false;
+            }
+            options.trackDuplicateLibraryIds.emplace_back(id.GetString(), id.GetStringLength());
+        }
+        if (!getString(params, "reportPath", options.reportPath, true, error)) return false;
+    }
     else if (operation == "listCatalogs") {
         options.action = CommandAction::ListCatalogs;
         if (params.HasMember("shared")) {
             error = "listCatalogs always reads SQLite; omit the shared parameter.";
             return false;
+        }
+    }
+    else if (operation == "exportCatalogCsv") {
+        options.action = CommandAction::ExportCatalogCsv;
+        if (!params.HasMember("libraryIds") || !params["libraryIds"].IsArray() ||
+            params["libraryIds"].Empty()) {
+            error = "libraryIds must be a non-empty array.";
+            return false;
+        }
+        for (const auto& id : params["libraryIds"].GetArray()) {
+            if (!id.IsString() || id.GetStringLength() == 0) {
+                error = "libraryIds must contain only non-empty strings.";
+                return false;
+            }
+            options.exportLibraryIds.emplace_back(id.GetString(), id.GetStringLength());
         }
     }
     else if (operation == "listUnfinishedWork") {
@@ -383,6 +414,24 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             !getBool(params, "dryRun", options.repairDryRun, error) ||
             !getBool(params, "removeId3v1", options.repairRemoveId3v1, error) ||
             !options.repairCategories.Read(params, "repairCategories", error)) return false;
+        if (!getString(params, "catalogLibraryId", options.repairCatalogLibraryId, false, error)) return false;
+        if (params.HasMember("catalogFindingCodes")) {
+            if (!params["catalogFindingCodes"].IsArray() || params["catalogFindingCodes"].Empty()) {
+                error = "catalogFindingCodes must be a non-empty array of finding codes.";
+                return false;
+            }
+            for (const auto& code : params["catalogFindingCodes"].GetArray()) {
+                if (!code.IsString() || code.GetStringLength() == 0) {
+                    error = "catalogFindingCodes must contain only non-empty strings.";
+                    return false;
+                }
+                options.repairCatalogFindingCodes.emplace_back(code.GetString(), code.GetStringLength());
+            }
+        }
+        if (options.repairCatalogLibraryId.empty() != options.repairCatalogFindingCodes.empty()) {
+            error = "catalogLibraryId and catalogFindingCodes must be supplied together.";
+            return false;
+        }
         if (params.HasMember("jobs")) {
             if (!params["jobs"].IsInt() || params["jobs"].GetInt() < 1 ||
                 params["jobs"].GetInt() > 16) {
@@ -524,7 +573,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.Key("capabilities");
         writer.StartArray();
         for (const auto* capability : std::array{
-                "convert", "catalog", "duplicates", "listCatalogs", "repair", "initializeConfig",
+                "convert", "catalog", "duplicates", "trackDuplicates", "listCatalogs", "exportCatalogCsv", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
                 "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
                 "listUnfinishedWork", "resume", "dismissUnfinishedWork", "retryFailedItems" }) {
@@ -537,6 +586,9 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("progress.structured.v1");
         writer.String("duplicates.libraryIds.v1");
         writer.String("catalogs.inventory.v1");
+        writer.String("catalog.csv-export.v1");
+        writer.String("duplicates.tracks.v1");
+        writer.String("repair.catalog-findings.v1");
         writer.String("catalog.group-overrides.v1");
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");

@@ -26,7 +26,7 @@ coverage of every group requested by the current run. FLAC native-byte archives 
 an extraction group.
 Per-record non-fatal diagnostics are included with their records; a run-scoped
 `catalog-reports/library-<identity-digest>/<run-id>/scan-report.json` records run status, counts, timing, and path-linked diagnostics for both
-successful and failed scans using `docs/schemas/scan-report-v2.schema.json`. The report distinguishes accepted audio
+successful and failed scans using `docs/schemas/scan-report-v3.schema.json`. The report distinguishes accepted audio
 from skipped regular files by lowercase extension within the traversed directories. A failed extraction does not
 publish partial SQLite rows or install staged JSON, preserving the prior catalog and generated JSON set; the report is
 written separately when the output directory is available. Report counts distinguish discovered albums/tracks,
@@ -100,7 +100,7 @@ the SQLite commit, and a per-run report identifies whether SQLite was committed 
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Catalog extraction and optional exports; Files and schemas (album JSON)
 - Schema: `docs/schemas/media-catalog-v2.schema.json`
 - Manifest schema: `docs/schemas/scan-manifest-v1.schema.json`
-- Scan report schema: `docs/schemas/scan-report-v2.schema.json` (version 1 remains available for older reports)
+- Scan report schema: `docs/schemas/scan-report-v3.schema.json` (versions 1 and 2 remain available for older reports)
 - K-051 manifest-owned scan output replacement; K-122 opt-in FLAC metadata archives; K-035 fail scans before installing incomplete metadata; K-120 shared catalog storage; K-123 mandatory evidence and optional group coverage;
   K-058 source symlink/reparse-point rejection
 
@@ -112,6 +112,9 @@ the SQLite commit, and a per-run report identifies whether SQLite was committed 
       menu option 3 reads SQLite rather than JSON.
 - [ ] A failed scan leaves the previous `media_out_*.json` files unchanged.
 - [ ] Successful scans write a completed `scan-report.json` with discovered, serialized, staged, installed, and diagnostic counts.
+- [ ] Scan reports list every discovered regular file excluded by `CatalogExtensions` with its library-relative path,
+      lowercase extension, reason, and size when available; files below depth-limited folders are explicitly outside
+      this inventory. The report validates against schema version 3.
 - [ ] Failed scans preserve prior generated JSON and identify the failing album/track plus the underlying diagnostic in `scan-report.json`.
 - [ ] Successful and failed integration reports validate against the scan-report JSON Schema.
 - [ ] An unreadable album directory or failed JSON write fails the scan without replacing previous batches.

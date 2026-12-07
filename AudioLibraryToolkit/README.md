@@ -36,7 +36,9 @@ own system. On Linux, use Linux paths instead.
 ```text
 AudioLibraryToolkit catalog "D:\Music"
 AudioLibraryToolkit catalogs
+AudioLibraryToolkit catalog-export --library-id <id>
 AudioLibraryToolkit duplicates --library-id <id>
+AudioLibraryToolkit track-duplicates --library-id <id> --report "E:\\Reports\\tracks.json"
 AudioLibraryToolkit repair "D:\Music" --output-dir "E:\AudioOutput" --dry-run
 AudioLibraryToolkit convert "D:\Music" --to mp3 --output-dir "E:\AudioOutput"
 ```
@@ -46,6 +48,11 @@ By default, cataloging stores tags and technical data in the shared SQLite catal
 `--store json` or `--store archive` to select optional file exports. Optional extraction groups can be selected
 per run with repeatable `--include-group`/`--exclude-group` flags (`raw-tags`, `findings`, `integrity`, `signal`);
 identity, technical properties, normalized tags and structure remain mandatory.
+Use `catalog-export --library-id <id> [...]` to export a committed SQLite snapshot as UTF-8 track and tag CSV files
+with run/generation provenance; it does not reopen source audio and refuses to overwrite an existing export.
+Use `track-duplicates --library-id <id> [...] --report <file>` to report exact track matches from hashes already
+stored in SQLite. It distinguishes byte-identical files from equal decoded PCM, reports missing evidence without
+decoding on demand, and does not add track groups to album quarantine.
 Run `AudioLibraryToolkit` without arguments for the interactive menu. The conversion command requires an FFmpeg
 executable; lossy targets also require its `libmp3lame` (MP3) or `libopus` (Opus) encoder; AAC uses FFmpeg's native
 `aac` encoder.
@@ -161,7 +168,9 @@ Type `PRESET` at the conversion target prompt to choose an existing preset for t
 Catalog library defaults to the active sources; type `LIBRARIES` to select configured sources for this run.
 It publishes extracted records into SQLite; JSON and native FLAC archives are optional exports. Advanced extraction
 groups let each run omit raw tags, findings, integrity work or signal measurements without omitting duplicate-matching
-identity, technical properties, normalized tags or structure.
+identity, technical properties, normalized tags or structure. Its preview estimates cache reuse, metadata rereads, and
+Verify/Analyze decode work; estimates may change if files change or become unreadable. Scan reports list each skipped
+regular file in traversed directories; files below depth-limited folders are not included.
 Duplicate matching reads the committed shared catalog and shows its matching policy. Catalog jobs can block
 quarantine copies without blocking read-only matching. Inspect & repair files creates separate verified copies and
 never modifies sources; use `LIBRARIES` and `SUBTREE` to limit the scan. More tools contains Unfinished work and Manage catalogs.
@@ -424,6 +433,7 @@ AudioLibraryToolkit catalog "D:\Music" --store json,archive
 AudioLibraryToolkit catalogs
 AudioLibraryToolkit duplicates --library-id <id> --report "E:\Reports\duplicates.json"
 AudioLibraryToolkit repair "D:\Music" --output-dir "E:\Repaired"
+AudioLibraryToolkit repair "D:\Music" --catalog-library-id <id> --catalog-finding MISSING_TITLE --dry-run
 AudioLibraryToolkit repair "D:\Music" --rules flac.duplicate-comments,mp3.redundant-id3v1
 AudioLibraryToolkit repair "D:\Music" --dry-run --jobs 2
 AudioLibraryToolkit repair "D:\Music" --remove-id3v1
@@ -465,6 +475,10 @@ a reachable, listable source root. If removals exceed 20% of currently present f
 cataloging requires `REMOVE` after `RUN`; noninteractive catalog requests require `--allow-mass-removal`. The SQLite
 transaction rechecks the threshold before publishing. `repair` writes verified FLAC/MP3 copies to
 `<output-root>\repaired-metadata\<input-folder-name>`; `--rules` limits it to listed rule ids (see `AudioLibraryToolkit repair --help`).
+`--catalog-library-id <id>` with one or more exact `--catalog-finding <code>` options can narrow fresh inspection to
+files with matching findings in a committed catalog for the exact same source root. The catalog only selects
+candidates; repair re-inspects them and applies its normal safety and verification rules. The partial scope is
+explicitly reported, and a resumed job is rejected if the catalog generation changed.
 `--dry-run` prints a complete JSON report without writing repair output, and `--jobs` selects 1–16 workers
 (default 4). Normal session logs still apply. `--metadata-mode` and `--integrity-mode` accept `off`, `detect` or
 `fix`; `--container-mode` and `--decode-mode` accept `off` or `detect`. Optional `RepairCategories` configuration

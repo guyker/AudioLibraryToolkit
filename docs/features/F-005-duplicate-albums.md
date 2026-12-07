@@ -66,6 +66,12 @@ run committed successfully. JSON exports are not required for menu duplicate mat
 CLI and worker duplicate operations take one or more stable library IDs from the shared SQLite catalog.
 Optional JSON exports are not duplicate-matching inputs. Worker `listCatalogs` returns the shared SQLite inventory.
 
+The separate CLI `track-duplicates` and worker `trackDuplicates` operations report exact-content track groups without
+changing album matching or quarantine connectivity. They use stored whole-file SHA-256 for byte identity and stored
+decoded-PCM SHA-256 only when `decodeSupport` is `verified`; missing hashes are counted as insufficient evidence.
+They never decode audio on demand or offer copy/delete actions, and can report committed snapshots without reopening
+the source files. A separate report records selected run IDs and generations.
+
 Menu option 3 pauses after each group. Press Enter (or type `CONTINUE`) for the next group, or `STOP` to finish;
 EOF also stops safely. Choose an album number (while more than one album remains) to preview copying that entire album
 folder, including artwork, playlists and subfolders, to a unique folder under `OutDirectory/quarantine`. Only typing
@@ -96,6 +102,7 @@ The obsolete worker `duplicateSelectionAction` parameter is rejected; there is n
 - Menu option 3 → `app/AudioLibraryToolkitMain.cpp#RunLegacyMenu`, `catalog/CatalogDatabase.cpp#CatalogDatabase::ReadAlbums`
 - Worker-selected quarantine copy → `app/WorkerProtocol.cpp#WorkerProtocol::Run` → `app/AudioLibraryToolkitMain.cpp#ProcessCatalogDuplicateAlbums`
 - Worker catalog inventory → `app/WorkerProtocol.cpp#WorkerProtocol::Run` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ListCatalogs`
+- CLI `track-duplicates --library-id <id> ... --report <file>` and worker `trackDuplicates` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::FindCatalogTrackDuplicates`
 - `duplicates/DuplicateMatcher.cpp#DuplicateMatcher::FindDuplicates`
 - `duplicates/DuplicateComparison.cpp#DuplicateComparison::DescribeAlbum`, `duplicates/DuplicateComparison.cpp#DuplicateComparison::DescribePair`
 - `duplicates/DuplicateReview.cpp#DuplicateReview::ReviewGroup`
@@ -116,6 +123,7 @@ The obsolete worker `duplicateSelectionAction` parameter is rejected; there is n
 - [ ] Same album name with different artists is not reported unless MusicBrainz or FLAC MD5 agree.
 - [ ] `--report` writes the groups and track pairings and refuses an existing report file or any path inside a source
       library.
+- [ ] Track duplicate reports distinguish byte-identical and decoded-PCM-identical groups, report within/across album scope, and count missing evidence without treating it as equality.
 - [ ] Menu duplicates use committed SQLite library IDs and continue to work when JSON exports are absent.
 - [ ] CLI duplicates and menu review without a confirmed copy create or change no files.
 - [ ] CLI without `--open` and interactive review without `OPEN` open no folders.

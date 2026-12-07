@@ -8,6 +8,19 @@
     "source": {"type": "string"}, "output": {"type": "string"},
     "status": {"enum": ["dry-run", "completed", "completed-with-findings", "no-repairs-needed", "failed"]},
     "error": {"type": "string"},
+    "inspectionScope": {"const": "catalog-findings"},
+    "catalogSelection": {
+      "type": "object",
+      "required": ["libraryId", "runId", "generation", "findingCodes", "selectedFiles", "unselectedFilesInspected"],
+      "properties": {
+        "libraryId": {"type": "string", "minLength": 1},
+        "runId": {"type": "string", "minLength": 1},
+        "generation": {"type": "integer", "minimum": 0},
+        "findingCodes": {"$ref": "#/$defs/strings"},
+        "selectedFiles": {"$ref": "#/$defs/count"},
+        "unselectedFilesInspected": {"const": false}
+      }
+    },
     "categories": {
       "type": "object", "required": ["metadata", "integrity", "container", "decode"],
       "properties": {

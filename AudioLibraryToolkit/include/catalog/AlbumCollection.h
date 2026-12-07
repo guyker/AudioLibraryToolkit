@@ -15,6 +15,7 @@
 #include <functional>
 
 #include "MediaInformation.h"
+#include "CatalogExtractionSelection.h"
 
 #include <forward_list>
 #include <iterator>
@@ -55,8 +56,24 @@ struct ScanDiscoveryCounts
 	size_t tracks{ 0 };
 	std::map<std::string, std::size_t> audioByExtension;
 	std::map<std::string, std::size_t> skippedByExtension;
+	struct SkippedFile
+	{
+		std::string relativePath;
+		std::string extension;
+		std::optional<std::uint64_t> sizeBytes;
+		std::string reason;
+	};
+	std::vector<SkippedFile> skippedFiles;
 	// Folders deliberately not traversed because they exceed RecursionDirectorySearchDepth.
 	std::vector<std::filesystem::path> skippedDepthFolders;
+};
+
+struct CatalogWorkEstimate
+{
+	std::size_t reusableTracks{ 0 };
+	std::size_t metadataReadTracks{ 0 };
+	std::size_t decodeCandidateTracks{ 0 };
+	std::uint64_t decodeInputBytes{ 0 };
 };
 
 class AlbumCollection
@@ -84,6 +101,9 @@ public:
 		const std::filesystem::path& progressRoot = {},
 		const std::function<bool(const std::filesystem::path&)>& mayStart = {},
 		const std::function<void(const std::filesystem::path&, const MediaRecord&)>& completed = {});
+	CatalogWorkEstimate EstimateCatalogWork(const std::vector<MediaAlbumListPtr>& batches,
+		const std::map<std::string, MediaRecord>& cachedRecords,
+		const CatalogExtractionSelection& extractionSelection, bool fullRescan) const;
 
 
 	//Export albums tracks information to a Database

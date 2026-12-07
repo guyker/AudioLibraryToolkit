@@ -61,6 +61,15 @@ struct PlannedFile
     bool replace{ false };
 };
 
+struct CatalogCandidateFilter
+{
+    std::set<std::filesystem::path> paths;
+    std::string libraryId;
+    std::string runId;
+    std::uint64_t generation{ 0 };
+    std::vector<std::string> findingCodes;
+};
+
 struct Plan
 {
     std::filesystem::path input;
@@ -84,6 +93,7 @@ struct Plan
     std::unique_ptr<Jobs::JobRun> jobRun;
     std::unique_ptr<Jobs::ScopedJobActivity> jobActivity;
     bool markerPrepared{ false };
+    std::optional<CatalogCandidateFilter> catalogCandidateFilter;
     std::vector<std::filesystem::path> skippedSuspects;
     // Files verified as installed by an earlier session of the job (status "installed" before Execute).
     std::size_t resumedFiles{ 0 };
@@ -95,7 +105,8 @@ inline constexpr int PausedResult = 2;
 int Prepare(const std::filesystem::path& input, const std::filesystem::path& output,
     bool overwrite, const std::set<std::string>& rules, Plan& plan,
     std::size_t workers = 4, bool dryRun = false, const RepairIntegrity::Categories& categories = {},
-    const Jobs::JobBinding& job = {});
+    const Jobs::JobBinding& job = {},
+    const std::optional<CatalogCandidateFilter>& candidateFilter = std::nullopt);
 bool ReportDestinationConflicts(const Plan& plan);
 int Execute(Plan& plan, std::size_t* repaired = nullptr, std::size_t* copied = nullptr);
 int PrintDryRunReport(const Plan& plan);

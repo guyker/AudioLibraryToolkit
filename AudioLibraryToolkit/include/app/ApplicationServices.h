@@ -27,7 +27,9 @@ namespace ApplicationServiceOperations
 int Catalog(const CommandLineOptions& options, const std::filesystem::path& outputRoot,
     const std::function<bool(Jobs::JobBinding&, const CommandLineOptions&)>& bindJob);
 int FindCatalogDuplicates(const CommandLineOptions& options, const std::filesystem::path& outputRoot);
+int FindCatalogTrackDuplicates(const CommandLineOptions& options);
 int ListSharedCatalogs(std::ostream& output);
+int ExportCatalogCsv(const CommandLineOptions& options, const std::filesystem::path& outputRoot);
 void PrintRepairFindings(const AudioRepair::Plan& plan);
 bool ValidateRepairOutput(const std::filesystem::path& output,
     const std::vector<MediaDirectoryElement>& libraries);

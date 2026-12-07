@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AudioLibraryToolkit scan report",
+  "description": "Per-run diagnostics, skipped-file inventory and summary for a library scan.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "runId",
+    "status",
+    "scanTier",
+    "sourceRoot",
+    "outputDirectory",
+    "counts",
+    "skippedFiles",
+    "durationMs",
+    "diagnostics"
+  ],
+  "properties": {
+    "schemaVersion": { "enum": [3] },
+    "runId": { "type": "string", "minLength": 1 },
+    "sqliteCommitted": { "type": "boolean" },
+    "catalogJsonOutcome": { "enum": ["not-requested", "not-attempted", "installed", "failed"] },
+    "catalogArchiveOutcome": { "enum": ["not-requested", "not-attempted", "installed", "failed"] },
+    "status": { "enum": ["completed", "failed"] },
+    "scanTier": { "enum": ["catalog", "integrity", "analysis"] },
+    "sourceRoot": { "type": "string", "minLength": 1 },
+    "outputDirectory": { "type": "string", "minLength": 1 },
+    "counts": {
+      "type": "object",
+      "required": [
+        "albumsDiscovered",
+        "tracksDiscovered",
+        "albumsSerialized",
+        "tracksSerialized",
+        "batchesStaged",
+        "batchesInstalled",
+        "diagnostics"
+      ],
+      "properties": {
+        "albumsDiscovered": { "type": "integer", "minimum": 0 },
+        "tracksDiscovered": { "type": "integer", "minimum": 0 },
+        "albumsSerialized": { "type": "integer", "minimum": 0 },
+        "tracksSerialized": { "type": "integer", "minimum": 0 },
+        "batchesStaged": { "type": "integer", "minimum": 0 },
+        "batchesInstalled": { "type": "integer", "minimum": 0 },
+        "diagnostics": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "fileExtensions": {
+      "description": "Counts of discovered regular files by lowercase extension; folders beyond the configured depth are not traversed.",
+      "type": "object",
+      "required": ["acceptedAudio", "skippedRegularFiles"],
+      "properties": {
+        "acceptedAudio": { "$ref": "#/$defs/extensionCounts" },
+        "skippedRegularFiles": { "$ref": "#/$defs/extensionCounts" }
+      },
+      "additionalProperties": false
+    },
+    "skippedFiles": {
+      "description": "Discovered regular files not selected by CatalogExtensions. Paths are relative to sourceRoot; files inside depth-limited folders are not listed.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/skippedFile" }
+    },
+    "durationMs": { "type": "integer", "minimum": 0 },
+    "diagnostics": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/diagnostic" }
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "extensionCounts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
+    "skippedFile": {
+      "type": "object",
+      "required": ["path", "extension", "reason"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "extension": { "type": "string" },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "reason": { "const": "extension_not_selected" }
+      },
+      "additionalProperties": false
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["stage", "source", "code", "severity", "message"],
+      "properties": {
+        "albumPath": { "type": "string" },
+        "filePath": { "type": "string" },
+        "affectedPath": { "type": "string" },
+        "nativeErrorCode": { "type": "integer" },
+        "nativeErrorCategory": { "type": "string", "minLength": 1 },
+        "stage": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "code": { "type": "string", "minLength": 1 },
+        "severity": { "enum": ["error", "warning", "info"] },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

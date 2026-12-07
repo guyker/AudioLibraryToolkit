@@ -933,6 +933,20 @@ std::string reportJson(const AudioRepair::Plan& plan, const std::string& status,
     writer.Key("output"); writer.String(utf8(plan.output).c_str());
     writer.Key("status"); writer.String(status.c_str());
     writer.Key("error"); writer.String(error.c_str());
+    if (plan.catalogCandidateFilter) {
+        const auto& selection = *plan.catalogCandidateFilter;
+        writer.Key("inspectionScope"); writer.String("catalog-findings");
+        writer.Key("catalogSelection"); writer.StartObject();
+        writer.Key("libraryId"); writer.String(selection.libraryId.c_str());
+        writer.Key("runId"); writer.String(selection.runId.c_str());
+        writer.Key("generation"); writer.Uint64(selection.generation);
+        writer.Key("findingCodes"); writer.StartArray();
+        for (const auto& code : selection.findingCodes) writer.String(code.c_str());
+        writer.EndArray();
+        writer.Key("selectedFiles"); writer.Uint64(selection.paths.size());
+        writer.Key("unselectedFilesInspected"); writer.Bool(false);
+        writer.EndObject();
+    }
     writer.Key("rules"); writer.StartArray();
     for (const auto& rule : RepairRules::Catalog()) {
         if (plan.rules.empty() ? RepairIntegrity::CategoryOf(rule.id) == "metadata" : plan.rules.contains(rule.id))
@@ -1328,6 +1342,21 @@ summary {cursor: pointer} input {font: inherit; width: min(28rem, 95%)} li {marg
     html << "<p>Source: " << escapeHtml(utf8(plan.input)) << "<br>Run status: " << escapeHtml(status) << "</p>";
     html << "<p>Categories: " << RepairIntegrity::Describe(plan.categories)
          << ". Audio integrity fixes change file bytes but never decoded audio.</p>";
+    if (plan.catalogCandidateFilter) {
+        const auto& selection = *plan.catalogCandidateFilter;
+        html << "<p><strong>Partial inspection:</strong> " << selection.paths.size()
+             << " files selected by catalog findings ";
+        for (std::size_t index = 0; index < selection.findingCodes.size(); ++index) {
+            if (index != 0) html << ", ";
+            html << "<code>" << escapeHtml(selection.findingCodes[index]) << "</code>";
+        }
+        html << " from library <code>" << escapeHtml(selection.libraryId)
+             << "</code>, run <code>" << escapeHtml(selection.runId)
+             << "</code>, generation " << selection.generation << "; "
+             << plan.inspectedFiles << " selected file(s) freshly inspected"
+             << ". Unselected files were not inspected; these findings only select candidates and do not "
+                "replace fresh repair inspection.</p>";
+    }
     if (!error.empty()) html << "<p><strong>Error:</strong> " << escapeHtml(error) << "</p>";
     html << "<ul>";
     if (preview) {
@@ -1629,7 +1658,8 @@ FindingImpact DescribeFindingImpact(const Finding& finding)
 
 int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     const std::set<std::string>& rules, Plan& plan, std::size_t workers, bool dryRun,
-    const RepairIntegrity::Categories& categories, const Jobs::JobBinding& job)
+    const RepairIntegrity::Categories& categories, const Jobs::JobBinding& job,
+    const std::optional<CatalogCandidateFilter>& candidateFilter)
 {
     spdlog::info("Repair source folder: '{}'.", utf8(input));
     plan = {};
@@ -1637,6 +1667,9 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     plan.categories = categories;
     plan.workers = workers;
     plan.dryRun = dryRun;
+    if (candidateFilter) {
+        plan.catalogCandidateFilter = *candidateFilter;
+    }
     if (!dryRun) plan.job = job;
     const bool resuming = plan.job.resume && !plan.job.id.empty();
     std::optional<Jobs::JournalState> journal;
@@ -1660,6 +1693,23 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     if (ec || !fs::is_directory(plan.input, ec) || ec) {
         spdlog::error("Repair input is not a readable directory: '{}'.", utf8(input));
         return -1;
+    }
+    if (plan.catalogCandidateFilter) {
+        auto& selectedPaths = plan.catalogCandidateFilter->paths;
+        std::set<fs::path> normalizedPaths;
+        for (const auto& selectedPath : selectedPaths) {
+            const auto absolutePath = fs::absolute(selectedPath, ec).lexically_normal();
+            if (ec || !isSameOrChildPath(absolutePath, plan.input) || absolutePath == plan.input) {
+                spdlog::error("Catalog-guided repair contains a candidate outside its source root.");
+                return -1;
+            }
+            normalizedPaths.insert(absolutePath);
+        }
+        selectedPaths = std::move(normalizedPaths);
+        if (selectedPaths.empty()) {
+            spdlog::error("Catalog-guided repair has no selected candidate files.");
+            return -1;
+        }
     }
     plan.output = fs::absolute(output, ec).lexically_normal();
     if (ec || plan.output.empty()) {
@@ -1758,6 +1808,7 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     std::map<fs::path, FixList> repairSources;
     std::vector<fs::path> candidates;
     RepairProgress discovery("discovery", std::nullopt, "entries");
+    std::set<fs::path> discoveredSelectedPaths;
     try {
         for (const auto& entry : fs::recursive_directory_iterator(plan.input)) {
             if (const auto pause = pausePreparation(); pause != 0) return pause;
@@ -1768,6 +1819,10 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
             }
             const auto status = entry.symlink_status();
             if (!fs::is_regular_file(status) || !RepairRules::IsSupportedFile(entry.path())) continue;
+            const auto sourcePath = entry.path().lexically_normal();
+            if (plan.catalogCandidateFilter &&
+                !plan.catalogCandidateFilter->paths.contains(sourcePath)) continue;
+            if (plan.catalogCandidateFilter) discoveredSelectedPaths.insert(sourcePath);
             const auto target = plan.output / entry.path().lexically_relative(plan.input);
             if (plan.job.skipSuspects && journal &&
                 journal->suspects.contains(Jobs::ItemKey(plan.output, target))) {
@@ -1780,6 +1835,16 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     catch (const fs::filesystem_error& exception) {
         spdlog::error("Cannot inspect repair input: {}", exception.what());
         return -1;
+    }
+    if (plan.catalogCandidateFilter &&
+        discoveredSelectedPaths.size() != plan.catalogCandidateFilter->paths.size()) {
+        for (const auto& selectedPath : plan.catalogCandidateFilter->paths) {
+            if (!discoveredSelectedPaths.contains(selectedPath)) {
+                spdlog::error("Catalog-selected repair candidate is missing or no longer a supported audio file: '{}'.",
+                    utf8(selectedPath.lexically_relative(plan.input)));
+                return -1;
+            }
+        }
     }
     std::sort(candidates.begin(), candidates.end());
     discovery.Finish();

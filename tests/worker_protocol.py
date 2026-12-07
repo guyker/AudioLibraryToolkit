@@ -370,7 +370,11 @@ def main():
         assert "duplicates.move.v1" not in events[0]["features"], events[0]
         assert "duplicates.libraryIds.v1" in events[0]["features"], events[0]
         assert "catalogs.inventory.v1" in events[0]["features"], events[0]
+        assert "catalog.csv-export.v1" in events[0]["features"], events[0]
+        assert "duplicates.tracks.v1" in events[0]["features"], events[0]
         assert "listCatalogs" in events[0]["capabilities"], events[0]
+        assert "exportCatalogCsv" in events[0]["capabilities"], events[0]
+        assert "trackDuplicates" in events[0]["capabilities"], events[0]
         initialized = next(event for event in events
                            if event["type"] == "completed" and event["requestId"] == "initialize-config")
         assert initialized["status"] == "succeeded", (initialized, result.stderr)

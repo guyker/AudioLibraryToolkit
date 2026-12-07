@@ -26,7 +26,10 @@ current extraction attempt. A different library ID cannot register an overlappin
 Menu option 2 ("Catalog library") previews all selected libraries and uses the same SQLite-first operation as CLI/worker
 `catalog`, with optional JSON and FLAC archive exports. Menu option 3 reads committed rows by
 stable library ID. The catalog menu offers Standard (metadata), Verify (plus full decode and integrity hashes), and
-Analyze (plus signal measurements). With incremental scanning enabled, menu option 2 uses only committed SQLite records from
+Analyze (plus signal measurements). Preview estimates cache reuse and metadata rereads using the same inventory,
+extraction-group coverage, scan-tier, size/mtime, and analysis-settings checks as import; Verify and Analyze also
+estimate decode candidates and compressed source bytes. Estimates are preliminary and may differ if files change or
+become unreadable. With incremental scanning enabled, menu option 2 uses only committed SQLite records from
 the same library root and extraction settings; it checks each file's size, full-precision mtime and requested tier
 and selected extraction-group coverage before reuse. G1 identity, G2 technical properties, G3 normalized tags and G5
 structure are mandatory; G4 raw tags and G6 findings are optional, Verify adds optional G7 integrity, and Analyze
@@ -35,11 +38,19 @@ overrides. Cataloging publishes from the same extraction pass; optional JSON exp
 Split albums are validated before publication; incomplete or inconsistent records fail before database writes.
 Live progress separates extraction from transactional record processing.
 
+CLI `catalog-export --library-id <id> [...]` and worker `exportCatalogCsv` export selected committed snapshots without
+reopening source audio. They create `catalog-export/tracks.csv`, `tags.csv` (one row per normalized or raw tag value),
+and `manifest.json` with per-library run IDs and generations. The export refuses overwrite, stages files before
+installation, and rejects destinations overlapping source roots or the live database. Missing scalar values use `\N`;
+empty strings remain empty. Spreadsheet-like formula prefixes in text are apostrophe-prefixed and documented in the
+manifest. The initial projection is track records and tag values; album summaries and finding tables are not included.
+
 ## Entry points
 - Menu option 2 → `app/AudioLibraryToolkitMain.cpp#CatalogConfiguredLibraries`
 - Menu option 3 → `catalog/CatalogDatabase.cpp#CatalogDatabase::ListLibraries`, `catalog/CatalogDatabase.cpp#CatalogDatabase::ReadAlbums`
 - `AudioLibraryToolkit catalog <library-id-or-path...> [--profile standard|verify|analyze] [--allow-mass-removal]` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::Catalog`
 - Worker `catalog` with optional `allowMassRemoval` → `app/WorkerProtocol.cpp#makeOptions`
+- CLI `catalog-export --library-id <id> [...]` and worker `exportCatalogCsv` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ExportCatalogCsv`
 - `catalog/CatalogDatabase.cpp#CatalogDatabase::Import`
 
 ## Design and knowledge
@@ -57,6 +68,8 @@ Live progress separates extraction from transactional record processing.
   roots, and stale selections leave current rows and root history unchanged.
 - [ ] An older extraction or removal preview cannot overwrite a newer generation, even with removal authorization.
 - [ ] Menu cataloging publishes captured records into the shared schema-v3 database with no JSON unless selected.
+- [ ] Catalog preview distinguishes estimated cache reuse and metadata rereads; Verify/Analyze estimate decode
+      candidates and compressed input bytes with an uncertainty note, while full rescan estimates no cache reuse.
 - [ ] Duplicate menu reads the committed catalog by stable library ID and works without JSON exports.
 - [ ] A complete run soft-removes files and albums absent from the successful catalog run.
 - [ ] Removals below or exactly at both thresholds publish without extra authorization; over-threshold publication is refused without it and leaves rows/run history unchanged.
@@ -72,6 +85,8 @@ Live progress separates extraction from transactional record processing.
 - [ ] Re-cataloging in analysis profile updates the profile and both available SHA-256 projections.
 - [ ] An incomplete album record set is rejected without changing the existing database.
 - [ ] Catalog publication and mass-removal authorization are independent of whether JSON/archive exports are selected.
+- [ ] CSV export reads one committed generation per selected library, preserves repeated tag values, records run/generation provenance, and never reads source audio.
+- [ ] CSV export refuses overwrite and rejects destinations that overlap source libraries or the live database.
 
 ## Known limitations
 - JSON directory import and JSON-directory duplicate matching are not supported; SQLite is the sole duplicate source.

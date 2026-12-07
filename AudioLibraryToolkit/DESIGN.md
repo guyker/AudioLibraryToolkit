@@ -39,8 +39,10 @@ reads committed SQLite catalog snapshots.
 | Catalog metadata | `src/metadata/TagLibReader.cpp`, `include/metadata/TagLibReader.h`, `include/catalog/MediaRecord.h`, `include/catalog/CatalogExtractionSelection.h`, `src/catalog/MediaRecordJson.cpp` | Read-only TagLib extraction, mandatory and optional extraction groups, group coverage, normalized multi-value tags, source-scoped raw tags, picture descriptors, and schema-v2 JSON |
 | Track/album model | `src/media/MediaTrack.cpp`, `include/media/MediaTrack.h`, `include/media/MediaInformation.h`, `include/media/MediaAlbum.h` | `MediaTrack` (legacy probe parsing/comparison), `FFprobeOutput`, `MediaAlbum` |
 | Catalog database | `src/catalog/CatalogDatabase.cpp`, `include/catalog/CatalogDatabase.h` | Shared schema-v3 SQLite catalog, stable library IDs, transactional full-run publication and library inventory |
+| Catalog CSV export | `src/app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ExportCatalogCsv` | Reads selected committed snapshots, writes track and repeated-tag CSV tables with run/generation provenance, without reopening source audio |
 | Album collection | `src/catalog/AlbumCollection.cpp`, `include/catalog/AlbumCollection.h` | Discovery (`AlbumCollection::LoadAlbumsCo`), metadata import/cache reuse, JSON save/load, `AlbumCollection::ExportToDatabase` |
 | Duplicate matching | `src/duplicates/DuplicateMatcher.cpp`, `include/duplicates/DuplicateMatcher.h` | `DuplicateMatcher::FindDuplicates`: aliases, candidate indexes, pair evaluation, confidence and grouping |
+| Exact track duplicates | `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::FindCatalogTrackDuplicates` | Separate report-only comparison of stored whole-file and verified PCM hashes; never decodes source audio or feeds album quarantine |
 | Duplicate comparison output | `src/duplicates/DuplicateComparison.cpp`, `include/duplicates/DuplicateComparison.h` | Pure descriptions of current album snapshots and scan-time pair evidence; stable group-local album numbers |
 | Duplicate review | `src/duplicates/DuplicateReview.cpp`, `include/duplicates/DuplicateReview.h` | Per-group copies revalidate file identity and re-extract/rematch the remaining group after confirmation; verified whole-folder copies to `OutDirectory/quarantine`; sources remain read-only |
 | Output layout | `include/common/OutputLayout.h` | Shared operation/library path mapping for menu and CLI output |
@@ -84,6 +86,8 @@ flowchart LR
     DB --> SQL[(UserConfigDirectory/catalog.sqlite)]
     SQL --> MDUP[Interactive menu duplicates]
     SQL --> DUP[CLI/worker SQLite duplicates]
+    SQL --> CSV[CLI/worker CSV export]
+    SQL --> TD[CLI/worker exact track-duplicate report]
     DUP --> REP[Console report / open folders]
     DUP -->|worker report and selected paths| QR[Recompute groups and validate selection]
     QR --> Q[DuplicateReview::ReviewGroup]
@@ -96,7 +100,9 @@ flowchart LR
 |---|---|---|
 | `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports |
+| `catalog-export --library-id <id> [...] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::ExportCatalogCsv` | Read-only committed snapshot export to UTF-8 track/tag CSV plus a provenance manifest; refuses existing outputs |
 | `duplicates --library-id <id> ... [--open] [--report <file>]` | `ApplicationServices::Run` → `FindCatalogDuplicates` | Reads committed SQLite snapshots; `--report` writes a new JSON report; opens folders only with `--open` |
+| `track-duplicates --library-id <id> ... --report <file>` | `ApplicationServices::Run` → `FindCatalogTrackDuplicates` | Reports exact byte/PCM track matches from stored SQLite hashes; unavailable hashes remain insufficient evidence |
 | `catalogs` | `ApplicationServices::Run` → `ApplicationServiceOperations::ListCatalogs` | Lists SQLite catalog readiness and stable library IDs |
 | `repair <input> [--output-dir] [--overwrite] [--rules <ids>] [--metadata-mode/--integrity-mode/--container-mode/--decode-mode]` | `ApplicationServices::Run` → `AudioRepair::Prepare` → `AudioRepair::Execute` | `<output root>/repaired-metadata/<input folder name>`; output root is `--output-dir`, else `OutDirectory` |
 | `resume <job-id> [--jobs N] [--skip-suspect] [--accept-changes]`; `jobs list [--all] [--json]\|dismiss <id>\|retry <id>` | `ApplicationServices::Run` → `resumeJob` → replayed request; `jobs` → record list/removal or update-mode rerun of failed items | Persistent jobs (F-014); per-user registry, journal inside the output marker |
@@ -397,6 +403,11 @@ of the FLAC metadata section. Unreadable files are reported as `unreadable`.
 By default FLAC frame integrity is not checked: unrecognized bytes after the last frame can be treated as part of the audio
 range and missed, even though strict conversion rejects them. `no-repairs-needed` means no detected metadata-rule
 findings, not a verified audio stream.
+CLI and worker repair may optionally narrow inspection using exact finding codes from an active committed SQLite
+catalog library whose recorded source root is the repair input. Catalog generation is captured in the job invocation
+and checked on resume. The selected files still undergo the ordinary fresh repair analysis; catalog findings are
+neither repair proof nor authorization. Reports label this partial scope and explicitly state that unselected files
+were not inspected.
 
 **Optional integrity path.** `RepairIntegrity::Categories` is resolved once per request from built-ins, optional
 `RepairCategories` config and per-member CLI/menu/worker overrides. Metadata defaults to `fix`, integrity/container/decode
@@ -504,6 +515,9 @@ still race ordinary filesystem operations.
 entry is a symlink or reparse point, including regular-file links; the scan does not follow or silently omit links.
 Discovery also does not descend below `RecursionDirectorySearchDepth`; each depth-limited folder is logged, counted
 in the menu preview and recorded as a `scan_depth_limit_skipped` warning with `affectedPath` in `scan-report.json`.
+The scan report also lists each traversed regular file excluded by `CatalogExtensions`, with its source-relative path,
+lowercase extension, exclusion reason, and best-effort size. The inventory does not include files in depth-limited
+folders and does not imply a metadata/decode attempt.
 One bounded-depth recursive walk collects both folders and accepted audio files; it avoids a separate full-tree
 folder pass followed by per-folder enumeration. Discovery then
 reuses prior SQLite records for unchanged `(path, size, full-precision mtime)`
@@ -554,8 +568,8 @@ error code and category when supplied; accepted audio paths are also linked as t
 omit `albumPath`. FFmpeg warnings/errors without a thread-local
 file capture are recorded at scan scope, never guessed to belong to a track. Record-level non-fatal diagnostics
 remain in the corresponding catalog record; a failed extraction writes the report separately without publishing partial SQLite rows. The report contract is
-`docs/schemas/scan-report-v2.schema.json`. Version 2 omits `albumPath` for library-level diagnostics;
-the version 1 schema remains available for older reports. `Tools.FFmpeg.Analysis` configures the silence threshold
+`docs/schemas/scan-report-v3.schema.json`. Version 3 adds the per-file skipped inventory; version 2 omits `albumPath`
+for library-level diagnostics and version 1 remains available for older reports. `Tools.FFmpeg.Analysis` configures the silence threshold
 and true-peak measurement. Cached analysis is reused only when these settings match the recorded measurement
 indicators; older records lacking them are reanalyzed. Turning off true peak retains sample-peak and integrity work.
 `AlbumsSplitThreshold` limits metadata batches. `JsonBatchTargetBytes` defaults to 0 (disabled); when positive,
@@ -714,6 +728,9 @@ measurements. Per-run overrides can change only those optional groups, and G8 re
 actual coverage in each media record; cache reuse requires a superset of the groups selected for the new run.
 Discovery counts accepted audio and skipped regular files separately by lowercase extension in the preview and
 scan report. This inventory covers only traversed directories and does not imply a tag or decode attempt on skipped files.
+The catalog menu also estimates cache-reusable tracks and metadata rereads using the same cache predicate as extraction;
+Verify and Analyze previews additionally estimate decode candidates and compressed input bytes. Estimates are explicitly
+preliminary because source files may change or become unreadable after preview.
 Native FLAC pictures and ID3 attached pictures include SHA-256 of the embedded image payload in JSON and SQLite.
 Linked artwork is not fetched or hashed. Image bytes are not stored in the catalog.
 The database lookup matches the stable library ID, canonical root and extraction fingerprint (reader revision,

@@ -372,9 +372,20 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         ->check([](const std::string& value) {
             return RepairRules::IsKnownRule(value) ? std::string{} : "unknown repair rule: " + value;
         });
+    repair->add_option("--catalog-library-id", options.repairCatalogLibraryId,
+        "Use committed findings from this SQLite library to select repair candidates; requires --catalog-finding.")
+        ->check([](const std::string& value) {
+            return isBlankPath(value) ? "catalog library ID must not be blank" : std::string{};
+        });
+    repair->add_option("--catalog-finding", options.repairCatalogFindingCodes,
+        "Catalog finding code to select (repeatable; exact code, for example MISSING_TITLE).")
+        ->expected(1, -1)
+        ->check([](const std::string& value) {
+            return value.empty() ? "catalog finding code must not be empty" : std::string{};
+        });
     add_config_option(repair, options);
     repair->footer(command_footer(
-        "Detect reports findings without making edits. Metadata fixes preserve the copied audio byte range. Integrity fixes may change file bytes but never decoded audio; they require strict PCM proof even with --decode-mode off. MP3 edge rules remove only unframed leading/trailing bytes; a leading Xing/Info/VBRI carrier remains for review. Container and full-decode checks never make edits. Redundant MP3 ID3v1 tags are kept by default; --remove-id3v1 requires metadata fix mode. --dry-run prints a complete JSON report without writing repair output. Only affected folders are copied; sources are never modified. Findings needing review exit with code 1. Existing destinations fail unless --overwrite is supplied.",
+        "Detect reports findings without making edits. Metadata fixes preserve the copied audio byte range. Integrity fixes may change file bytes but never decoded audio; they require strict PCM proof even with --decode-mode off. MP3 edge rules remove only unframed leading/trailing bytes; a leading Xing/Info/VBRI carrier remains for review. Container and full-decode checks never make edits. Redundant MP3 ID3v1 tags are kept by default; --remove-id3v1 requires metadata fix mode. --dry-run prints a complete JSON report without writing repair output. --catalog-library-id plus one or more --catalog-finding limits inspection to current files carrying those committed catalog findings; the report labels the partial scope, and findings are freshly analyzed before any repair. Only affected folders are copied; sources are never modified. Findings needing review exit with code 1. Existing destinations fail unless --overwrite is supplied.",
         "  AudioLibraryToolkit repair \"D:\\Music\"\n"
         "  AudioLibraryToolkit repair \"D:\\Music\" --output-dir \"E:\\Repaired\"\n"
         "  AudioLibraryToolkit repair \"D:\\Music\" --rules flac.duplicate-comments,mp3.redundant-id3v1\n"
@@ -382,6 +393,10 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "  AudioLibraryToolkit repair \"D:\\Music\" --integrity-mode fix --rules mp3.leading-data,mp3.trailing-data"));
     repair->callback([&options] {
         options.action = CommandAction::Repair;
+        if (options.repairCatalogLibraryId.empty() != options.repairCatalogFindingCodes.empty()) {
+            throw CLI::ValidationError("repair",
+                "--catalog-library-id and at least one --catalog-finding must be supplied together.");
+        }
         // Old CLI scripts consume progress as well as a schema-2 JSON line. Workers never opt in.
         options.legacyRepairProgress = options.repairDryRun &&
             std::ranges::none_of(options.repairCategories.modes, [](const auto& mode) { return mode.has_value(); });
@@ -449,6 +464,25 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         options.action = CommandAction::ListCatalogs;
     });
 
+    auto* catalogExport = app.add_subcommand("catalog-export", "Export committed catalog records as UTF-8 CSV.");
+    catalogExport->add_option("--library-id", options.exportLibraryIds,
+        "Select a committed library ID; repeat to select multiple libraries.")
+        ->required()->expected(1, -1);
+    catalogExport->add_option("--output-dir", options.outputDirectory,
+        "Base directory for the new catalog-export folder.")
+        ->check([](const std::string& value) {
+            return isBlankPath(value) ? "output directory must not be blank" : std::string{};
+        })
+        ->each([&options](const std::string&) { options.outputDirectorySpecified = true; });
+    add_config_option(catalogExport, options);
+    catalogExport->callback([&options] {
+        options.action = CommandAction::ExportCatalogCsv;
+    });
+    catalogExport->footer(command_footer(
+        "Exports the selected committed SQLite snapshots without reading source audio. Creates tracks.csv, tags.csv and manifest.json under <output-dir>/catalog-export; existing files are never overwritten.",
+        "  AudioLibraryToolkit catalog-export --library-id <id>\n"
+        "  AudioLibraryToolkit catalog-export --library-id <id> --library-id <other-id> --output-dir \"E:\\Reports\""));
+
     auto* duplicates = app.add_subcommand("duplicates", "Find duplicate albums in a committed catalog.");
     auto* duplicateIds = duplicates->add_option("--library-id", options.duplicateLibraryIds,
         "Select a committed catalog library ID; repeat to select multiple libraries.")
@@ -468,6 +502,22 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
             throw CLI::ValidationError("duplicates", "Select at least one committed catalog library ID.");
         }
         options.action = CommandAction::Duplicates;
+    });
+
+    auto* trackDuplicates = app.add_subcommand("track-duplicates",
+        "Report exact duplicate tracks found in committed catalog hashes.");
+    trackDuplicates->add_option("--library-id", options.trackDuplicateLibraryIds,
+        "Select a committed catalog library ID; repeat to select multiple libraries.")
+        ->required()->expected(1, -1);
+    trackDuplicates->add_option("--report", options.reportPath,
+        "Write the track-level JSON report to this new file (refuses to overwrite).")
+        ->required();
+    add_config_option(trackDuplicates, options);
+    trackDuplicates->footer(command_footer(
+        "Uses only whole-file SHA-256 and verified decoded-PCM SHA-256 values already present in the committed catalog. Missing hashes are reported as insufficient evidence; audio is never decoded on demand.",
+        "  AudioLibraryToolkit track-duplicates --library-id <id> --report \"E:\\Reports\\tracks.json\""));
+    trackDuplicates->callback([&options] {
+        options.action = CommandAction::TrackDuplicates;
     });
 
     auto* resume = app.add_subcommand("resume",

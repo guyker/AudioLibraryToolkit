@@ -19,7 +19,9 @@ checks, collision handling, and output safety rules remain authoritative.
 | `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `unverifiedOutputPolicy` (`rebuild` or `keep`, update only), `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
 | `catalog` | `inputPath` (configured library ID or directory) | `fullRescan`, `profile` (`standard`, `verify`, `analyze`), `groupOverrides` (optional extraction-group booleans), `exportJson`, `archiveFlacMetadata`, `allowMassRemoval`, `outputDirectory`, `configPath` |
 | `duplicates` | `libraryIds` (non-empty array of committed library IDs) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
+| `trackDuplicates` | `libraryIds` (non-empty array of committed library IDs), `reportPath` | `configPath` |
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
+| `exportCatalogCsv` | `libraryIds` (non-empty array of committed library IDs) | `outputDirectory`, `configPath` |
 | `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
 | `initializeDefaultConfig` | none | `configPath` |
@@ -62,6 +64,23 @@ Shared-catalog reports carry those IDs on `context.collections`, with the commit
 generation that were read; optional review copies refuse active reservations for the selected libraries and
 revalidate the catalog snapshot and source evidence before copying. Selecting a
 committed library without current albums completes successfully with no groups.
+
+`exportCatalogCsv` reads the selected committed SQLite snapshots without reopening source audio and writes a new
+`catalog-export` folder under `outputDirectory` (or configured `OutDirectory`). It refuses to overwrite an existing
+export file and rejects output paths overlapping configured or committed source roots. The folder contains
+`tracks.csv`, a repeated-value-preserving `tags.csv`, and `manifest.json` with the selected libraries' committed run
+IDs and generations. CSV uses RFC 4180 quoting and UTF-8. Missing optional scalar values use the manifest's `nullValue`
+marker (`\N`); an empty string remains empty. Text beginning, after whitespace, with `=`, `+`, `-`, or `@` is prefixed
+with an apostrophe to reduce spreadsheet formula interpretation. The manifest documents this transformation.
+Feature `catalog.csv-export.v1` advertises the operation; clients should check it before relying on this additive
+operation because older protocol-v1 workers may not recognize it.
+
+`trackDuplicates` writes a separate track-level report from stored whole-file SHA-256 and verified decoded-PCM
+SHA-256 evidence. It does not traverse source audio, decode on demand, or expose copy/delete actions. Whole-file
+matches are labelled `byte-identical`; PCM matches are labelled `decoded-pcm-identical`, so tag/container changes
+that preserve decoded audio remain distinguishable. Groups are scoped as within-album or across-albums. Tracks with
+neither usable hash are counted as insufficient evidence, not treated as unique or equal. The report records each
+selected library's committed run ID and generation. Feature `duplicates.tracks.v1` advertises the operation.
 
 For MP3 conversion, `tagIssueResolutions` is an optional object keyed by `emptyValues`, `numericGenre`,
 `embeddedNul`, `flacOnlyBlocks`, and `replayGain`. Values are `apply`, `alternative`, `skipFiles`, or `stop`,
@@ -110,6 +129,17 @@ default categories retain schema 2. With `integrity: "fix"`, only `mp3.leading-d
 remove unframed edge bytes, and only after exact frame-boundary, byte-preservation and strict PCM checks pass;
 recognized trailing ID3v1/APE tags are retained, and a leading Xing/Info/VBRI carrier is review-only. This adds no
 worker field and does not change protocol version. Source and installation safety apply to both.
+
+Feature `repair.catalog-findings.v1` advertises optional catalog-guided candidate selection. Supply both
+`catalogLibraryId` and a non-empty `catalogFindingCodes` array to `repair`; codes match exactly. The selected
+catalog must be active, have a committed full scan, and identify the same source root as `inputPath`. Findings only
+narrow the files that receive ordinary fresh repair inspection; they do not prove a defect or authorize an edit.
+Preview and reports label the partial scope and state that unselected files were not inspected. A resumed
+catalog-guided repair is rejected if the catalog generation has changed. Clients must check the feature before use:
+
+```json
+{"protocolVersion":1,"requestId":"catalog-repair-1","type":"preview","operation":"repair","parameters":{"inputPath":"D:\\Music","catalogLibraryId":"c0a80123-4567-489a-bcde-123456789abc","catalogFindingCodes":["MISSING_TITLE"]}}
+```
 
 `initializeConfig` creates a new configuration from the backend defaults/template using the selected output and
 library paths. It refuses to overwrite an existing file; when `configPath` is omitted, the backend's per-user

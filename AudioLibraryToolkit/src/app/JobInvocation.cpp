@@ -103,6 +103,17 @@ void writeRepair(JsonWriter& writer, const CommandLineOptions& options)
         for (const auto& rule : options.repairRules) writer.String(rule.c_str());
         writer.EndArray();
     }
+    if (!options.repairCatalogLibraryId.empty()) {
+        writeString(writer, "catalogLibraryId", options.repairCatalogLibraryId);
+        writer.Key("catalogFindingCodes");
+        writer.StartArray();
+        for (const auto& code : options.repairCatalogFindingCodes) writer.String(code.c_str());
+        writer.EndArray();
+        if (options.repairCatalogGeneration) {
+            writer.Key("catalogGeneration");
+            writer.Uint64(*options.repairCatalogGeneration);
+        }
+    }
 }
 
 void writeCatalog(JsonWriter& writer, const CommandLineOptions& options)
@@ -159,6 +170,10 @@ std::string JobInvocation::Serialize(const CommandLineOptions& options, const fs
         writer.Key("catalogBaseGeneration");
         writer.Uint64(*options.catalogBaseGeneration);
     }
+    if (!catalog && !convert && options.repairCatalogGeneration) {
+        writer.Key("repairCatalogGeneration");
+        writer.Uint64(*options.repairCatalogGeneration);
+    }
     writer.EndObject();
     return buffer.GetString();
 }
@@ -199,6 +214,14 @@ bool JobInvocation::Parse(const std::string& invocation, CommandLineOptions& opt
         }
         options.catalogBaseGeneration = document["catalogBaseGeneration"].GetUint64();
     }
+    else if (options.action == CommandAction::Repair && document.HasMember("repairCatalogGeneration")) {
+        if (!document["repairCatalogGeneration"].IsUint64() ||
+            options.repairCatalogLibraryId.empty() || options.repairCatalogFindingCodes.empty()) {
+            error = "This repair job has an invalid catalog generation binding. Start a new repair.";
+            return false;
+        }
+        options.repairCatalogGeneration = document["repairCatalogGeneration"].GetUint64();
+    }
     const auto name = CommonUtils::path_from_utf8(outputName);
     if (!outputName.empty() && (name.has_root_path() || name.has_parent_path() || name == "." || name == "..")) {
         error = "The recorded job has an invalid outputName.";
@@ -219,6 +242,7 @@ std::string JobInvocation::Fingerprint(const std::string& invocation, const AppS
     if (!request.HasParseError() && request.IsObject()) {
         copyMember(identity, request, "operation", allocator);
         copyMember(identity, request, "catalogBaseGeneration", allocator);
+        copyMember(identity, request, "repairCatalogGeneration", allocator);
         if (request.HasMember("parameters") && request["parameters"].IsObject()) {
             rapidjson::Value parameters(request["parameters"], allocator);
             parameters.RemoveMember("jobs");

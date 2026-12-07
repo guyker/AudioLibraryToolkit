@@ -113,6 +113,24 @@ int scanTierRank(const std::string& tier)
     return 0;
 }
 
+bool canReuseCatalogRecord(const fs::path& path, const MediaTrack& track, const MediaRecord& record,
+    const CatalogExtractionSelection& extractionSelection, int requestedTier,
+    const AppSettingsJson& settings)
+{
+    return record.metadataInventoryVersion >= 3 &&
+        record.relativePath == CommonUtils::path_to_utf8(track.trackPath) &&
+        extractionSelection.Covers(record) &&
+        scanTierRank(record.scanTier) >= requestedTier &&
+        (!extractionSelection.signal ||
+            (record.signal.measurements.contains("silenceThresholdDbfs") &&
+                record.signal.measurements.at("silenceThresholdDbfs") ==
+                    settings.FFmpeg.AnalysisSilenceThresholdDbfs &&
+                record.signal.measurements.contains("truePeakEnabled") &&
+                record.signal.measurements.at("truePeakEnabled") ==
+                    (settings.FFmpeg.AnalysisTruePeak ? 1.0 : 0.0))) &&
+        cacheRecordMatches(path, record);
+}
+
 struct ParsedNumberTag
 {
     int number{ 0 };
@@ -398,6 +416,16 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
             });
             auto& inventory = accepted ? counts->audioByExtension : counts->skippedByExtension;
             ++inventory[extension];
+            if (!accepted) {
+                std::error_code sizeError;
+                const auto size = entry.file_size(sizeError);
+                counts->skippedFiles.push_back({
+                    CommonUtils::path_to_utf8(entry.path().lexically_relative(albumCollectionDirPath)),
+                    extension,
+                    sizeError ? std::nullopt : std::optional<std::uint64_t>(size),
+                    "extension_not_selected"
+                });
+            }
         }
         if (!accepted) continue;
 
@@ -639,6 +667,42 @@ std::pair<long long, long long> AlbumCollection::GetNumberOfItemsInFolder(std::f
 
 
 //Load all media media information from the preloaded album list (albumList)
+CatalogWorkEstimate AlbumCollection::EstimateCatalogWork(
+    const std::vector<MediaAlbumListPtr>& batches,
+    const std::map<std::string, MediaRecord>& cachedRecords,
+    const CatalogExtractionSelection& extractionSelection, bool fullRescan) const
+{
+    CatalogWorkEstimate estimate;
+    const auto settings = AppSettingsJson::AppSetting();
+    const int requestedTier = scanTierRank(extractionSelection.ScanTier());
+    for (const auto& batch : batches) {
+        if (!batch) continue;
+        for (const auto& album : *batch) {
+            for (const auto& track : album.trackList) {
+                const auto path = (album.path.path() / track.trackPath).lexically_normal();
+                const auto cacheKey = CommonUtils::path_to_utf8(path);
+                const auto cached = cachedRecords.find(cacheKey);
+                if (!fullRescan && cached != cachedRecords.end() &&
+                    canReuseCatalogRecord(path, track, cached->second, extractionSelection,
+                        requestedTier, *settings)) {
+                    ++estimate.reusableTracks;
+                    continue;
+                }
+                ++estimate.metadataReadTracks;
+                if (extractionSelection.integrity) {
+                    ++estimate.decodeCandidateTracks;
+                    if (track.fs_fileSize > std::numeric_limits<std::uint64_t>::max() -
+                            estimate.decodeInputBytes) {
+                        throw std::overflow_error("Estimated catalog decode input size exceeds the supported range.");
+                    }
+                    estimate.decodeInputBytes += static_cast<std::uint64_t>(track.fs_fileSize);
+                }
+            }
+        }
+    }
+    return estimate;
+}
+
 size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList> albumListPtr,
     size_t currentCount, size_t totalCount, bool bAsync,
     const std::map<std::string, MediaRecord>* cachedRecords, RunLogging::PhaseProgress* progress,
@@ -729,18 +793,8 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     ? std::map<std::string, MediaRecord>::const_iterator{}
                     : cachedRecords->find(cacheKey);
                 if (cachedRecords != nullptr && cached != cachedRecords->end() &&
-                    cached->second.metadataInventoryVersion >= 3 &&
-                    cached->second.relativePath == CommonUtils::path_to_utf8(track.trackPath) &&
-                    extractionSelection.Covers(cached->second) &&
-                    scanTierRank(cached->second.scanTier) >= requestedTier &&
-                    (settings->ScanTier != "analysis" ||
-                        (cached->second.signal.measurements.contains("silenceThresholdDbfs") &&
-                            cached->second.signal.measurements.at("silenceThresholdDbfs") ==
-                                settings->FFmpeg.AnalysisSilenceThresholdDbfs &&
-                            cached->second.signal.measurements.contains("truePeakEnabled") &&
-                            cached->second.signal.measurements.at("truePeakEnabled") ==
-                                (settings->FFmpeg.AnalysisTruePeak ? 1.0 : 0.0))) &&
-                    cacheRecordMatches(trackPath, cached->second)) {
+                    canReuseCatalogRecord(trackPath, track, cached->second, extractionSelection,
+                        requestedTier, *settings)) {
                     track.catalogRecord = cached->second;
                     track.LastErroString.reset();
                     track.formatInfo = makeLegacyProjection(cached->second);

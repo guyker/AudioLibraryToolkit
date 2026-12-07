@@ -250,7 +250,7 @@ def main():
         report_path = catalog_report(output, library)
         validate_report(report_path)
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        if report["schemaVersion"] != 2 or report["status"] != "completed":
+        if report["schemaVersion"] != 3 or report["status"] != "completed":
             raise AssertionError("A successful scan did not write a completed scan report")
         preflight = subprocess.run(
             [converter, "catalog", "--store", "json", str(library), "--output-dir", str(library)],
@@ -270,12 +270,13 @@ def main():
         if hashlib.sha256(track.read_bytes()).hexdigest() != original_track_hash:
             raise AssertionError("Rejected catalog output modified its source")
         invalid_report_path = root / "invalid-report.json"
-        for invalid_report in (dict(report, schemaVersion=1),
-                               dict(report, diagnostics=[{"stage": "invalid"}])):
+        for invalid_report, description in (
+                (dict(report, schemaVersion=1), "version"),
+                (dict(report, diagnostics=[{"stage": "invalid"}]), "diagnostic")):
             invalid_report_path.write_text(json.dumps(invalid_report), encoding="utf-8")
             if subprocess.run([report_validator, report_schema, str(invalid_report_path)],
                               capture_output=True).returncode == 0:
-                raise AssertionError("Report schema validation accepted an invalid version or diagnostic")
+                raise AssertionError(f"Report schema validation accepted an invalid {description}")
         counts = report["counts"]
         if (counts["albumsDiscovered"] != 1 or counts["tracksDiscovered"] != 1 or
                 counts["albumsSerialized"] != 1 or counts["tracksSerialized"] != 1 or

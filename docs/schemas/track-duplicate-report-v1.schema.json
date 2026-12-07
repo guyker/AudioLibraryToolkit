@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AudioLibraryToolkit track duplicate report v1",
+  "description": "Report of exact track matches based only on hashes already stored in committed SQLite catalogs.",
+  "type": "object",
+  "required": ["schemaVersion", "createdUtc", "status", "evidencePolicy", "libraries", "groups"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "createdUtc": { "type": "string" },
+    "status": { "const": "completed" },
+    "evidencePolicy": { "type": "string", "minLength": 1 },
+    "libraries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "libraryId", "name", "catalogRunId", "catalogCommittedUtc", "generation",
+          "tracks", "tracksWithWholeFileHash", "tracksWithVerifiedPcmHash", "tracksWithInsufficientEvidence"
+        ],
+        "properties": {
+          "libraryId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string" },
+          "catalogRunId": { "type": "string", "minLength": 1 },
+          "catalogCommittedUtc": { "type": "string" },
+          "generation": { "type": "integer", "minimum": 1 },
+          "tracks": { "type": "integer", "minimum": 0 },
+          "tracksWithWholeFileHash": { "type": "integer", "minimum": 0 },
+          "tracksWithVerifiedPcmHash": { "type": "integer", "minimum": 0 },
+          "tracksWithInsufficientEvidence": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["equality", "scope", "sha256", "files"],
+        "properties": {
+          "equality": { "enum": ["byte-identical", "decoded-pcm-identical"] },
+          "scope": { "enum": ["within-album", "across-albums"] },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "files": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "object",
+              "required": ["libraryId", "relativePath", "albumRelativePath"],
+              "properties": {
+                "libraryId": { "type": "string", "minLength": 1 },
+                "relativePath": { "type": "string", "minLength": 1 },
+                "albumRelativePath": { "type": "string" },
+                "fileSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "pcmSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

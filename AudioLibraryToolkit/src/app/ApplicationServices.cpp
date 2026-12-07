@@ -5,6 +5,7 @@
 #include <iostream>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <system_error>
 
@@ -12,6 +13,7 @@
 
 #include "AppSettings.h"
 #include "AudioRepair.h"
+#include "CatalogDatabase.h"
 #include "CommonUtils.h"
 #include "FFmpeg.h"
 #include "FolderConvert.h"
@@ -33,6 +35,101 @@ std::string pathToUtf8(const fs::path& path)
 fs::path pathFromUtf8(const std::string& path)
 {
     return CommonUtils::path_from_utf8(path);
+}
+
+bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs::path& input,
+    const AppSettingsJson& settings, AudioRepair::CatalogCandidateFilter& filter)
+{
+    const auto databasePath = settings.CatalogDatabasePath.empty()
+        ? PlatformUtils::UserConfigDirectory() / "catalog.sqlite"
+        : pathFromUtf8(settings.CatalogDatabasePath);
+    std::vector<CatalogLibraryInfo> libraries;
+    if (!CatalogDatabase::ListLibraries(databasePath, libraries, settings.CatalogStorageKind)) return false;
+    const auto library = std::ranges::find(libraries, options.repairCatalogLibraryId,
+        &CatalogLibraryInfo::libraryUid);
+    if (library == libraries.end() || library->lifecycleState != "active" ||
+        library->latestFullRunStatus != "committed" || library->latestFullRunId.empty()) {
+        spdlog::error("Catalog-guided repair requires an active library with a committed full scan.");
+        return false;
+    }
+    std::error_code ec;
+    if (!fs::equivalent(input, library->currentRoot, ec) || ec) {
+        spdlog::error("Catalog-guided repair input must be the exact source root of catalog '{}'.",
+            options.repairCatalogLibraryId);
+        return false;
+    }
+    if (options.repairCatalogGeneration && *options.repairCatalogGeneration != library->generation) {
+        spdlog::error("Catalog '{}' changed since this targeted repair job was created; refresh its finding "
+            "selection and start a new repair.", options.repairCatalogLibraryId);
+        return false;
+    }
+
+    DirectoryContentEntryList albums;
+    const std::vector<std::string> selectedLibraries{ options.repairCatalogLibraryId };
+    const std::vector<CatalogLibraryInfo> expected{ *library };
+    if (!CatalogDatabase::ReadAlbums(databasePath, selectedLibraries, albums,
+            settings.CatalogStorageKind, expected)) return false;
+
+    const std::set<std::string> requestedCodes(options.repairCatalogFindingCodes.begin(),
+        options.repairCatalogFindingCodes.end());
+    std::set<std::string> matchedCodes;
+    filter = {};
+    filter.libraryId = library->libraryUid;
+    filter.runId = library->latestFullRunId;
+    filter.generation = library->generation;
+    filter.findingCodes.assign(requestedCodes.begin(), requestedCodes.end());
+    std::size_t unsupportedCandidates = 0;
+    const auto sourceRoot = fs::absolute(input, ec).lexically_normal();
+    if (ec) {
+        spdlog::error("Cannot resolve repair input path: {}", ec.message());
+        return false;
+    }
+    for (const auto& album : albums) {
+        const auto albumRelative = album.path.path().lexically_relative(library->currentRoot);
+        if (albumRelative.empty() || albumRelative.is_absolute() ||
+            std::ranges::any_of(albumRelative, [](const fs::path& component) {
+                return component == "..";
+            })) {
+            spdlog::error("Catalog contains an album path outside the selected source root.");
+            return false;
+        }
+        for (const auto& track : album.trackList) {
+            if (!track.catalogRecord) continue;
+            bool selected = false;
+            for (const auto& finding : track.catalogRecord->findings) {
+                if (requestedCodes.contains(finding.code)) {
+                    matchedCodes.insert(finding.code);
+                    selected = true;
+                }
+            }
+            if (!selected) continue;
+            if (track.trackPath.empty() || track.trackPath.is_absolute() ||
+                std::ranges::any_of(track.trackPath, [](const fs::path& component) {
+                    return component == "..";
+                })) {
+                spdlog::error("Catalog contains an unsafe track path for guided repair.");
+                return false;
+            }
+            const auto candidate = (sourceRoot / albumRelative / track.trackPath).lexically_normal();
+            if (RepairRules::IsSupportedFile(candidate)) {
+                filter.paths.insert(candidate);
+            } else {
+                ++unsupportedCandidates;
+            }
+        }
+    }
+    for (const auto& code : requestedCodes) {
+        if (!matchedCodes.contains(code)) {
+            spdlog::error("No current catalog records carry finding code '{}'.", code);
+            return false;
+        }
+    }
+    if (filter.paths.empty()) {
+        spdlog::error("Selected catalog findings match {} file(s), but none are supported by FLAC/MP3 repair.",
+            unsupportedCandidates);
+        return false;
+    }
+    return true;
 }
 
 int configurationFailure(const std::string& message)
@@ -322,7 +419,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         if (options.action == CommandAction::Repair && options.repairDryRun)
             RunLogging::SetConsoleToStderr(!(options.legacyRepairProgress && settings->RepairCategories.Legacy()));
 
-        if (options.action != CommandAction::Duplicates && options.action != CommandAction::ListCatalogs &&
+        if (options.action != CommandAction::Duplicates && options.action != CommandAction::TrackDuplicates &&
+            options.action != CommandAction::ListCatalogs &&
             !options.outputDirectorySpecified &&
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
                 [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
@@ -459,9 +557,18 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             const auto rules = RepairIntegrity::EffectiveRules(categories, options.repairRules, options.repairRemoveId3v1);
             const auto target = OutputLayout::Repair(outputRoot,
                 options.outputName.empty() ? name : pathFromUtf8(options.outputName));
+            auto repairOptions = options;
+            std::optional<AudioRepair::CatalogCandidateFilter> candidateFilter;
+            if (!repairOptions.repairCatalogLibraryId.empty()) {
+                candidateFilter.emplace();
+                if (!resolveRepairCatalogCandidates(repairOptions, inputPath, *settings, *candidateFilter)) {
+                    return 1;
+                }
+                repairOptions.repairCatalogGeneration = candidateFilter->generation;
+            }
             auto job = options.repairJob;
             if (!options.preview && !options.repairDryRun &&
-                !bindJob(job, options, outputRoot, explicitConfigPath, *settings)) {
+                !bindJob(job, repairOptions, outputRoot, explicitConfigPath, *settings)) {
                 return 1;
             }
             if (!ApplicationServiceOperations::ValidateRepairOutput(target, settings->MediaDirectoryList)) {
@@ -471,7 +578,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             const bool outputRootExisted = fs::exists(outputRoot, outputRootError);
             const int preparation = AudioRepair::Prepare(inputPath, target, options.overwrite, rules, plan,
                 options.repairJobs, options.repairDryRun, categories,
-                options.preview ? Jobs::JobBinding{} : job);
+                options.preview ? Jobs::JobBinding{} : job, candidateFilter);
             if (preparation == AudioRepair::PausedResult) return PausedExitCode;
             if (preparation != 0) {
                 if (!job.resume && plan.jobRun && plan.jobRun->Active() &&
@@ -505,6 +612,10 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                     << "  Files to repair: " << repairCount << '\n'
                     << "  Findings requiring review: " << reviewCount << '\n'
                     << "  Existing destination conflicts: " << plan.conflicts.size() << '\n';
+                if (plan.catalogCandidateFilter) {
+                    std::cout << "  Catalog-selected files: " << plan.inspectedFiles
+                        << " (unselected files were not inspected)\n";
+                }
                 ApplicationServiceOperations::PrintRepairFindings(plan);
                 return AudioRepair::ReportDestinationConflicts(plan) ? 1 : 0;
             }
@@ -522,6 +633,10 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                         return finding.status == "manual-review" || finding.status == "unreadable";
                     }) << '\n'
                 << "  Existing destination conflicts: " << plan.conflicts.size() << '\n';
+            if (plan.catalogCandidateFilter) {
+                std::cout << "  Catalog-selected files: " << plan.inspectedFiles
+                    << " (unselected files were not inspected)\n";
+            }
             ApplicationServiceOperations::PrintRepairFindings(plan);
             const int result = AudioRepair::Execute(plan);
             std::cout << "Repair result: " << (result == 0 ? "completed" : result == AudioRepair::PausedResult ? "paused" :
@@ -540,6 +655,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         case CommandAction::ListCatalogs:
             return ApplicationServiceOperations::ListSharedCatalogs(std::cout);
 
+        case CommandAction::ExportCatalogCsv:
+            return ApplicationServiceOperations::ExportCatalogCsv(options, outputRoot);
 
         case CommandAction::Duplicates:
         {
@@ -549,6 +666,9 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             }
             return ApplicationServiceOperations::FindCatalogDuplicates(options, outputRoot);
         }
+
+        case CommandAction::TrackDuplicates:
+            return ApplicationServiceOperations::FindCatalogTrackDuplicates(options);
 
         default:
             return 2;

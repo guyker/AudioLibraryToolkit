@@ -45,6 +45,13 @@ directory conflict paths are reserved for error-level session logging (F-010); s
 unchanged when these conflicts block repair.
 `--dry-run` prints the full JSON findings and planned actions without writing repair output; normal session logging
 still applies. Inspection and staging use four workers by default; CLI `--jobs <1-16>` changes the limit.
+Optionally, CLI and worker repair can use `--catalog-library-id` plus one or more exact `--catalog-finding` codes
+(worker fields `catalogLibraryId` and `catalogFindingCodes`) to limit fresh inspection to matching committed catalog
+records. The library must be active, have a committed full scan, and have the exact same source root as the repair
+input. This is a candidate filter only: the repair engine re-inspects each selected current file, applies its normal
+proof and installation rules, and never modifies the source. Preview and JSON/HTML reports identify the catalog run
+and generation, state the selected scope and warn that unselected files were not inspected. New jobs pin the
+generation; resume fails if the catalog changed.
 Live progress identifies discovery, inspection, planning, verified installations and final report/publication phases.
 Parallel details identify a representative latest active file rather than a sequential track. A strict source,
 staged or inspection decode reports the fraction of input bytes read, and a recently measured file remains displayed.
@@ -64,6 +71,9 @@ of terminal control sequences. Phase boundaries are retained in the session log 
   Built-ins are `fix/off/off/off`. Rule filters narrow modes; they do not enable a disabled category.
 - `repair <input> [--output-dir <directory>] [--overwrite] [--rules <ids>] [--remove-id3v1] [--dry-run] [--jobs <1-16>]` → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RunWithArgumentsImpl`
   → `AudioLibraryToolkit/src/repair/AudioRepair.cpp#AudioRepair::Prepare`, `AudioLibraryToolkit/src/repair/AudioRepair.cpp#AudioRepair::Execute`
+- Optional catalog candidate filter: `repair <input> --catalog-library-id <id> --catalog-finding <code> [...]`
+  → `AudioLibraryToolkit/src/app/ApplicationServices.cpp#resolveRepairCatalogCandidates` → `AudioRepair::Prepare`;
+  worker `catalogLibraryId`/`catalogFindingCodes` advertises `repair.catalog-findings.v1`.
 - Menu option 4 → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RepairConfiguredLibraries`
 
 ## Design and knowledge
@@ -110,6 +120,9 @@ of terminal control sequences. Phase boundaries are retained in the session log 
       PCM proof passes; ID3v1/APE trailers remain byte-identical, and a leading Xing/Info/VBRI carrier is refused.
       Mid-stream gaps, truncated frames, CRC errors and VBR-header inconsistencies remain detection-only. A structural-only
       run has no full-decode result; explicitly requesting decode reports the whole-file result separately from installation.
+- [ ] Catalog-guided repair requires a committed active library at the exact input root, rejects stale generation and
+      missing selected files, freshly inspects only matched candidates, and labels reports/preview as partial scope;
+      source bytes remain unchanged and catalog findings never bypass ordinary repair proof.
 
 ## Opt-in integrity behavior
 

@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import csv
 from contextlib import closing, contextmanager
 import hashlib
 import json
@@ -3841,9 +3842,14 @@ class ConversionTests(unittest.TestCase):
         def worker_request(request_id, operation, parameters):
             payload = {"protocolVersion": 1, "requestId": request_id, "type": "run",
                        "operation": operation, "parameters": parameters}
-            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
-                                    capture_output=True, text=True, encoding="utf-8",
-                                    env=self.config_environment(), timeout=180)
+            offline_source = source.with_name("csv-source-offline")
+            source.rename(offline_source)
+            try:
+                result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                        capture_output=True, text=True, encoding="utf-8",
+                                        env=self.config_environment(), timeout=180)
+            finally:
+                offline_source.rename(source)
             self.assertEqual(result.returncode, 0, result.stderr)
             events = [json.loads(line) for line in result.stdout.splitlines()]
             return events, "".join(event.get("text", "") for event in events
@@ -3909,6 +3915,147 @@ class ConversionTests(unittest.TestCase):
                 path.relative_to(source): path.read_bytes()
                 for path in source.rglob("*") if path.is_file()
             })
+
+    def test_catalog_csv_export_preserves_tags_provenance_and_refuses_overwrite(self):
+        source = self.work / "csv-source"
+        track = source / "Album 音" / "track.flac"
+        track.parent.mkdir(parents=True)
+        track_bytes = replace_vorbis_comment_blocks(self.fixture.read_bytes(), [
+            vorbis_comment_payload("Generated fixture", [
+                b"TITLE==1+1", "ARTIST=Artist, \u97f3".encode("utf-8"), b"ARTIST=Second artist",
+            ])
+        ])
+        track.write_bytes(track_bytes)
+        output = self.work / "csv-output"
+        library_id = str(uuid.uuid4())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), MediaDirectoryList=[{
+            "LibraryId": library_id, "isActive": True,
+            "mediaPath": str(source), "mediaName": "CSV Library",
+        }])
+        config = self.work / "csv-config.json"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        cataloged = run(ARGS.converter, "catalog", library_id, "--output-dir", output,
+                        "--config", config, env=self.config_environment())
+        self.assertEqual(cataloged.returncode, 0, cataloged.stdout + cataloged.stderr)
+
+        payload = {"protocolVersion": 1, "requestId": "csv-export", "type": "run",
+                   "operation": "exportCatalogCsv",
+                   "parameters": {"libraryIds": [library_id], "outputDirectory": str(output),
+                                  "configPath": str(config)}}
+        result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                capture_output=True, text=True, encoding="utf-8",
+                                env=self.config_environment(), timeout=180)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        completed = next(event for event in events
+                         if event.get("type") == "completed" and event.get("requestId") == "csv-export")
+        self.assertEqual(completed["status"], "succeeded", events)
+        ready = next(event for event in events if event["type"] == "ready")
+        self.assertIn("exportCatalogCsv", ready["capabilities"])
+        self.assertIn("catalog.csv-export.v1", ready["features"])
+
+        export = output / "catalog-export"
+        manifest = json.loads((export / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["snapshotKind"], "committed-sqlite-catalog")
+        self.assertEqual(manifest["trackCount"], 1)
+        self.assertEqual(manifest["libraries"][0]["libraryId"], library_id)
+        self.assertGreaterEqual(manifest["libraries"][0]["generation"], 1)
+        with (export / "tracks.csv").open(encoding="utf-8", newline="") as stream:
+            track_rows = list(csv.DictReader(stream))
+        self.assertEqual(len(track_rows), 1)
+        self.assertEqual(track_rows[0]["relative_path"], "Album 音/track.flac")
+        with (export / "tags.csv").open(encoding="utf-8", newline="") as stream:
+            tag_rows = list(csv.DictReader(stream))
+        artists = [row["value"] for row in tag_rows if row["key"] == "artists"]
+        self.assertEqual(artists, ["Artist, 音", "Second artist"])
+        self.assertIn("'=1+1", [row["value"] for row in tag_rows if row["key"] == "title"])
+
+        original_tracks = (export / "tracks.csv").read_bytes()
+        refused = run(ARGS.converter, "catalog-export", "--library-id", library_id,
+                      "--output-dir", output, "--config", config,
+                      env=self.config_environment())
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertEqual((export / "tracks.csv").read_bytes(), original_tracks)
+        self.assertEqual(track.read_bytes(), track_bytes)
+
+    def test_track_duplicate_report_uses_stored_hashes_only(self):
+        source = self.work / "track-duplicate-source"
+        audio = self.fixture.read_bytes()
+        copies = {
+            "Album A/one.flac": audio,
+            "Album A/two.flac": audio,
+            "Album B/three.flac": audio,
+            "Album C/tag-variant.flac": replace_vorbis_comment_blocks(audio, [
+                vorbis_comment_payload("Generated fixture", [b"TITLE=Tag-only variant"]),
+            ]),
+        }
+        for relative, content in copies.items():
+            path = source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        source_before = {path.relative_to(source): path.read_bytes() for path in source.rglob("*")
+                         if path.is_file()}
+        output = self.work / "track-duplicate-output"
+        library_id = str(uuid.uuid4())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), MediaDirectoryList=[{
+            "LibraryId": library_id, "isActive": True,
+            "mediaPath": str(source), "mediaName": "Track duplicates",
+        }])
+        config = self.work / "track-duplicates-config.json"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        cataloged = run(ARGS.converter, "catalog", library_id, "--output-dir", output,
+                        "--config", config, env=self.config_environment())
+        self.assertEqual(cataloged.returncode, 0, cataloged.stdout + cataloged.stderr)
+
+        missing_report = self.work / "track-duplicates-missing.json"
+        missing = run(ARGS.converter, "track-duplicates", "--library-id", library_id,
+                      "--report", missing_report, "--config", config,
+                      env=self.config_environment())
+        self.assertEqual(missing.returncode, 0, missing.stdout + missing.stderr)
+        missing_data = json.loads(missing_report.read_text(encoding="utf-8"))
+        self.assertEqual(missing_data["libraries"][0]["tracksWithInsufficientEvidence"], 4)
+        self.assertEqual(missing_data["groups"], [])
+
+        verified = run(ARGS.converter, "catalog", library_id, "--profile", "verify",
+                       "--full-rescan", "--output-dir", output, "--config", config,
+                       env=self.config_environment())
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        report = self.work / "track-duplicates-verified.json"
+        payload = {"protocolVersion": 1, "requestId": "track-duplicates", "type": "run",
+                   "operation": "trackDuplicates",
+                   "parameters": {"libraryIds": [library_id], "reportPath": str(report),
+                                  "configPath": str(config)}}
+        offline_source = source.with_name("track-duplicate-source-offline")
+        source.rename(offline_source)
+        try:
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    env=self.config_environment(), timeout=180)
+        finally:
+            offline_source.rename(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        completed = next(event for event in events
+                         if event.get("type") == "completed" and event.get("requestId") == "track-duplicates")
+        self.assertEqual(completed["status"], "succeeded", events)
+        ready = next(event for event in events if event["type"] == "ready")
+        self.assertIn("trackDuplicates", ready["capabilities"])
+        self.assertIn("duplicates.tracks.v1", ready["features"])
+
+        data = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(data["libraries"][0]["tracksWithInsufficientEvidence"], 0)
+        byte_groups = [group for group in data["groups"] if group["equality"] == "byte-identical"]
+        pcm_groups = [group for group in data["groups"] if group["equality"] == "decoded-pcm-identical"]
+        self.assertTrue(any(group["scope"] == "within-album" for group in byte_groups), data)
+        self.assertTrue(any(group["scope"] == "across-albums" for group in byte_groups), data)
+        pcm_across = next(group for group in pcm_groups
+                          if group["scope"] == "across-albums" and len(group["files"]) == 4)
+        self.assertGreater(len({item["fileSha256"] for item in pcm_across["files"]}), 1, pcm_across)
+        self.assertTrue(all(item.get("pcmSha256") for item in pcm_across["files"]), pcm_across)
+        self.assertEqual(source_before, {path.relative_to(source): path.read_bytes()
+                                         for path in source.rglob("*") if path.is_file()})
 
     def test_worker_ignores_prototype_catalog_folders_without_deleting_exports(self):
         output = self.work / "resolve-output"
@@ -4343,6 +4490,217 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(second_archive.read_bytes(), self.prefix)
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
         self.assertEqual(hashlib.sha256(second_track.read_bytes()).digest(), self.original_hash)
+
+    def test_scan_report_lists_each_skipped_regular_file(self):
+        (self.source / "booklet.PDF").write_bytes(b"pdf companion")
+        (self.source / "README").write_bytes(b"extensionless companion")
+        nested = self.source / "extras"
+        nested.mkdir()
+        (nested / "notes.txt").write_bytes(b"nested companion")
+        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+        before = {
+            path.relative_to(self.source): (path.is_dir(), path.stat().st_mtime_ns,
+                None if path.is_dir() else path.read_bytes())
+            for path in self.source.rglob("*")
+        }
+
+        result = self.legacy(libraries, "2\nNO\nRUN\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        [report_path] = self.catalog_artifacts(libraries[0], "catalog-reports").glob("*/scan-report.json")
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["schemaVersion"], 3)
+        skipped = {item["path"].replace("\\", "/"): item for item in report["skippedFiles"]}
+        self.assertEqual(set(skipped), {"booklet.PDF", "README", "extras/notes.txt"})
+        self.assertEqual(skipped["booklet.PDF"], {
+            "path": "booklet.PDF", "extension": ".pdf", "sizeBytes": len(b"pdf companion"),
+            "reason": "extension_not_selected",
+        })
+        self.assertEqual(skipped["README"], {
+            "path": "README", "extension": "", "sizeBytes": len(b"extensionless companion"),
+            "reason": "extension_not_selected",
+        })
+        self.assertEqual(skipped["extras/notes.txt"]["extension"], ".txt")
+        if ARGS.schema_checker:
+            validated = run(ARGS.schema_checker,
+                            Path(__file__).resolve().parents[1] / "docs" / "schemas" /
+                            "scan-report-v3.schema.json", "scan-report.json", cwd=report_path.parent)
+            self.assertEqual(validated.returncode, 0, validated.stdout + validated.stderr)
+        after = {
+            path.relative_to(self.source): (path.is_dir(), path.stat().st_mtime_ns,
+                None if path.is_dir() else path.read_bytes())
+            for path in self.source.rglob("*")
+        }
+        self.assertEqual(after, before)
+
+    def test_catalog_preview_estimates_incremental_metadata_and_decode_work(self):
+        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+        first = self.legacy(libraries, "2\nNO\nBACK\n")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("Estimated cache reuse: 0; estimated metadata rereads: 1", first.stdout)
+        self.assertIn("Estimated decode candidates: 0; compressed input: approximately 0 bytes", first.stdout)
+        self.assertIn("Estimates use the current inventory and committed cache", first.stdout)
+        self.assertFalse(self.catalog_database.exists())
+
+        scanned = self.legacy(libraries, "2\nNO\nRUN\n")
+        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
+        cached = self.legacy(libraries, "2\nNO\nBACK\n")
+        self.assertEqual(cached.returncode, 0, cached.stdout + cached.stderr)
+        self.assertIn("Estimated cache reuse: 1; estimated metadata rereads: 0", cached.stdout)
+
+        verified = self.legacy(libraries, "2\nVERIFY\nNO\nBACK\n")
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        self.assertIn("Estimated cache reuse: 0; estimated metadata rereads: 1", verified.stdout)
+        self.assertIn(f"Estimated decode candidates: 1; compressed input: approximately "
+                      f"{self.track.stat().st_size} bytes", verified.stdout)
+        disabled = self.legacy(libraries, "2\nNO\nBACK\n", Incremental=False)
+        self.assertEqual(disabled.returncode, 0, disabled.stdout + disabled.stderr)
+        self.assertIn("Estimated cache reuse: 0; estimated metadata rereads: 1", disabled.stdout)
+
+    def test_catalog_findings_limit_fresh_repair_inspection(self):
+        selected = self.source / "selected.flac"
+        other = self.source / "unselected.flac"
+        selected.write_bytes(replace_vorbis_comment_blocks(self.fixture.read_bytes(), [
+            vorbis_comment_payload("Generated fixture", [
+                b"ARTIST=Selected Artist", b"ARTIST=Selected Artist",
+            ])
+        ]))
+        other.write_bytes(self.fixture.read_bytes())
+        library_id = str(uuid.uuid4())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings["MediaDirectoryList"] = [{
+            "LibraryId": library_id, "isActive": True,
+            "mediaPath": str(self.source), "mediaName": "Guided repair",
+        }]
+        config = self.work / "guided-repair.json"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        cataloged = run(ARGS.converter, "catalog", self.source, "--config", config,
+                        "--output-dir", self.output, env=self.config_environment())
+        self.assertEqual(cataloged.returncode, 0, cataloged.stdout + cataloged.stderr)
+        output_before = {
+            path.relative_to(self.output): (path.is_dir(), path.stat().st_mtime_ns,
+                None if path.is_dir() else path.read_bytes())
+            for path in self.output.rglob("*")
+        } if self.output.exists() else {}
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            findings = {
+                (path, code) for path, code in connection.execute(
+                    "SELECT f.relative_path, x.code FROM files f "
+                    "JOIN findings x ON x.file_id=f.id "
+                    "WHERE f.library_id=(SELECT id FROM libraries WHERE library_uid=?)",
+                    (library_id,))
+            }
+        self.assertIn(("selected.flac", "MISSING_TITLE"), findings)
+
+        source_before = {
+            path.relative_to(self.source): (path.stat().st_mtime_ns, path.read_bytes())
+            for path in self.source.rglob("*") if path.is_file()
+        }
+        preview = self.repair(self.source, "--catalog-library-id", library_id,
+                              "--catalog-finding", "MISSING_TITLE", "--dry-run", config=config)
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        report = json.loads(next(line for line in preview.stdout.splitlines() if line.startswith("{")))
+        self.assertEqual(report["inspectionScope"], "catalog-findings")
+        self.assertEqual(report["catalogSelection"]["libraryId"], library_id)
+        self.assertEqual(report["catalogSelection"]["findingCodes"], ["MISSING_TITLE"])
+        self.assertEqual(report["catalogSelection"]["selectedFiles"], 1)
+        self.assertFalse(report["catalogSelection"]["unselectedFilesInspected"])
+        self.assertEqual(report["inspectedFiles"], 1)
+        self.assertEqual({finding["source"] for finding in report["findings"]}, {"selected.flac"})
+        self.assertEqual(output_before, {
+            path.relative_to(self.output): (path.is_dir(), path.stat().st_mtime_ns,
+                None if path.is_dir() else path.read_bytes())
+            for path in self.output.rglob("*")
+        } if self.output.exists() else {})
+        self.assertEqual(source_before, {
+            path.relative_to(self.source): (path.stat().st_mtime_ns, path.read_bytes())
+            for path in self.source.rglob("*") if path.is_file()
+        })
+
+        worker_requests = [
+            {"protocolVersion": 1, "requestId": "catalog-repair-ok", "type": "preview",
+             "operation": "repair", "parameters": {
+                 "inputPath": str(self.source), "outputDirectory": str(self.output),
+                 "configPath": str(config), "dryRun": True,
+                 "catalogLibraryId": library_id, "catalogFindingCodes": ["MISSING_TITLE"],
+             }},
+            {"protocolVersion": 1, "requestId": "catalog-repair-unpaired", "type": "preview",
+             "operation": "repair", "parameters": {
+                 "inputPath": str(self.source), "outputDirectory": str(self.output),
+                 "configPath": str(config), "dryRun": True,
+                 "catalogLibraryId": library_id,
+             }},
+        ]
+        worker = subprocess.run([str(ARGS.converter), "--worker"],
+                                input="".join(json.dumps(request) + "\n" for request in worker_requests),
+                                capture_output=True, text=True, encoding="utf-8",
+                                env=self.config_environment(), timeout=180)
+        self.assertEqual(worker.returncode, 0, worker.stderr)
+        events = [json.loads(line) for line in worker.stdout.splitlines()]
+        ready = next(event for event in events if event["type"] == "ready")
+        self.assertIn("repair.catalog-findings.v1", ready["features"])
+        worker_completion = next(event for event in events
+                                  if event.get("requestId") == "catalog-repair-ok" and
+                                  event["type"] == "completed")
+        self.assertEqual((worker_completion["status"], worker_completion["exitCode"]), ("succeeded", 0))
+        self.assertTrue(any(event.get("requestId") == "catalog-repair-unpaired" and event["type"] == "error"
+                            for event in events))
+
+        wrong_root = self.work / "wrong-root"
+        wrong_root.mkdir()
+        rejected = self.repair(wrong_root, "--catalog-library-id", library_id,
+                               "--catalog-finding", "MISSING_TITLE", "--dry-run", config=config)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("exact source root", rejected.stdout + rejected.stderr)
+        self.assertEqual(source_before, {
+            path.relative_to(self.source): (path.stat().st_mtime_ns, path.read_bytes())
+            for path in self.source.rglob("*") if path.is_file()
+        })
+
+        selected.unlink()
+        stale = self.repair(self.source, "--catalog-library-id", library_id,
+                            "--catalog-finding", "MISSING_TITLE", "--dry-run", config=config)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("candidate is missing", stale.stdout + stale.stderr)
+
+    def test_catalog_guided_repair_resume_rejects_changed_generation(self):
+        library = self.work / "guided repair job"
+        library.mkdir()
+        data = replace_vorbis_comment_blocks(self.repair_fixture.read_bytes(), [
+            vorbis_comment_payload("Generated fixture", [
+                b"ARTIST=Selected Artist", b"ARTIST=Selected Artist",
+            ])
+        ])
+        for index in range(2):
+            (library / f"repair-{index}.flac").write_bytes(data)
+        library_id = str(uuid.uuid4())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings["MediaDirectoryList"] = [{
+            "LibraryId": library_id, "isActive": True,
+            "mediaPath": str(library), "mediaName": "Guided repair job",
+        }]
+        config = self.work / "guided-repair-job.json"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        catalog_args = ("catalog", library, "--config", config, "--output-dir", self.output)
+        first_scan = run(ARGS.converter, *catalog_args, env=self.config_environment())
+        self.assertEqual(first_scan.returncode, 0, first_scan.stdout + first_scan.stderr)
+
+        output = self.work / "guided-repair-job-output"
+        paused = run(ARGS.converter, "repair", library, "--output-dir", output, "--config", config,
+                     "--catalog-library-id", library_id, "--catalog-finding", "MISSING_TITLE",
+                     "--rules", "flac.duplicate-comments", "--jobs", "1",
+                     env=self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["operation"], record["status"]), ("repair", "paused"))
+
+        second_scan = run(ARGS.converter, *catalog_args, env=self.config_environment())
+        self.assertEqual(second_scan.returncode, 0, second_scan.stdout + second_scan.stderr)
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertNotEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("changed since this targeted repair job was created", resumed.stdout + resumed.stderr)
+        self.assertEqual(len(list((output / "repaired-metadata" / library.name).rglob("repair-*.flac"))), 1)
+        self.assertEqual({path.name for path in library.iterdir()}, {"repair-0.flac", "repair-1.flac"})
 
     def test_catalog_cli_archive_sink_is_explicit(self):
         config = json.loads(self.config.read_text(encoding="utf-8"))
