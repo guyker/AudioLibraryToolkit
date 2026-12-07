@@ -67,11 +67,10 @@ test("Find and copy target the selected SQLite library IDs", () => {
   }), {
     libraryIds,
     duplicateQuarantinePaths: [albumA],
-    duplicateSelectionAction: "copy",
   });
 });
 
-test("copy sends only selected albums with an explicit copy action", () => {
+test("copy sends only selected albums without the obsolete action parameter", () => {
   const selected = [albumA];
   const request = duplicateCopyParameters({
     libraryIds: ["catalog-A"],
@@ -82,8 +81,8 @@ test("copy sends only selected albums with an explicit copy action", () => {
   assert.deepEqual(request, {
     libraryIds: ["catalog-A"],
     duplicateQuarantinePaths: [albumA],
-    duplicateSelectionAction: "copy",
   });
+  assert.equal("duplicateSelectionAction" in request, false);
   assert.notEqual(request.duplicateQuarantinePaths, selected);
 });
 
@@ -104,10 +103,10 @@ test("the review-copy folder is shown inside the output root using its own separ
   assert.equal(duplicateReviewFolder("   "), "");
 });
 
-test("copy-only selection permits every album because source albums remain in place", () => {
+test("selection requires at least one source album to remain in each group", () => {
   assert.equal(canSelectAlbum(group, albumA), true);
-  assert.equal(canSelectAlbum(group, albumB), true);
-  assert.equal(canSelectAlbum(group, albumC), true);
+  assert.equal(canSelectAlbum(group, albumB, [albumA]), true);
+  assert.equal(canSelectAlbum(group, albumC, [albumA, albumB]), false);
   assert.equal(canSelectAlbum(group, "D:\\Music\\Other"), false);
 });
 
@@ -116,10 +115,10 @@ test("group selection accepts arrays and Sets and ignores albums outside the rep
   assert.deepEqual(selectedAlbumsInGroup(group, [albumC]), [albumC]);
 });
 
-test("toggling permits copying every group album while refusing paths outside the report", () => {
+test("toggling prevents copying the final remaining album and refuses paths outside the report", () => {
   assert.deepEqual(toggleAlbumSelection([], group, albumA, true), [albumA]);
   assert.deepEqual(toggleAlbumSelection([albumA], group, albumA, true), [albumA]);
   assert.deepEqual(toggleAlbumSelection([albumA, albumB], group, albumA, false), [albumB]);
-  assert.deepEqual(toggleAlbumSelection([albumA, albumB], group, albumC, true), [albumA, albumB, albumC]);
+  assert.deepEqual(toggleAlbumSelection([albumA, albumB], group, albumC, true), [albumA, albumB]);
   assert.deepEqual(toggleAlbumSelection([albumA], group, "D:\\Music\\Other", true), [albumA]);
 });

@@ -66,6 +66,7 @@ struct CatalogCandidateFilter
     std::set<std::filesystem::path> paths;
     std::string libraryId;
     std::string runId;
+    std::string databasePath;
     std::uint64_t generation{ 0 };
     std::vector<std::string> findingCodes;
 };

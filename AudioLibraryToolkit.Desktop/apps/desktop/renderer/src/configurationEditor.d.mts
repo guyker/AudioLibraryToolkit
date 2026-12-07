@@ -4,7 +4,7 @@ export function configurationValue(configuration: Record<string, unknown>, key: 
 import type { BackendConfigurationSnapshot } from "./bridge";
 export function checkConfigurationUpgrade(
   bridge: Pick<Window["audioLibrary"], "checkConfigurationUpgrade" | "migrateConfiguration">,
-  loaded: BackendConfigurationSnapshot,
+  loaded: BackendConfigurationSnapshot | null,
   confirm: (message: string) => boolean,
 ): Promise<{ message: string; snapshot?: BackendConfigurationSnapshot }>;
 

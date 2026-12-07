@@ -833,7 +833,8 @@ database integration fixtures cover the corresponding output paths.
   temporary/verification/install rule. Without overwrite an existing target is never replaced (K-041). Update mode
   (`--update`, worker `update`, or the menu's `UPDATE` answer when existing outputs block a run) trusts only a
   completed schema-v2 conversion audit matching the source/output roots and target, the effective profile fingerprint,
-  and per-file source/output snapshots. Matching outputs remain untouched; changed snapshots are rebuilt through the
+  and per-file source/output snapshots. Resume may also trust the paused audit belonging to its validated job marker.
+  Matching outputs remain untouched; changed snapshots are rebuilt through the
   same temporary/verify/install path. An absent or untrusted manifest, including outputs created under a different
   profile, requires an explicit run-wide `rebuild` or `keep` choice (`--unverified-output` in CLI,
   `unverifiedOutputPolicy` in worker requests). Kept-unverified outputs are not made trusted by that choice. Source
@@ -976,7 +977,7 @@ no audio. Describes the source, not the output.
 
 **`conversion-audit.json` (`schemaVersion` 2):** `source`, `output`, `target` (`FLAC`/`MP3`/`Opus`/`AAC`),
 `profileFingerprint`, `metadataSidecars`, `status`
-(`completed`/`completed-with-errors`/`failed`), `errorType` (`""`, `AUDIO`, `PRESERVATION`, `COPY`, `IO`,
+(`completed`/`completed-with-errors`/`paused`/`failed`), `errorType` (`""`, `AUDIO`, `PRESERVATION`, `COPY`, `IO`,
 `INCOMPLETE`), `updateMode`, `continueOnError`, `parallelJobs`, `playlists`, `counts`
 {`plannedAudio`, `plannedCompanions`, `installedAudio`, `installedCompanions`, `skippedAudio`,
 `plannedDirectories`, `skippedUnchangedDirectories`, `failed`, `upToDateAudio`, `upToDateCompanions`,

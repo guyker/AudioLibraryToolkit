@@ -337,8 +337,12 @@ async function listCatalogCollections(event, requestId) {
     ...(settings.outputDirectory.trim() ? { outputDirectory: settings.outputDirectory.trim() } : {}),
     ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
   };
+  let libraryIdFeature = false;
   const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters }, {
     onEvent: (workerEvent) => {
+      if (workerEvent.type === "ready") {
+        libraryIdFeature = workerEvent.features?.includes("duplicates.libraryIds.v1") ?? false;
+      }
       if (workerEvent.type === "progress" && workerEvent.progress &&
           workerEvent.progress.phase.startsWith("catalog.inventory") && !event.sender.isDestroyed()) {
         event.sender.send("catalogs:progress", { requestId, progress: workerEvent.progress });
@@ -352,6 +356,10 @@ async function listCatalogCollections(event, requestId) {
   if (result === null) return { supported: false, collections: [] };
   if (result.status !== "succeeded") {
     throw new Error(result.stderr.trim() || result.stdout.trim() || "Backend catalog inventory failed.");
+  }
+  if (!libraryIdFeature) {
+    throw new Error("The selected backend is incompatible: catalog inventory requires stable library IDs. " +
+      "Update the AudioLibraryToolkit backend and reload collections.");
   }
   return { supported: true, collections: parseCatalogInventory(result.stdout) };
 }

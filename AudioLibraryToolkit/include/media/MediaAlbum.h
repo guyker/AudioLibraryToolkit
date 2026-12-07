@@ -27,6 +27,8 @@ struct MediaAlbum
 {
 	std::filesystem::directory_entry path;
 	std::vector<MediaTrack> trackList;
+    std::string catalogLibraryId;
+    std::filesystem::path catalogRelativePath;
     std::optional<std::size_t> fragmentIndex;
     std::optional<std::size_t> fragmentCount;
     std::optional<std::string> fragmentSet;

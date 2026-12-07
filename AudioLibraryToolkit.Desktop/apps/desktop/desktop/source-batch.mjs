@@ -1,13 +1,21 @@
 import path from "node:path";
 
 export function sourceBatchPaths(request) {
-  if (request.inputPaths === undefined) return null;
-  if (!["convert", "catalog"].includes(request.operation) || !Array.isArray(request.inputPaths) ||
-      request.inputPaths.length === 0 || request.inputPaths.some((input) =>
-        typeof input !== "string" || !input.trim() || !path.isAbsolute(input))) {
-    throw new TypeError("Source batches require conversion or cataloging and absolute source paths.");
+  const hasPaths = request.inputPaths !== undefined;
+  const hasLibraryIds = request.inputLibraryIds !== undefined;
+  if (!hasPaths && !hasLibraryIds) return null;
+  if (!["convert", "catalog"].includes(request.operation) || hasPaths && hasLibraryIds) {
+    throw new TypeError("Source batches require conversion paths or catalog library IDs.");
   }
-  return [...request.inputPaths];
+  const inputs = hasPaths ? request.inputPaths : request.inputLibraryIds;
+  if (!Array.isArray(inputs) || inputs.length === 0 || inputs.some((input) =>
+    typeof input !== "string" || !input.trim() || (hasPaths && !path.isAbsolute(input)) ||
+    (hasLibraryIds && request.operation !== "catalog"))) {
+    throw new TypeError(hasPaths
+      ? "Source batches require conversion or cataloging and absolute source paths."
+      : "Catalog source batches require non-empty library IDs.");
+  }
+  return [...inputs];
 }
 
 export async function runSourceBatch(request, paths, run, { signal, onSource, onEvent, shouldPause = () => false }) {

@@ -115,6 +115,8 @@ bool isGuid(std::string_view value)
     return true;
 }
 
+std::string createGuid();
+
 // Reads a template that must parse like a configuration and leave the required paths empty for setup.
 std::optional<std::string> readConfigTemplate(const fs::path& templatePath, std::string& problem)
 {
@@ -387,6 +389,7 @@ struct ConfigTextMember
 {
     std::string key;
     std::string text;
+    std::size_t textStart;
     std::size_t valueStart;
     std::size_t valueEnd;
 };
@@ -409,11 +412,84 @@ bool configTextMembers(const std::string& source, std::vector<ConfigTextMember>&
         const auto valueStart = position;
         std::size_t valueEnd;
         if (!scanJsonValue(source, position, valueEnd) || !skipJsonTrivia(source, position)) return false;
-        members.push_back({ key.GetString(), source.substr(start, position - start),
+        members.push_back({ key.GetString(), source.substr(start, position - start), start,
             valueStart - start, valueEnd - start });
         if (source[position] == '}') return true;
         if (source[position++] != ',') return false;
     }
+}
+
+bool addMissingLibraryIds(const std::string& source, std::string& result, bool& changed)
+{
+    std::vector<ConfigTextMember> rootMembers;
+    if (!configTextMembers(source, rootMembers)) return false;
+    std::optional<std::size_t> arrayStart;
+    for (const auto& member : rootMembers) {
+        if (member.key == "MediaDirectoryList") {
+            arrayStart = member.textStart + member.valueStart;
+            break;
+        }
+        if (member.key == "Library") {
+            const auto groupText = member.text.substr(member.valueStart, member.valueEnd - member.valueStart);
+            std::vector<ConfigTextMember> libraryMembers;
+            if (!configTextMembers(groupText, libraryMembers)) return false;
+            const auto libraries = std::ranges::find(libraryMembers, "MediaDirectoryList",
+                &ConfigTextMember::key);
+            if (libraries != libraryMembers.end()) {
+                arrayStart = member.textStart + member.valueStart + libraries->textStart + libraries->valueStart;
+                break;
+            }
+        }
+    }
+    result = source;
+    changed = false;
+    if (!arrayStart || *arrayStart >= source.size() || source[*arrayStart] != '[') return true;
+
+    struct Insertion { std::size_t position; std::string text; };
+    std::vector<Insertion> insertions;
+    std::size_t position = *arrayStart + 1;
+    for (;;) {
+        if (!skipJsonTrivia(source, position) || position >= source.size()) return false;
+        if (source[position] == ']') break;
+        const auto itemStart = position;
+        std::size_t itemEnd = position;
+        if (!scanJsonValue(source, position, itemEnd)) return false;
+        if (source[itemStart] == '{') {
+            rapidjson::Document object;
+            object.Parse<rapidjson::kParseCommentsFlag>(source.data() + itemStart, itemEnd - itemStart);
+            if (object.HasParseError() || !object.IsObject()) return false;
+            if (!object.HasMember("LibraryId")) {
+                const std::string itemText(source.data() + itemStart, itemEnd - itemStart);
+                std::vector<ConfigTextMember> members;
+                if (!configTextMembers(itemText, members)) return false;
+                const auto id = createGuid();
+                if (members.empty()) {
+                    insertions.push_back({ itemEnd - 1, "\n      \"LibraryId\": \"" + id + "\"\n    " });
+                }
+                else {
+                    const auto& last = members.back();
+                    auto afterValue = itemStart + last.textStart + last.valueEnd;
+                    if (!skipJsonTrivia(source, afterValue) || afterValue >= source.size()) return false;
+                    if (source[afterValue] != ',') {
+                        insertions.push_back({ itemStart + last.textStart + last.valueEnd, "," });
+                    }
+                    insertions.push_back({ itemEnd - 1, "\n      \"LibraryId\": \"" + id + "\"\n    " });
+                }
+            }
+        }
+        position = itemEnd;
+        if (!skipJsonTrivia(source, position) || position >= source.size()) return false;
+        if (source[position] == ']') break;
+        if (source[position++] != ',') return false;
+    }
+    std::sort(insertions.begin(), insertions.end(), [](const Insertion& left, const Insertion& right) {
+        return left.position > right.position;
+    });
+    for (const auto& insertion : insertions) {
+        result.insert(insertion.position, insertion.text);
+    }
+    changed = !insertions.empty();
+    return true;
 }
 
 std::string textObject(const std::vector<std::string>& members)
@@ -1650,6 +1726,21 @@ bool AppSettingsJson::UpgradeConfiguration(const std::optional<fs::path>& explic
             installed.Parse<rapidjson::kParseCommentsFlag>(migrationBase.data(), migrationBase.size());
             layoutChanged = true;
         }
+    }
+    std::string withLibraryIds;
+    bool libraryIdsAdded = false;
+    if (!addMissingLibraryIds(migrationBase, withLibraryIds, libraryIdsAdded)) {
+        error = "Cannot safely add stable IDs to legacy library entries.";
+        return false;
+    }
+    if (libraryIdsAdded) {
+        migrationBase = std::move(withLibraryIds);
+        installed.Parse<rapidjson::kParseCommentsFlag>(migrationBase.data(), migrationBase.size());
+        if (installed.HasParseError() || !installed.IsObject() || !uniqueKeys(installed)) {
+            error = "Configuration with stable library IDs is invalid; nothing was saved.";
+            return false;
+        }
+        layoutChanged = true;
     }
     rapidjson::Document patch(rapidjson::kObjectType);
     auto& allocator = installed.GetAllocator();

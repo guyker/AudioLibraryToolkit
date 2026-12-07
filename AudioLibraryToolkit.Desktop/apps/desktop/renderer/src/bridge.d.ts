@@ -92,6 +92,7 @@ interface AudioLibraryBridge {
     mode?: "preview" | "run";
     parameters: WorkerOperationParameters;
     inputPaths?: string[];
+    inputLibraryIds?: string[];
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
   /** Uses the saved Library work pause policy; false means there is no pausable operation. */

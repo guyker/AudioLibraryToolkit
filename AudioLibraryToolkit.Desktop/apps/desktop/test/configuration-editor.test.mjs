@@ -155,3 +155,20 @@ test("upgrade writes only after a matching check and confirmation; refreshes fro
   assert.deepEqual(saved.snapshot, snapshot);
   assert.deepEqual(revisions, ["old"]);
 });
+
+test("upgrade can migrate a configuration whose invalid legacy snapshot cannot be loaded", async () => {
+  const snapshot = { path: "legacy.json", revision: "new", configuration: { Version: "1.1.0" } };
+  const status = { path: "legacy.json", revision: "raw-revision", installedVersion: "1.0.0",
+    targetVersion: "1.1.0", needsMigration: true };
+  const revisions = [];
+  const bridge = {
+    checkConfigurationUpgrade: async () => status,
+    migrateConfiguration: async (revision) => { revisions.push(revision); return snapshot; },
+  };
+  const result = await checkConfigurationUpgrade(bridge, null, (prompt) => {
+    assert.match(prompt, /legacy\.json\.bak/);
+    return true;
+  });
+  assert.equal(result.snapshot, snapshot);
+  assert.deepEqual(revisions, ["raw-revision"]);
+});

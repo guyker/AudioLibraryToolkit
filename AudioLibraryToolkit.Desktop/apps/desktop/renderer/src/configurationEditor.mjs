@@ -77,7 +77,7 @@ export function buildConfigurationPatch(snapshotConfiguration, draft, text) {
 
 export async function checkConfigurationUpgrade(bridge, loaded, confirm) {
   const check = await bridge.checkConfigurationUpgrade();
-  if (check.path !== loaded.path || check.revision !== loaded.revision)
+  if (loaded && (check.path !== loaded.path || check.revision !== loaded.revision))
     throw new Error("The configuration changed. Reload it before checking again.");
   if (!check.needsMigration)
     return { message: `Configuration is up to date (${check.targetVersion}).` };

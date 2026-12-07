@@ -4156,15 +4156,10 @@ bool writeDuplicateReport(const fs::path& reportPath, const char* status,
     writer.EndArray();
     writer.EndObject();
 
-    auto temporary = reportPath;
-    temporary += ".partial";
+    const auto temporary = uniqueSiblingPath(reportPath, "-duplicate-report.tmp");
     std::error_code ec;
-    if (fs::exists(temporary, ec) || ec) {
-        spdlog::error("Duplicate report temporary file already exists: '{}'.", pathToUtf8(temporary));
-        return false;
-    }
     {
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        std::ofstream file(temporary, std::ios::binary | std::ios::out);
         file.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
         file.close();
         if (!file) {
@@ -4173,21 +4168,11 @@ bool writeDuplicateReport(const fs::path& reportPath, const char* status,
             return false;
         }
     }
-    if (fs::exists(reportPath, ec) || ec) {
-        spdlog::error("Duplicate report appeared during the run; not overwritten: '{}'.", pathToUtf8(reportPath));
+    if (!MediaConversionTask::InstallOutputFile(temporary, reportPath, false)) {
+        spdlog::error("Cannot publish duplicate report without overwriting an existing file '{}'.",
+            pathToUtf8(reportPath));
         fs::remove(temporary, ec);
         return false;
-    }
-    fs::create_hard_link(temporary, reportPath, ec);
-    if (ec) {
-        spdlog::error("Cannot publish duplicate report without overwriting an existing file '{}': {}",
-            pathToUtf8(reportPath), ec.message());
-        fs::remove(temporary, ec);
-        return false;
-    }
-    if (!fs::remove(temporary, ec) || ec) {
-        spdlog::warn("Duplicate report was published but temporary file '{}' could not be removed.",
-            pathToUtf8(temporary));
     }
     spdlog::info("Duplicate report written: '{}'.", pathToUtf8(reportPath));
     return true;
@@ -4248,18 +4233,17 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
                     pathToUtf8(album.path.path() / track.trackPath));
                 return 1;
             }
-            if (!album.trackList.empty() && album.trackList.front().libraryRoot) {
-                const auto root = normalizedCatalogPath(*album.trackList.front().libraryRoot);
-                for (std::size_t index = 0; index < reportContext.collections.size(); ++index) {
-                    auto& collection = reportContext.collections[index];
-                    if (root != normalizedCatalogPath(collection.sourcePath)) continue;
-                    ++collection.albums;
-                    collection.tracks += album.trackList.size();
-                    reportContext.albumCollections.emplace(pathToUtf8(album.path.path()), index);
-                    break;
-                }
-            }
         }
+        const auto collection = std::ranges::find(reportContext.collections, album.catalogLibraryId,
+            &DuplicateReportContext::Collection::libraryUid);
+        if (collection == reportContext.collections.end()) {
+            spdlog::error("Duplicate catalog album has no selected stable library identity.");
+            return 1;
+        }
+        ++collection->albums;
+        collection->tracks += album.trackList.size();
+        reportContext.albumCollections.emplace(pathToUtf8(album.path.path()),
+            static_cast<std::size_t>(collection - reportContext.collections.begin()));
     }
     if (!albumCollection.ReassembleAlbums(albumListPtr)) {
         return 1;
@@ -5571,11 +5555,6 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             return 1;
         }
     }
-    std::vector<fs::path> selectedRoots;
-    for (const auto& library : selected) {
-        selectedRoots.push_back(fs::weakly_canonical(library.currentRoot));
-    }
-
     DirectoryContentEntryList albums;
     if (!CatalogDatabase::ReadAlbums(database, options.exportLibraryIds, albums,
             settings->CatalogStorageKind, selected)) return 1;
@@ -5689,23 +5668,20 @@ int ApplicationServiceOperations::ExportCatalogCsv(
     std::uint64_t trackCount = 0;
     std::uint64_t tagCount = 0;
     for (const auto& album : albums) {
-        const auto albumPath = fs::weakly_canonical(album.path.path(), ec);
-        if (ec) {
-            spdlog::error("Cannot resolve catalog album path while exporting: {}", ec.message());
-            cleanup();
-            return 1;
-        }
-        const auto rootIndex = std::ranges::find_if(selectedRoots, [&](const auto& root) {
-            return isSameOrChildPath(albumPath, root);
-        });
-        if (rootIndex == selectedRoots.end()) {
+        const auto library = std::ranges::find(selected, album.catalogLibraryId,
+            &CatalogLibraryInfo::libraryUid);
+        if (library == selected.end() || album.catalogRelativePath.empty()) {
             spdlog::error("Catalog snapshot contains an album outside the selected libraries.");
             cleanup();
             return 1;
         }
-        const auto& library = selected[static_cast<std::size_t>(rootIndex - selectedRoots.begin())];
-        auto albumRelative = album.path.path().lexically_relative(library.currentRoot);
-        if (albumRelative.empty()) albumRelative = ".";
+        const auto albumRelative = album.catalogRelativePath;
+        if (albumRelative.is_absolute() ||
+            std::ranges::any_of(albumRelative, [](const auto& component) { return component == ".."; })) {
+            spdlog::error("Catalog snapshot contains an unsafe library-relative album path.");
+            cleanup();
+            return 1;
+        }
         for (const auto& track : album.trackList) {
             if (!track.catalogRecord) {
                 spdlog::error("Catalog snapshot contains a track without a committed metadata record.");
@@ -5725,8 +5701,8 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             }
             auto trackRelativePath = pathToUtf8(libraryRelativePath);
             std::ranges::replace(trackRelativePath, '\\', '/');
-            csvRow(tracks, { library.libraryUid, library.name, library.latestFullRunId,
-                std::to_string(library.generation), trackRelativePath, std::to_string(record.sizeBytes),
+            csvRow(tracks, { library->libraryUid, library->name, library->latestFullRunId,
+                std::to_string(library->generation), trackRelativePath, std::to_string(record.sizeBytes),
                 record.format, optionalDouble(record.durationSeconds), optionalNumber(record.bitRateKbps),
                 optionalNumber(record.sampleRateHz), optionalNumber(record.channels),
                 optionalNumber(record.declaredBitsPerSample), optionalNumber(record.totalSamples),
@@ -5735,13 +5711,13 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             ++trackCount;
             for (const auto& [key, values] : record.tags) {
                 for (std::size_t index = 0; index < values.size(); ++index) {
-                    csvRow(tags, { library.libraryUid, trackRelativePath, "normalized", "",
+                    csvRow(tags, { library->libraryUid, trackRelativePath, "normalized", "",
                         key, std::to_string(index), values[index] }, tagTextFields);
                     ++tagCount;
                 }
             }
             for (const auto& tag : record.rawTags) {
-                csvRow(tags, { library.libraryUid, trackRelativePath, "raw", tag.scope,
+                csvRow(tags, { library->libraryUid, trackRelativePath, "raw", tag.scope,
                     tag.key, std::to_string(tag.ordinal), tag.value }, tagTextFields);
                 ++tagCount;
             }
@@ -5972,30 +5948,24 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
         std::ranges::replace(value, '\\', '/');
         return value;
     };
-    std::vector<fs::path> selectedRoots;
-    for (const auto& library : selected) selectedRoots.push_back(fs::weakly_canonical(library.currentRoot));
     std::vector<TrackFile> files;
     std::map<std::string, std::uint64_t> tracksByLibrary;
     std::map<std::string, std::uint64_t> fileHashesByLibrary;
     std::map<std::string, std::uint64_t> pcmHashesByLibrary;
     std::map<std::string, std::uint64_t> insufficientByLibrary;
     for (const auto& album : albums) {
-        const auto albumPath = fs::weakly_canonical(album.path.path(), ec);
-        if (ec) {
-            spdlog::error("Cannot resolve catalog album path while matching tracks: {}", ec.message());
-            return 1;
-        }
-        const auto rootIndex = std::ranges::find_if(selectedRoots, [&](const auto& root) {
-            return isSameOrChildPath(albumPath, root);
-        });
-        if (rootIndex == selectedRoots.end()) {
+        const auto library = std::ranges::find(selected, album.catalogLibraryId,
+            &CatalogLibraryInfo::libraryUid);
+        if (library == selected.end() || album.catalogRelativePath.empty()) {
             spdlog::error("Catalog snapshot contains an album outside the selected libraries.");
             return 1;
         }
-        const auto libraryIndex = static_cast<std::size_t>(rootIndex - selectedRoots.begin());
-        const auto& library = selected[libraryIndex];
-        auto albumRelative = album.path.path().lexically_relative(library.currentRoot);
-        if (albumRelative.empty()) albumRelative = ".";
+        const auto albumRelative = album.catalogRelativePath;
+        if (albumRelative.is_absolute() ||
+            std::ranges::any_of(albumRelative, [](const auto& component) { return component == ".."; })) {
+            spdlog::error("Catalog snapshot contains an unsafe library-relative album path.");
+            return 1;
+        }
         const auto albumRelativeText = portablePath(albumRelative);
         for (const auto& track : album.trackList) {
             if (!track.catalogRecord) {
@@ -6013,7 +5983,7 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
                 return 1;
             }
             TrackFile item{
-                library.libraryUid,
+                library->libraryUid,
                 portablePath(relativePath),
                 albumRelativeText,
                 record.integrity.fileSha256,
@@ -6120,15 +6090,9 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
     writer.EndArray();
     writer.EndObject();
 
-    auto temporary = report;
-    temporary += ".partial";
-    if (fs::exists(temporary, ec) || ec) {
-        spdlog::error("Track duplicate report temporary file already exists: '{}'.",
-            pathToUtf8(temporary));
-        return 1;
-    }
+    const auto temporary = uniqueSiblingPath(report, "-track-duplicates.tmp");
     {
-        std::ofstream output(temporary, std::ios::binary);
+        std::ofstream output(temporary, std::ios::binary | std::ios::out);
         output.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
         output.put('\n');
         output.close();
@@ -6138,21 +6102,12 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
             return 1;
         }
     }
-    if (fs::exists(report, ec) || ec) {
-        spdlog::error("Track duplicate report appeared during the run; refusing to overwrite '{}'.",
+    if (!MediaConversionTask::InstallOutputFile(temporary, report, false)) {
+        spdlog::error("Cannot publish track duplicate report without overwriting '{}'.",
             pathToUtf8(report));
         fs::remove(temporary, ec);
         return 1;
     }
-    fs::create_hard_link(temporary, report, ec);
-    if (ec) {
-        spdlog::error("Cannot publish track duplicate report '{}': {}",
-            pathToUtf8(report), ec.message());
-        fs::remove(temporary, ec);
-        return 1;
-    }
-    fs::remove(temporary, ec);
-    if (ec) spdlog::warn("Track duplicate report was published but temporary file could not be removed.");
     std::cout << "Track duplicate report written: " << pathToUtf8(report)
         << " (" << groups.size() << " evidence group(s)).\n";
     return 0;

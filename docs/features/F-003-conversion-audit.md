@@ -38,6 +38,8 @@ are file-only warnings; the audit still records all such differences (F-010).
 If a source tree contains internal conversion temporary files, preparation fails before creating output, with
 guidance to review the recovery artifacts outside the source tree (F-001). Existing artifacts are left untouched;
 no new audit or failure folder is created for this preflight failure.
+Paused job audits are reusable only when resuming the job that owns the matching output marker; the source/output
+roots, target and profile must still match.
 An existing output marker blocks retries even with overwrite. The error names its full path, distinguishes it from
 source-state artifacts, and suggests waiting for an active conversion or using a different output root. After all
 conversions stop, users may inspect and manually archive/remove the affected output library folder; the application
@@ -84,7 +86,8 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
 ## Update manifest
 Schema version 2 audits include a `profileFingerprint` and, for installed/up-to-date audio and companions,
 source/output size and modification-time snapshots; cue-derived tracks also include the associated cue snapshot.
-Update trusts only completed or completed-with-errors manifests with matching roots, target and profile. The report
+Update trusts completed or completed-with-errors manifests with matching roots, target and profile; resume also trusts
+the paused audit belonging to its validated job marker. The report
 records `unverifiedOutputPolicy` when explicitly chosen, counts and relative-path arrays for `unverifiedOutputs`,
 `profileMismatches`, and `orphanOutputs`, plus `keptUnverifiedOutputs`. A kept-unverified destination is deliberately
 not promoted to trusted state. Orphans are reported but never removed.

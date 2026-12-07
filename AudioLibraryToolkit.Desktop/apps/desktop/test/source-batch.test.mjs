@@ -13,10 +13,29 @@ const options = (controller = new AbortController()) => ({
 
 test("source batches validate, preserve repeated paths and never accept other operations", () => {
   assert.deepEqual(sourceBatchPaths({ ...request, inputPaths: [...paths, paths[0]] }), [...paths, paths[0]]);
+  const libraryIds = ["library-A", "library-B"];
+  assert.deepEqual(sourceBatchPaths({ operation: "catalog", inputLibraryIds: libraryIds }), libraryIds);
   assert.equal(sourceBatchPaths({ operation: "repair" }), null);
   for (const inputPaths of [[], ["relative"], [null], "not-an-array"])
     assert.throws(() => sourceBatchPaths({ ...request, inputPaths }), /Source batches require/);
   assert.throws(() => sourceBatchPaths({ ...request, operation: "duplicates" }), /Source batches require/);
+  assert.throws(() => sourceBatchPaths({ operation: "convert", inputLibraryIds: libraryIds }),
+    /Catalog source batches require/);
+  assert.throws(() => sourceBatchPaths({ ...request, inputPaths: paths, inputLibraryIds: libraryIds }),
+    /Source batches require/);
+});
+
+test("catalog batches submit each stable library ID as the worker input selector", async () => {
+  const libraryIds = ["library-A", "library-B"];
+  const batch = { requestId: "catalog-batch", operation: "catalog", inputLibraryIds: libraryIds,
+    parameters: { inputPath: "ignored-path", profile: "standard" } };
+  const calls = [];
+  const result = await runSourceBatch(batch, sourceBatchPaths(batch), async (value) => {
+    calls.push(value.parameters.inputPath);
+    return success;
+  }, options());
+  assert.deepEqual(calls, libraryIds);
+  assert.equal(result.sourceBatch.completed, libraryIds.length);
 });
 
 test("repeated source entries are both previewed and executed in their selected order", async () => {

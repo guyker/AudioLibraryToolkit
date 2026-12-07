@@ -560,6 +560,9 @@ export function App() {
   const selectedRows = sourceRows.filter(({ key, library }) => library.mediaPath?.trim() &&
     (sourceOverrides[key] ?? library.isActive !== false));
   const selectedSources = selectedRows.map(({ library }) => library.mediaPath!);
+  const selectedSourceIds = selectedRows
+    .map(({ library }) => library.LibraryId)
+    .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
   const selectedSourcesKey = JSON.stringify(selectedRows.map(({ key }) => key));
   const repeatedPaths = [...new Set(selectedSources.filter((path, index) => selectedSources.indexOf(path) !== index))];
   const repeatedSourceWarning = repeatedPaths.length
@@ -1150,10 +1153,10 @@ export function App() {
   }
 
   async function checkBackendUpgrade() {
-    if (!configurationSnapshot?.exists) return;
     setCheckingUpgrade(true);
     try {
-      if (Object.keys(buildConfigurationPatch(configurationSnapshot.configuration,
+      if (configurationSnapshot?.exists &&
+          Object.keys(buildConfigurationPatch(configurationSnapshot.configuration,
           configurationDraft, configurationText)).length) {
         throw new Error("Save or reload your unsaved backend settings before migration.");
       }
@@ -1324,6 +1327,10 @@ export function App() {
         : "Choose an input directory before starting.");
       return;
     }
+    if (selectedOperation === "catalog" && selectedSourceIds.length !== selectedRows.length) {
+      setErrorMessage("One or more selected source libraries have no stable ID. Upgrade and reload the backend configuration.");
+      return;
+    }
     if (selectedOperation === "convert" && options.target === "flac" && flacOverrideResult.errors.length > 0) {
       setErrorMessage(`Fix the FLAC settings for this run first: ${flacOverrideResult.errors.join(" ")}`);
       return;
@@ -1423,7 +1430,11 @@ export function App() {
         operation: selectedOperation,
         mode,
         parameters,
-        ...(usesConfiguredSources ? { inputPaths: selectedSources } : {}),
+        ...(usesConfiguredSources
+          ? selectedOperation === "catalog"
+            ? { inputLibraryIds: selectedSourceIds }
+            : { inputPaths: selectedSources }
+          : {}),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2096,7 +2107,7 @@ export function App() {
                   </button>
                   <button className="quiet-button" type="button" onClick={() => void checkBackendUpgrade()}
                     title={buttonHelp.upgrade}
-                    disabled={!configurationSnapshot?.exists || discoveringBackend ||
+                    disabled={!settingsDraft.backendPath.trim() || discoveringBackend ||
                       settingsDraft.backendPath !== settings.backendPath || settingsDraft.configPath !== settings.configPath}>
                     {checkingUpgrade ? "Checking configuration..." : "Check for configuration update"}
                   </button>

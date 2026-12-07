@@ -174,6 +174,10 @@ std::string JobInvocation::Serialize(const CommandLineOptions& options, const fs
         writer.Key("repairCatalogGeneration");
         writer.Uint64(*options.repairCatalogGeneration);
     }
+    if (!convert && !catalog && !options.repairCatalogDatabasePath.empty()) {
+        writeString(writer, "repairCatalogDatabasePath", options.repairCatalogDatabasePath);
+        writeString(writer, "repairCatalogRunId", options.repairCatalogRunId);
+    }
     writer.EndObject();
     return buffer.GetString();
 }
@@ -216,11 +220,18 @@ bool JobInvocation::Parse(const std::string& invocation, CommandLineOptions& opt
     }
     else if (options.action == CommandAction::Repair && document.HasMember("repairCatalogGeneration")) {
         if (!document["repairCatalogGeneration"].IsUint64() ||
+            !document.HasMember("repairCatalogDatabasePath") ||
+            !document["repairCatalogDatabasePath"].IsString() ||
+            !document.HasMember("repairCatalogRunId") || !document["repairCatalogRunId"].IsString() ||
+            document["repairCatalogDatabasePath"].GetStringLength() == 0 ||
+            document["repairCatalogRunId"].GetStringLength() == 0 ||
             options.repairCatalogLibraryId.empty() || options.repairCatalogFindingCodes.empty()) {
-            error = "This repair job has an invalid catalog generation binding. Start a new repair.";
+            error = "This repair job has an incomplete catalog binding. Refresh its finding selection and start a new repair.";
             return false;
         }
         options.repairCatalogGeneration = document["repairCatalogGeneration"].GetUint64();
+        options.repairCatalogDatabasePath = document["repairCatalogDatabasePath"].GetString();
+        options.repairCatalogRunId = document["repairCatalogRunId"].GetString();
     }
     const auto name = CommonUtils::path_from_utf8(outputName);
     if (!outputName.empty() && (name.has_root_path() || name.has_parent_path() || name == "." || name == "..")) {
@@ -243,6 +254,8 @@ std::string JobInvocation::Fingerprint(const std::string& invocation, const AppS
         copyMember(identity, request, "operation", allocator);
         copyMember(identity, request, "catalogBaseGeneration", allocator);
         copyMember(identity, request, "repairCatalogGeneration", allocator);
+        copyMember(identity, request, "repairCatalogDatabasePath", allocator);
+        copyMember(identity, request, "repairCatalogRunId", allocator);
         if (request.HasMember("parameters") && request["parameters"].IsObject()) {
             rapidjson::Value parameters(request["parameters"], allocator);
             parameters.RemoveMember("jobs");

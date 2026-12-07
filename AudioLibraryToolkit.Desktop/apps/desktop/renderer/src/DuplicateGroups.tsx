@@ -424,7 +424,7 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
               const isSelected = sets.selected.has(album);
               const decision = decisionGroup?.decisions[album];
               const manuallyChanged = sets.manuallyChanged.has(album);
-              const selectable = canSelectAlbum(group, album);
+              const selectable = canSelectAlbum(group, album, sets.selected);
               const editionId = `${groupId}-${index}`;
               return (
                 <article className={`duplicate-edition${isSelected ? " is-selected" : ""}`} key={album}

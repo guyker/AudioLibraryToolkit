@@ -50,6 +50,9 @@ namespace fs = std::filesystem;
 
 namespace
 {
+constexpr std::string_view pausedAuditType = "PAUSED";
+constexpr std::string_view pausedAuditStatus = "paused";
+
 bool samePathComponent(const fs::path& left, const fs::path& right)
 {
 #ifdef _WIN32
@@ -308,8 +311,8 @@ PreviousConversionManifest readPreviousConversionManifest(const fs::path& path,
         return manifest;
     }
     const std::string_view status(document["status"].GetString(), document["status"].GetStringLength());
-    if (status != "completed" && status != "completed-with-errors") {
-        spdlog::warn("Existing conversion audit is not a completed update manifest: '{}'.",
+    if (status != "completed" && status != "completed-with-errors" && status != pausedAuditStatus) {
+        spdlog::warn("Existing conversion audit is not a reusable update manifest: '{}'.",
             CommonUtils::path_to_utf8(path));
         return manifest;
     }
@@ -497,9 +500,6 @@ std::string conversionProfileFingerprint(const FolderConversionPlan& plan)
     return Jobs::Fingerprint(std::string(buffer.GetString(), buffer.GetSize()));
 }
 
-// Pseudo error type for an audit written when a job pauses: status "paused", no error.
-constexpr std::string_view pausedAuditType = "PAUSED";
-
 bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirectory,
     const fs::path& displayOutput, const std::vector<FileAudit>& files,
     const std::string& errorType)
@@ -534,7 +534,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     text("profileFingerprint", plan.profileFingerprint);
     text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
         plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
-    text("status", errorType == pausedAuditType ? "paused" :
+    text("status", errorType == pausedAuditType ? std::string(pausedAuditStatus) :
         !errorType.empty() ? "failed" : failed > 0 ? "completed-with-errors" : "completed");
     text("errorType", errorType == pausedAuditType ? std::string{} : errorType);
     if (!plan.options.job.id.empty()) {
@@ -674,7 +674,9 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     }
     writer.EndArray();
     writer.Key("files"); writer.StartArray();
+    std::set<fs::path, CaseInsensitivePathLess> emittedManifestOutputs;
     for (const auto& entry : files) {
+        emittedManifestOutputs.insert(entry.file->target.lexically_relative(plan.output).lexically_normal());
         writer.StartObject();
         text("source", CommonUtils::path_to_utf8(entry.file->source.lexically_relative(plan.input)));
         text("output", CommonUtils::path_to_utf8(entry.file->target.lexically_relative(plan.output)));
@@ -726,6 +728,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         writer.EndObject();
     }
     for (const auto& entry : plan.auditOnlyFiles) {
+        emittedManifestOutputs.insert(entry.file.target.lexically_relative(plan.output).lexically_normal());
         writer.StartObject();
         text("source", CommonUtils::path_to_utf8(entry.file.source.lexically_relative(plan.input)));
         text("output", CommonUtils::path_to_utf8(entry.file.target.lexically_relative(plan.output)));
@@ -733,6 +736,36 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         text("status", entry.status);
         if (entry.sourceSnapshot && entry.outputSnapshot &&
             (entry.status == "up-to-date" || entry.status == "installed")) {
+            writer.Key("sourceSizeBytes"); writer.Uint64(entry.sourceSnapshot->sizeBytes);
+            writer.Key("sourceModifiedTicks"); writer.Int64(entry.sourceSnapshot->modifiedTicks);
+            writer.Key("outputSizeBytes"); writer.Uint64(entry.outputSnapshot->sizeBytes);
+            writer.Key("outputModifiedTicks"); writer.Int64(entry.outputSnapshot->modifiedTicks);
+            if (!entry.file.associatedSource.empty() && entry.file.associatedSourceSnapshot) {
+                text("associatedSource", CommonUtils::path_to_utf8(
+                    entry.file.associatedSource.lexically_relative(plan.input)));
+                writer.Key("associatedSourceSizeBytes");
+                writer.Uint64(entry.file.associatedSourceSnapshot->sizeBytes);
+                writer.Key("associatedSourceModifiedTicks");
+                writer.Int64(entry.file.associatedSourceSnapshot->modifiedTicks);
+            }
+        }
+        writer.EndObject();
+    }
+    for (const auto& entry : plan.retainedManifestFiles) {
+        const auto relativeOutput = entry.file.target.lexically_relative(plan.output).lexically_normal();
+        if (!emittedManifestOutputs.insert(relativeOutput).second) continue;
+        std::error_code ec;
+        const auto outputStatus = fs::symlink_status(outputDirectory / relativeOutput, ec);
+        if (ec || !fs::is_regular_file(outputStatus)) continue;
+        writer.StartObject();
+        text("source", CommonUtils::path_to_utf8(entry.file.source.lexically_relative(plan.input)));
+        text("output", CommonUtils::path_to_utf8(relativeOutput));
+        text("kind", entry.kind);
+        text("status", entry.status);
+        writer.Key("preservationChecked"); writer.Bool(false);
+        writer.Key("preservationPassed"); writer.Bool(false);
+        writer.Key("resources"); writer.StartArray(); writer.EndArray();
+        if (entry.sourceSnapshot && entry.outputSnapshot) {
             writer.Key("sourceSizeBytes"); writer.Uint64(entry.sourceSnapshot->sizeBytes);
             writer.Key("sourceModifiedTicks"); writer.Int64(entry.sourceSnapshot->modifiedTicks);
             writer.Key("outputSizeBytes"); writer.Uint64(entry.outputSnapshot->sizeBytes);
@@ -1121,11 +1154,29 @@ int FolderConvert::PrepareConversion(
         spdlog::error("Cannot resolve the effective conversion profile fingerprint.");
         return -1;
     }
-    const auto previousManifest = plan.update
+    const bool resuming = !options.job.id.empty() && options.job.resume;
+    const auto previousManifest = (plan.update || resuming)
         ? readPreviousConversionManifest(outputRoot / auditFilename, plan)
         : PreviousConversionManifest{};
+    if (previousManifest.trusted) {
+        for (const auto& [relative, previous] : previousManifest.files) {
+            if (previous.kind == "audio" &&
+                previousManifest.profileFingerprint != plan.profileFingerprint) continue;
+            ConversionAuditFile retained;
+            retained.file.source = inputRoot / previous.source;
+            retained.file.target = outputRoot / relative;
+            retained.kind = previous.kind;
+            retained.status = previous.status;
+            retained.sourceSnapshot = previous.sourceSnapshot;
+            retained.outputSnapshot = previous.outputSnapshot;
+            if (previous.associatedSource) {
+                retained.file.associatedSource = inputRoot / *previous.associatedSource;
+                retained.file.associatedSourceSnapshot = previous.associatedSourceSnapshot;
+            }
+            plan.retainedManifestFiles.push_back(std::move(retained));
+        }
+    }
     std::set<fs::path, CaseInsensitivePathLess> representedManifestOutputs;
-    const bool resuming = !options.job.id.empty() && options.job.resume;
     std::optional<Jobs::JournalState> journal;
     if (resuming) {
         journal = Jobs::LoadJournal(options.job.id);
@@ -1553,11 +1604,11 @@ int FolderConvert::PrepareConversion(
     const auto classifyExisting = [&](const fs::path& source, const fs::path& target,
         std::string_view kind, const ConversionFileSnapshot& sourceSnapshot,
         const std::optional<std::pair<fs::path, ConversionFileSnapshot>>& associatedSource,
-        bool& replace) {
+        bool& replace, bool forceUnverified = false) {
         const auto relativeTarget = target.lexically_relative(plan.output).lexically_normal();
         representedManifestOutputs.insert(relativeTarget);
-        const auto state = classifyPreviousOutput(
-            previousManifest, plan, source, target, kind, sourceSnapshot, associatedSource);
+        const auto state = forceUnverified ? PreviousOutputState::Unverified :
+            classifyPreviousOutput(previousManifest, plan, source, target, kind, sourceSnapshot, associatedSource);
         if (state == PreviousOutputState::Current) {
             if (!recordAuditOnly(source, target, kind, "up-to-date", sourceSnapshot, associatedSource)) return -1;
             return 1;
@@ -1700,7 +1751,10 @@ int FolderConvert::PrepareConversion(
             embeddedCueSnapshot = snapshot;
         }
         bool replace = !retryItems.empty() && (targetExisted || sidecarExisted);
+        const bool resumedProfileMatches = previousManifest.trusted &&
+            previousManifest.profileFingerprint == plan.profileFingerprint;
         if (resuming && targetExisted && journaled(source, target) &&
+            (!options.job.acceptChanges || resumedProfileMatches) &&
             (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
             sidecarVerified) {
             ++plan.resumedInstalled;
@@ -1712,16 +1766,23 @@ int FolderConvert::PrepareConversion(
                         : std::nullopt)) return -1;
             continue;
         }
-        if (plan.update && retryItems.empty() && (targetExisted || sidecarExisted)) {
+        if (plan.update && resuming && targetExisted && journaled(source, target) && !sidecarVerified) {
+            replace = true;
+        }
+        else if (plan.update && resuming && targetExisted && journaled(source, target) &&
+            options.job.acceptChanges && !resumedProfileMatches) {
+            replace = true;
+        }
+        else if (plan.update && retryItems.empty() && (targetExisted || sidecarExisted)) {
             int existing = 0;
             const bool sidecarCurrent = sidecarVerified &&
                 (!wantsSidecar || isUpToDate(source, sidecarPath, false));
-            if (targetExisted && sidecarCurrent) {
+            if (targetExisted) {
                 existing = classifyExisting(source, target, "audio", sourceSnapshot,
                     embeddedCueSnapshot
                         ? std::optional<std::pair<fs::path, ConversionFileSnapshot>>(
                             std::make_pair(embeddedCue, *embeddedCueSnapshot))
-                        : std::nullopt, replace);
+                        : std::nullopt, replace, !sidecarCurrent);
             }
             if (existing < 0) return -1;
             if (existing == 1) {

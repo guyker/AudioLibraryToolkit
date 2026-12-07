@@ -17,7 +17,6 @@ export function duplicateCopyParameters(input: {
   libraryIds: string[];
   outputDirectory?: string;
   duplicateQuarantinePaths: string[];
-  duplicateSelectionAction: "copy";
 };
 
 export function duplicateReviewFolder(outputDirectory: string): string;
@@ -32,6 +31,7 @@ export function selectedAlbumsInGroup(
 export function canSelectAlbum(
   group: AlbumGroup,
   album: string,
+  selected?: AlbumPaths,
 ): boolean;
 
 export function toggleAlbumSelection(

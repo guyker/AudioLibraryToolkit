@@ -91,6 +91,7 @@ struct FolderConversionPlan {
     std::vector<PlannedFileConversion> audio;
     std::vector<PlannedFileConversion> companions;
     std::vector<ConversionAuditFile> auditOnlyFiles;
+    std::vector<ConversionAuditFile> retainedManifestFiles;
     std::vector<PlannedPlaylist> playlistFiles;
     std::vector<fs::path> upToDatePlaylists;
     std::vector<fs::path> directories;

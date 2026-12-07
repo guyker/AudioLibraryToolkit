@@ -1570,8 +1570,50 @@ void validateCatalogContract(sqlite3* db)
             }
         }
     };
-    requireExpectedRows("SELECT name,type,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%';",
+    requireExpectedRows("SELECT name,type,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+        "AND name!='library_status';",
         "schema object");
+    const auto expectedStatusView = rows(expected.handle,
+        "SELECT name,type,sql FROM sqlite_schema WHERE name='library_status';");
+    const auto actualStatusView = rows(db,
+        "SELECT name,type,sql FROM sqlite_schema WHERE name='library_status';");
+    const auto normalizeSql = [](std::string value) {
+        std::string normalized;
+        normalized.reserve(value.size());
+        bool lineComment = false;
+        for (const auto character : value) {
+            if (lineComment) {
+                if (character == '\n') lineComment = false;
+                continue;
+            }
+            if (character == '-' && !normalized.empty() && normalized.back() == '-') {
+                normalized.pop_back();
+                lineComment = true;
+                continue;
+            }
+            if (std::isspace(static_cast<unsigned char>(character)) != 0 || character == ';') continue;
+            normalized.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(character))));
+        }
+        return normalized;
+    };
+    bool compatibleStatusView = expectedStatusView.size() == 1 && actualStatusView.size() == 1 &&
+        expectedStatusView.begin()->at(0) == actualStatusView.begin()->at(0) &&
+        expectedStatusView.begin()->at(1) == actualStatusView.begin()->at(1);
+    if (compatibleStatusView) {
+        const auto expectedDefinition = normalizeSql(expectedStatusView.begin()->at(2));
+        const auto actualDefinition = normalizeSql(actualStatusView.begin()->at(2));
+        compatibleStatusView = actualDefinition == expectedDefinition;
+        constexpr std::string_view runIdColumn = "r.run_idaslatest_full_run_id,";
+        const auto runIdPosition = expectedDefinition.find(runIdColumn);
+        if (!compatibleStatusView && runIdPosition != std::string::npos) {
+            auto legacyDefinition = expectedDefinition;
+            legacyDefinition.erase(runIdPosition, runIdColumn.size());
+            compatibleStatusView = actualDefinition == legacyDefinition;
+        }
+    }
+    if (!compatibleStatusView) {
+        throw std::runtime_error("Missing or incompatible catalog schema object: library_status.view");
+    }
     requireExpectedRows("SELECT object_name,column_name FROM schema_docs;", "schema documentation");
     requireExpectedRows("SELECT domain,value FROM enum_docs;", "enum documentation");
 
@@ -2005,9 +2047,19 @@ ORDER BY l.library_uid,a.relative_path,f.relative_path;
         if (!loaded) {
             throw std::runtime_error("Could not decode current catalog records as album metadata.");
         }
+        if (loaded->size() != grouped.size()) {
+            throw std::runtime_error("Catalog album identity did not round-trip with the committed records.");
+        }
         execute(database.handle, "COMMIT;");
         checkSqlite(database.Close(), database.handle, "Closing read-only catalog database");
         albums.assign(loaded->begin(), loaded->end());
+        std::size_t albumIndex = 0;
+        for (const auto& [key, record] : grouped) {
+            (void)key;
+            albums[albumIndex].catalogLibraryId = record.libraryUid;
+            albums[albumIndex].catalogRelativePath = CommonUtils::path_from_utf8(record.relativePath);
+            ++albumIndex;
+        }
         return true;
     }
     catch (const std::exception& error) {

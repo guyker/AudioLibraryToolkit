@@ -5,7 +5,7 @@ title: "Verify required metadata sidecars before resume skips installed audio"
 area: [AudioLibraryToolkit]
 status: active
 created: 2026-12-04
-reviewed: 2026-12-04
+reviewed: 2026-12-07
 cites:
   - path: AudioLibraryToolkit/src/conversion/FolderConvert.cpp
     symbol: "FolderConvert::PrepareConversion"

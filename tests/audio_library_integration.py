@@ -684,6 +684,24 @@ class ConversionTests(unittest.TestCase):
         self.assertNotEqual(sidecar.read_bytes(), b"corrupt required metadata")
         self.assert_converted_library(library, sources)
 
+    def test_job_update_resume_rebuilds_missing_required_sidecar(self):
+        library, sources = self.job_library(albums=2, tracks=1)
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1), "--update")
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        destination = self.output / "converted-mp3" / library.name
+        sidecars = list(destination.rglob("*.flac-metadata"))
+        self.assertTrue(sidecars, "the paused item should have a required metadata sidecar")
+        sidecar = sidecars[0]
+        sidecar.unlink()
+
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertNotIn("not a trusted update manifest", resumed.stdout + resumed.stderr)
+        self.assertTrue(sidecar.is_file(), "resume should rebuild audio when its required sidecar is missing")
+        self.assert_converted_library(library, sources)
+
     def test_job_retry_replaces_failed_destination_instead_of_skipping_it(self):
         library, sources = self.job_library(albums=1, tracks=1)
         source = next(library.rglob("*.flac"))
@@ -726,6 +744,32 @@ class ConversionTests(unittest.TestCase):
         config.write_text(json.dumps(settings), encoding="utf-8")
         resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assert_converted_library(library, sources)
+
+    def test_job_update_resume_rebuilds_journaled_audio_after_accepted_profile_change(self):
+        library, sources = self.job_library(albums=2, tracks=1)
+        config = self.work / "job-profile-config.json"
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1),
+                                  "--update", config=config)
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        destination = self.output / "converted-mp3" / library.name
+        target = next(destination.rglob("*.mp3"))
+        original_output = target.read_bytes()
+
+        settings.setdefault("Tools", {}).setdefault("FFmpeg", {}).setdefault("Mp3", {})["VbrQuality"] = 9
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        refused = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--accept-changes", refused.stdout + refused.stderr)
+
+        resumed = run(ARGS.converter, "resume", record["jobId"], "--accept-changes", env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertNotEqual(target.read_bytes(), original_output,
+                            "accepted profile changes must re-encode journaled audio")
         self.assert_converted_library(library, sources)
 
     def test_job_resume_ignores_torn_journal_line(self):
@@ -3874,6 +3918,8 @@ class ConversionTests(unittest.TestCase):
                           for name in ("A", "D")], [(2, 2), (2, 2)])
 
         report_path = self.work / "selected-collections-duplicates.json"
+        reserved_old_temp = Path(str(report_path) + ".partial")
+        reserved_old_temp.write_text("must remain untouched", encoding="utf-8")
         selected_events, _ = worker_request("selected", "duplicates", {
             "libraryIds": [by_name[name]["libraryId"] for name in ("A", "D")],
             "reportPath": str(report_path),
@@ -3882,6 +3928,7 @@ class ConversionTests(unittest.TestCase):
         completed = next(event for event in selected_events
                          if event.get("type") == "completed" and event.get("requestId") == "selected")
         self.assertEqual(completed["status"], "succeeded", selected_events)
+        self.assertEqual(reserved_old_temp.read_text(encoding="utf-8"), "must remain untouched")
         report = json.loads(report_path.read_text(encoding="utf-8"))
         self.assertEqual(len(report["groups"]), 1)
         self.assertEqual(len(report["groups"][0]["albums"]), 4)
@@ -4010,10 +4057,13 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(cataloged.returncode, 0, cataloged.stdout + cataloged.stderr)
 
         missing_report = self.work / "track-duplicates-missing.json"
+        reserved_old_temp = Path(str(missing_report) + ".partial")
+        reserved_old_temp.write_text("must remain untouched", encoding="utf-8")
         missing = run(ARGS.converter, "track-duplicates", "--library-id", library_id,
                       "--report", missing_report, "--config", config,
                       env=self.config_environment())
         self.assertEqual(missing.returncode, 0, missing.stdout + missing.stderr)
+        self.assertEqual(reserved_old_temp.read_text(encoding="utf-8"), "must remain untouched")
         missing_data = json.loads(missing_report.read_text(encoding="utf-8"))
         self.assertEqual(missing_data["libraries"][0]["tracksWithInsufficientEvidence"], 4)
         self.assertEqual(missing_data["groups"], [])

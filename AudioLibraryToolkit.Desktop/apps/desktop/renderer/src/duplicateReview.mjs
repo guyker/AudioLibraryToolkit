@@ -17,7 +17,6 @@ export function duplicateCopyParameters({
     libraryIds: [...libraryIds],
     ...(output !== configuredOutputDirectory.trim() ? { outputDirectory: output } : {}),
     duplicateQuarantinePaths: [...albumPaths],
-    duplicateSelectionAction: "copy",
   };
 }
 
@@ -35,12 +34,14 @@ export function selectedAlbumsInGroup(group, selected) {
   return group.albums.filter((album) => contains(selected, album));
 }
 
-export function canSelectAlbum(group, album) {
-  return group.albums.includes(album);
+export function canSelectAlbum(group, album, selected = []) {
+  if (!group.albums.includes(album)) return false;
+  const selectedInGroup = selectedAlbumsInGroup(group, selected);
+  return selectedInGroup.length < group.albums.length - 1 || selectedInGroup.includes(album);
 }
 
 export function toggleAlbumSelection(current, group, album, checked) {
   if (!checked) return current.filter((path) => path !== album);
-  if (current.includes(album) || !canSelectAlbum(group, album)) return current;
+  if (current.includes(album) || !canSelectAlbum(group, album, current)) return current;
   return [...current, album];
 }

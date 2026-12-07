@@ -3,6 +3,7 @@
 #include "JobJournal.h"
 
 #include <chrono>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -362,6 +363,11 @@ CREATE VIEW library_status AS
         }
         require(readBytes(olderViewDatabase) == olderViewBytes,
             "reading an older inventory view must not migrate or rewrite the catalog");
+        require(CatalogDatabase::Validate(olderViewDatabase, "auto"),
+            "validation should accept the compatible older v3 inventory view projection");
+        const auto olderViewBackup = database.parent_path() / "older-inventory-view-backup.sqlite";
+        require(CatalogDatabase::Backup(olderViewDatabase, olderViewBackup, "auto"),
+            "backup should work for a v3 catalog with the compatible older inventory view");
 
         DirectoryContentEntryList all;
         require(CatalogDatabase::ReadAlbums(database, {}, all),
@@ -383,6 +389,10 @@ CREATE VIEW library_status AS
         require(CatalogDatabase::ReadAlbums(database, { "stable-library-a" }, onlyA),
             "a selected stable library UID should be readable");
         require(onlyA.size() == 2, "UID filtering should exclude other libraries");
+        require(std::ranges::all_of(onlyA, [](const MediaAlbum& album) {
+            return album.catalogLibraryId == "stable-library-a" &&
+                !album.catalogRelativePath.empty() && !album.catalogRelativePath.is_absolute();
+        }), "loaded albums should retain their committed library ID and relative path");
 
         const auto renamedOptions = options("stable-library-a", "Renamed Library A", libraryARenamed);
         const DirectoryContentEntryList renamedAlbums{ makeAlbum(libraryARenamed, "Album A", "Track A updated") };

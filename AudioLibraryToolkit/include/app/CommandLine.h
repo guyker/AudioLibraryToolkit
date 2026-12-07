@@ -49,6 +49,8 @@ struct CommandLineOptions
     std::string repairCatalogLibraryId;
     std::vector<std::string> repairCatalogFindingCodes;
     std::optional<std::uint64_t> repairCatalogGeneration;
+    std::string repairCatalogDatabasePath;
+    std::string repairCatalogRunId;
     RepairCategoryOptions::Overrides repairCategories;
     std::vector<std::string> duplicateQuarantinePaths;
     std::size_t repairJobs{ 4 };

@@ -99,6 +99,20 @@ def main(executable):
         assert "unversioned" in run("--config", explicit, "--check")
         run("--config", explicit)
         assert json.loads(explicit.read_bytes())["Logging"]["LogLevel"] == 3 and config.read_bytes() == migrated
+        legacy_without_id = root / "legacy-without-library-id.json"
+        legacy_without_id.write_text(
+            '{\n  "MediaDirectoryList": [\n    { "mediaPath": ' + json.dumps(str(library)) +
+            ', "isActive": true /* keep this comment */ }\n  ]\n}\n', encoding="utf-8")
+        legacy_bytes = legacy_without_id.read_bytes()
+        assert "migration available" in run("--config", legacy_without_id, "--check")
+        run("--config", legacy_without_id)
+        migrated_without_id_text = legacy_without_id.read_text(encoding="utf-8")
+        migrated_without_id = json.loads(migrated_without_id_text.replace("/* keep this comment */", ""))
+        library_id = migrated_without_id["Library"]["MediaDirectoryList"][0]["LibraryId"]
+        assert len(library_id) == 36 and library_id.count("-") == 4
+        assert str(library) == migrated_without_id["Library"]["MediaDirectoryList"][0]["mediaPath"]
+        assert b"/* keep this comment */" in legacy_without_id.read_bytes()
+        assert legacy_without_id.with_suffix(".json.bak").read_bytes() == legacy_bytes
         explicit = library / "config.json"
         explicit.write_bytes(original)
         run("--config", explicit, success=False)

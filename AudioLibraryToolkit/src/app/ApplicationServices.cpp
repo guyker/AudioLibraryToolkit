@@ -43,6 +43,20 @@ bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs:
     const auto databasePath = settings.CatalogDatabasePath.empty()
         ? PlatformUtils::UserConfigDirectory() / "catalog.sqlite"
         : pathFromUtf8(settings.CatalogDatabasePath);
+    std::error_code databaseError;
+    const auto databaseIdentity = fs::weakly_canonical(databasePath, databaseError);
+    if (databaseError) {
+        spdlog::error("Cannot identify the catalog database for targeted repair: {}.", databaseError.message());
+        return false;
+    }
+    if (!options.repairCatalogDatabasePath.empty()) {
+        std::error_code equivalentError;
+        if (!fs::equivalent(databaseIdentity, pathFromUtf8(options.repairCatalogDatabasePath), equivalentError) ||
+            equivalentError) {
+            spdlog::error("Catalog-guided repair is bound to a different catalog database; start a new repair.");
+            return false;
+        }
+    }
     std::vector<CatalogLibraryInfo> libraries;
     if (!CatalogDatabase::ListLibraries(databasePath, libraries, settings.CatalogStorageKind)) return false;
     const auto library = std::ranges::find(libraries, options.repairCatalogLibraryId,
@@ -63,6 +77,11 @@ bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs:
             "selection and start a new repair.", options.repairCatalogLibraryId);
         return false;
     }
+    if (!options.repairCatalogRunId.empty() && options.repairCatalogRunId != library->latestFullRunId) {
+        spdlog::error("Catalog '{}' has a different committed scan run than this targeted repair job; refresh its "
+            "finding selection and start a new repair.", options.repairCatalogLibraryId);
+        return false;
+    }
 
     DirectoryContentEntryList albums;
     const std::vector<std::string> selectedLibraries{ options.repairCatalogLibraryId };
@@ -76,6 +95,7 @@ bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs:
     filter = {};
     filter.libraryId = library->libraryUid;
     filter.runId = library->latestFullRunId;
+    filter.databasePath = pathToUtf8(databaseIdentity);
     filter.generation = library->generation;
     filter.findingCodes.assign(requestedCodes.begin(), requestedCodes.end());
     std::size_t unsupportedCandidates = 0;
@@ -181,6 +201,7 @@ bool bindJob(Jobs::JobBinding& job, const CommandLineOptions& options, const fs:
     }
     spdlog::warn("Job {}: configuration changed since it started; continuing with the current settings "
         "(--accept-changes).", job.id);
+    job.acceptChanges = true;
     job.fingerprint = current;
     return true;
 }
@@ -565,6 +586,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                     return 1;
                 }
                 repairOptions.repairCatalogGeneration = candidateFilter->generation;
+                repairOptions.repairCatalogDatabasePath = candidateFilter->databasePath;
+                repairOptions.repairCatalogRunId = candidateFilter->runId;
             }
             auto job = options.repairJob;
             if (!options.preview && !options.repairDryRun &&

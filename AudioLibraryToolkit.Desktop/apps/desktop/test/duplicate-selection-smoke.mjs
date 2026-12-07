@@ -258,7 +258,7 @@ app.whenReady().then(async () => {
   assert.equal(ui.keptFocus, true);
   assert.deepEqual(ui.initial, [true, false]); // The saved portable profile keeps the MP3.
   assert.match(ui.label, /Auto-selected for review/);
-  assert.equal(ui.allAlbumsCanBeSelected, true);
+  assert.equal(ui.allAlbumsCanBeSelected, false);
   assert.deepEqual(ui.afterUncheck, [false, false]);
   assert.deepEqual(ui.review, [false, false]);
   assert.equal(ui.evidenceDeferred, true);
@@ -274,7 +274,7 @@ app.whenReady().then(async () => {
   assert.equal(ui.declinedCopyWasNotStarted, true);
   assert.equal(ui.copyCompletionSafe, true);
   assert.equal(ui.attempts, 2);
-  assert.deepEqual(ui.requests.map(({ duplicateSelectionAction }) => duplicateSelectionAction), ["copy", "copy"]);
+  assert.ok(ui.requests.every(({ duplicateSelectionAction }) => duplicateSelectionAction === undefined));
   assert.deepEqual(ui.requests.map(({ duplicateQuarantinePaths }) => duplicateQuarantinePaths.length), [1, 1]);
   assert.deepEqual(ui.requests.map(({ libraryIds }) => libraryIds), [["catalog-A"], ["catalog-A"]]);
   assert.equal(ui.loadingProtected, true);

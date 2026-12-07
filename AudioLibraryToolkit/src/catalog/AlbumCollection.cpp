@@ -1480,7 +1480,7 @@ std::shared_ptr<DirectoryContentEntryList> AlbumCollection::LoadAlbumsFromJSON(
         if (trackList.size() > 0) {
             std::filesystem::directory_entry entry{ albumpath };
             albumListPtr->push_back({
-                entry, std::move(trackList), fragmentIndex, fragmentCount, fragmentSet, scanManifestId
+                entry, std::move(trackList), {}, {}, fragmentIndex, fragmentCount, fragmentSet, scanManifestId
             });
         }
         if (onProgress) onProgress(static_cast<size_t>(iAlbumCount), albumListSize);
@@ -1537,6 +1537,8 @@ bool AlbumCollection::ReassembleAlbums(std::shared_ptr<DirectoryContentEntryList
             return false;
         }
         MediaAlbum complete{ group.fragments.begin()->second.path, {} };
+        complete.catalogLibraryId = group.fragments.begin()->second.catalogLibraryId;
+        complete.catalogRelativePath = group.fragments.begin()->second.catalogRelativePath;
         std::set<fs::path> trackPaths;
         for (auto& [index, fragment] : group.fragments) {
             for (auto& track : fragment.trackList) {

@@ -68,6 +68,7 @@ struct JobBinding
     std::string invocation;
     std::string fingerprint;
     bool resume{ false };
+    bool acceptChanges{ false };
     // Exclude poison-item suspects recorded by earlier interrupted sessions.
     bool skipSuspects{ false };
     // Output-relative targets restricted to by a failed-items retry.

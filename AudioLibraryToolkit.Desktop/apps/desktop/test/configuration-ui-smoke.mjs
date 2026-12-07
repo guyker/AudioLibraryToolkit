@@ -760,7 +760,10 @@ app.whenReady().then(async () => {
   assert.ok(result.sources.every((source) => !source.disabled));
   assert.equal(result.restoredTier, "catalog");
   assert.equal(result.archive, false);
-  assert.deepEqual(result.scanBatch.inputPaths, ["C:\\fixture\\Second", "C:\\fixture\\Third"]);
+  assert.deepEqual(result.scanBatch.inputLibraryIds, [
+    "d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841",
+    result.libraryPatch.Library.MediaDirectoryList[1].LibraryId,
+  ]);
   assert.ok(result.defaultSecondUnchecked && result.temporarySelectionNotSaved && result.sourceSelectionNotSaved);
   assert.deepEqual(result.previewBatch.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\Second"]);
   assert.equal(result.previewBatch.mode, "preview");
