@@ -60,7 +60,7 @@ For config `1.2.0` and later, `configurationEditor.mjs` translates editor leaf n
 returned snapshot, retaining compatibility with older flat snapshots. The FLAC output tab exposes the typed FLAC
 policies in titled sections, Lossy output the MP3/Opus/AAC profiles, and FFmpeg the program, probe and per-format
 resamplers; analysis settings live on Scanning and allowlisted integer encoder-option maps stay JSON editors (an empty map
-replaces earlier tuning). Convert audio's session-only **FLAC settings for this run** panel (`flacOverrides.mjs`) reuses the
+replaces earlier tuning). Convert audio's session-only **FLAC encoding** section (`flacOverrides.mjs`) reuses the
 FLAC field descriptors, compares each value with the saved one and sends only the differences as the worker `flac`
 object; it never writes the configuration. Its **Metadata sidecars** choice (`metadataSidecar.mjs`) defaults to the
 effective `MetadataSidecars` policy and `Format` for the target (labelled "from Settings"), omits None when the policy is
@@ -86,7 +86,11 @@ In Backend connection, **Check for configuration update** calls the
 selected worker for the loaded file. A matching path and revision plus explicit confirmation are required
 before migration; the returned snapshot refreshes the editors. An unavailable capability or stale revision
 is an error, not an up-to-date result. The client never invokes Python or edits the file itself.
-Convert audio and Build a catalog show configured libraries as **Sources for this run** checkboxes, with name followed
+Convert audio, Catalog library and Repair metadata lay their forms out as titled sections (`FormSection`: heading and
+one-line purpose on the left, controls on the right, stacked below 1180px), for example Libraries, Output, Format,
+Processing, FLAC encoding, What to read, Save to and Repair rules. Each operation's primary button names its action
+(**Start conversion**, **Build catalog**, **Start repair**) after **Preview plan** where a preview is required.
+Convert audio and Build a catalog show configured libraries as **Libraries to process** checkboxes, with name followed
 by path on one line (long paths ellipsize with full text on hover). Initial checks follow saved enabled states.
 Checkbox changes are private to the session, survive navigation and do not write configuration; even a library
 disabled in Settings can be checked temporarily. Missing paths cannot be selected, and removed paths never run.
@@ -124,7 +128,7 @@ The collection availability filter defaults to **Ready only**. Three visible but
 Filtering changes visibility only, retaining checked collections and displayed results without launching work.
 The list reports how many collections are shown and shows each collection's source. Unready collections remain
 disabled when revealed; an empty ready view directs users to **Not ready** for the reason.
-**Reload collection list** re-runs only the inventory; it never rescans audio and does not affect displayed results.
+**Refresh collections** re-runs only the inventory; it never rescans audio and does not affect displayed results.
 Collection checkboxes edit the next search's inputs only. The always-visible status panel owns the only search action:
 **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search again** (primary when the
 displayed report is unavailable), out-of-date or unverifiable results offer **Update results (N collections)**, and the
@@ -320,7 +324,7 @@ resets all progress at request start and updates local elapsed time without simu
 an indeterminate bar and an explicit structured-progress-unavailable label. Only authoritative successful completion
 shows 100%; failures/cancellation retain partial estimates and hide stale item details. Worker phase ETA is explicitly
 current-stage, not whole-run. Parallel items are representative activity, not an exact active-worker count.
-**View logs** and **Stop worker** remain beside the strip. **View logs** opens a same-window overlay (Escape or the backdrop closes it)
+**View logs** and **Stop** remain beside the strip. **View logs** opens a same-window overlay (Escape or the backdrop closes it)
 with copy, follow-latest and **Open in new window**. The main process keeps a bounded log buffer for the current
 operation (the latest 200,000 characters) and streams it to both views. The single auxiliary window closes with the
 main window. Logs never open automatically; previews and failures direct users to them through the status message.

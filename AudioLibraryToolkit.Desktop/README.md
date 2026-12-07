@@ -30,7 +30,7 @@ setting is listed on a Settings tab; select or point at the "?" beside it for wh
 edit it. **Restore defaults** resets only the selected page after confirmation; review and Save to apply.
 On Library & paths this clears the output root/source list, never the folders themselves.
 Add and name source folders in **Settings > Library & paths**. Convert audio and Build a catalog use that configured
-list rather than a second manual source field. Check one or more **Sources for this run**; initial checks follow
+list rather than a second manual source field. Check one or more **Libraries to process**; initial checks follow
 Settings, but changes (including temporarily checking a disabled source) stay private to this session.
 Selected sources run sequentially, stopping on failure or cancellation. Conversion previews them all before confirmation.
 Convert, repair and scan offer one **Pause** button. Choose **After the current album** (default) or
@@ -45,7 +45,7 @@ previews before execution; MP3 conversion has per-issue tag choices. Duplicate d
 lets you open each matching album's folder, select duplicate albums and explicitly confirm copying them for review to
 `<output root>/quarantine`. Duplicate review never moves or deletes source albums, and every album in a group can be
 selected because the originals stay in the library.
-**Catalog library** publishes directly to shared SQLite through the worker. Advanced extraction groups can disable
+**Catalog library** publishes directly to shared SQLite through the worker. Optional extraction groups under **Choose what to extract** can disable
 raw tags, findings, integrity decoding or signal measurements per run; identity, technical properties, normalized
 tags and structure remain required. JSON and byte-exact native FLAC metadata are optional exports, not prerequisites.
 **Find duplicates** lists committed libraries and sends their
@@ -60,7 +60,7 @@ and disables Find until a collection is selected.
 It immediately shows catalog-readiness checking, including current-stage counts when the backend provides them,
 and shows report-loading feedback after an explicit search. **Stop loading** cancels report
 preparation without retrying automatically.
-Catalog inputs and Find wait for those checks; inventory errors stay visible with a **Reload collection list** action
+Catalog inputs and Find wait for those checks; inventory errors stay visible with a **Refresh collections** action
 (it only re-reads the catalog folders; it does not rescan music or touch displayed results).
 The single-catalog form appears only after the backend reports that inventory is unsupported.
 The search uses the selected catalog data without rescanning audio. Desktop keeps the previous

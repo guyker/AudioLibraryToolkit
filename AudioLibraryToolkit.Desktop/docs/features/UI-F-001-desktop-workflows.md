@@ -6,7 +6,7 @@ Status: experimental
 Contextual "?" help across Convert audio, Catalog library, Find duplicates, Repair metadata and Settings
 explains when to use non-obvious options, their cost and whether they affect outputs or saved preferences.
 Help opens on hover, keyboard focus or click; Escape dismisses it without changing focus or field values.
-**Read every file again** explains normal incremental reuse, stale-data scenarios and the extra work of a full
+**Re-read unchanged files** explains normal incremental reuse, stale-data scenarios and the extra work of a full
 re-read. Output help distinguishes the catalog database, catalog JSON, FLAC archives and conversion sidecars.
 Forms expose conversion, scan, duplicate review, database import and repair through a separately selected executable.
 First-run Settings supports bounded executable discovery and choosing whether to load an existing backend
@@ -37,7 +37,7 @@ explicit error and leave Find available; rerunning Find is the only way to load 
 Library & paths lists and edits every source's media name, folder and active state, with add/remove/browse controls,
 compact responsive rows, a minimum-width path field and visible Enabled/Disabled switches.
 Unknown entry members survive edits, and removing an entry never removes its source folder. Convert audio and
-Build a catalog show **Sources for this run** checkboxes with each name followed by its path on one line.
+Build a catalog show **Libraries to process** checkboxes with each name followed by its path on one line.
 Checks initially match saved enabled states, but session-only choices can temporarily include disabled libraries
 without changing Settings. Pathless entries cannot be selected; no checked sources disables preview/start.
 Entries sharing a source path stay independently selectable. Selecting both shows a repeated-work/output-conflict
@@ -63,15 +63,15 @@ main window, and operation events target the current renderer.
 The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
 No audio is decoded, links are skipped, late results are discarded, and read errors are explicit instead of zero counts.
-Convert audio offers **Existing output files** (stop before writing, update - keep current files and convert new
-or changed ones, or replace all), **Parallel jobs** (automatic or 1-16) and **Continue after a failed file**; the
+Convert audio offers **Existing output files** (stop if any already exist, convert only new and changed files, or replace existing
+files), **Parallel jobs** (automatic or 1-16) and **Keep going when a file fails**; the
 latter two start from the saved `ParallelJobs`/`ContinueOnError` settings, and the confirmation lists the chosen
-modes. **Write a playlist (.m3u8) in each album folder** starts from the saved `Playlists` setting. **Metadata sidecars** (None, Binary, JSON or Both) starts from the effective `MetadataSidecars` policy and format for the output format, marked "(from Settings)"; another choice applies to this run only and None is not offered when Settings require sidecars. The output format offers FLAC, MP3, Opus and AAC (.m4a); Opus and AAC show a **Bitrate** starting from `Tools.FFmpeg.Opus`/`Aac.BitrateKbps`. For lossy formats, **Lossy sources** (skip, copy unchanged, or transcode) starts from the saved `LossySources` setting and **ReplayGain** (off, track, or track and album) from `ReplayGain`, and **Split single-file albums by their cue sheet** from `SplitCueSheets`; for MP3 only, **Embedded artwork** (keep original size or resize to fit N px) starts from `Tools.FFmpeg.Mp3.MaxArtworkSize`. When `Conversion.Presets` has entries, a **Preset** list (Custom by default) fills the output format and its options from the chosen preset, resetting unspecified options to the saved settings; changing any of those options returns the list to Custom. The client sends the resulting explicit options, not the preset name. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
+modes. **Write an album playlist (.m3u8)** starts from the saved `Playlists` setting. **Metadata sidecars** (None, Binary, JSON or Both) starts from the effective `MetadataSidecars` policy and format for the output format, marked "(from Settings)"; another choice applies to this run only and None is not offered when Settings require sidecars. The output format offers FLAC, MP3, Opus and AAC (.m4a); Opus and AAC show a **Bitrate** starting from `Tools.FFmpeg.Opus`/`Aac.BitrateKbps`. For lossy formats, **Already-lossy sources** (skip, copy unchanged, or transcode) starts from the saved `LossySources` setting and **ReplayGain** (off, track, or track and album) from `ReplayGain`, and **Split single-file albums using their cue sheet** from `SplitCueSheets`; for MP3 only, **Artwork size** (keep original size or fit within N px) starts from `Tools.FFmpeg.Mp3.MaxArtworkSize`. When `Conversion.Presets` has entries, a **Preset** list (Custom by default) fills the output format and its options from the chosen preset, resetting unspecified options to the saved settings; changing any of those options returns the list to Custom. The client sends the resulting explicit options, not the preset name. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
 Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
-the backend snapshot. Catalog groups its outputs under **Save extracted data to**: the catalog database is always
+the backend snapshot. Catalog groups its outputs under **Save to**: the **Catalog database (always saved)** is always
 written (shown checked and disabled, required for Find duplicates), **Catalog JSON files** is optional, and
 **Original FLAC metadata archive** (None, Binary, JSON or Both) starts from `Scan.ScanFlacMetadataArchives`, marked
-"(from Settings)"; another choice applies to this run only and is never saved. Catalog exposes advanced optional extraction groups for one run; duplicate-matching identity,
+"(from Settings)"; another choice applies to this run only and is never saved. Catalog exposes optional extraction groups under **Choose what to extract** for one run; duplicate-matching identity,
 technical properties, normalized tags and structure remain mandatory, while signal measurements require integrity.
 The worker client checks `catalog.group-overrides.v1` before sending non-empty group overrides.
 Settings tabs split their settings into titled sections. FLAC output holds the Sample rate, Bit
@@ -80,7 +80,7 @@ to the Sidecars setting on Conversion); Lossy output holds the shared lossy opti
 the program, metadata probe and each format's resampler. Edits save grouped patches; clearing a map replaces prior tuning.
 Settings hidden because the connected backend does not serialize them (an older backend without the 1.11.0 FLAC keys)
 are not shown on the tab or in the Convert form.
-When the output format is FLAC, Convert audio shows a collapsible **FLAC settings for this run** panel with the same
+When the output format is FLAC, Convert audio shows a **FLAC encoding** section with the same
 sections, starting from the saved values. Changes apply to this session only: Desktop sends just the differences as
 the worker `flac` object, lists them in the confirmation, never writes them to the configuration, discards the preview
 when they change, and **Use saved values** clears them. The panel is not gated on the `convert.flac-settings.v1` feature
@@ -105,7 +105,7 @@ Workers without SQLite inventory support cannot search; there is no JSON-directo
 Three visible availability buttons (**Ready only**, **Not ready**, **All collections**) show counts and the active
 choice, applying immediately without an extra confirmation. Filtering never clears selections or changes results;
 the summary shows the visible/total count. If no collection is ready, the list points to **Not ready** for details.
-**Reload collection list** re-reads the shared catalog to refresh readiness; it neither
+**Refresh collections** re-reads the shared catalog to refresh readiness; it neither
 rescans audio nor changes or reloads the displayed results.
 Initial readiness checking is visible immediately. The picker shows a collection as Ready only after
 receiving its shared-catalog inventory record. Explicit searches show report-loading feedback. Find, catalog inputs
@@ -215,7 +215,7 @@ rather than an invented cause.
       remain draft-only.
 - [ ] Convert sends `update`, `overwrite`, `jobs`, `continueOnError`, `playlists`, (lossy targets) `lossySources`, `replayGain` and `splitCueSheets`, (MP3) `maxArtworkSize` and (Opus/AAC) `bitrate` from the run options without changing Settings.
 - [x] Metadata sidecars: an untouched choice sends nothing; Binary/JSON under a `disabled` policy sends `metadataSidecar`; None is absent under `required` (`test/metadata-sidecar.test.mjs`).
-- [x] FLAC session overrides: editing the "FLAC settings for this run" panel sends only the changed values as `flac`,
+- [x] FLAC session overrides: editing the "FLAC encoding" section sends only the changed values as `flac`,
       lists them in the confirmation, invalidates the preview and never changes Settings; **Use saved values** sends no
       `flac`; the panel is absent for other targets (`flacOverrides.mjs` unit tests and the configuration UI smoke).
 - [x] Convert/Scan have only configured sources; no checked sources blocks preview/start. Checkboxes initialize from
@@ -320,7 +320,7 @@ rather than an invented cause.
 - [x] After **Create with backend defaults** every JSON editor shows the file's value; a save sends only changed keys and
       leaves comments, unknown keys and layout unchanged.
 - [ ] Stopping/failed work never displays unverified success or promises rollback.
-- [x] No docked console; the fixed two-row status strip shows structured progress, **View logs** and **Stop worker**.
+- [x] No docked console; the fixed two-row status strip shows structured progress, **View logs** and **Stop**.
 - [x] Presentation/protocol tests cover measured counts, unknown totals, legacy fallback, filename/full path,
       phase ETA, coarse unknown-total estimates (`~N% estimated`, `~` ETA) and failure/cancellation without simulated progress; conversion fractions never produce a second bar,
       while long repair items display a measured fraction.

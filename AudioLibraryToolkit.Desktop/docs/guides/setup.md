@@ -23,7 +23,7 @@ FFmpeg/native runtime prerequisites belong
 to the toolkit installation; they are not included in the desktop installer.
 
 In **Settings > Library & paths**, add and name source folders, turn on their Enabled switches, set the output root
-and save. In Convert audio and Build a catalog, check one or more **Sources for this run**. Initial checks follow
+and save. In Convert audio and Build a catalog, check one or more **Libraries to process**. Initial checks follow
 the saved Enabled switches; checking/unchecking is session-only and can temporarily include a disabled library.
 Source names and paths share one line. Selected sources show approximate album counts calculated in the background
 on load and after source-path edits. This counts audio-containing folders, not actual release metadata; disc folders

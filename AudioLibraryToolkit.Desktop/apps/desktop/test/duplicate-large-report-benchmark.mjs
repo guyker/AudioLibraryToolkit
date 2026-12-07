@@ -148,7 +148,7 @@ async function exercise(groupCount) {
     })) };
 
   const logUpdate = await repeat(9, () => measure(() => window.benchmark.log(), () => true, "log update"));
-  const openFolders = [...document.querySelectorAll("label")].find((item) => item.textContent.includes("Open matching album folders"))
+  const openFolders = [...document.querySelectorAll("label")].find((item) => item.textContent.includes("Open album folders as matches"))
     .querySelector("input");
   const formToggle = await repeat(6, () => {
     const target = !openFolders.checked;

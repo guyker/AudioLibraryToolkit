@@ -220,7 +220,7 @@ async function exercisePauseSettings() {
   document.querySelector(".settings-link").click();
   await until(() => button("Library work"));
   button("Scanning").click();
-  const tier = await until(() => document.getElementById("config-Scan.ScanTier"));
+  const tier = await until(() => document.getElementById("config-ScanTier"));
   tier.value = "catalog";
   tier.dispatchEvent(new Event("change", { bubbles: true }));
   button("Library work").click();
@@ -233,7 +233,7 @@ async function exercisePauseSettings() {
   button("Save library work settings").click();
   await until(() => window.desktopSettings.pauseScope === "item");
   button("Scanning").click();
-  const configDraftPreserved = document.getElementById("config-Scan.ScanTier").value === "catalog";
+  const configDraftPreserved = (await until(() => document.getElementById("config-ScanTier"))).value === "catalog";
   document.querySelector(".settings-link").click();
   button("Convert audio").click();
   const flacOverridePreserved = await until(() =>
@@ -243,13 +243,14 @@ async function exercisePauseSettings() {
   document.querySelector(".settings-link").click();
   await until(() => button("Library work"));
   button("Library work").click();
+  await until(policy);
   button("Restore defaults").click();
-  await until(() => policy().value === "album");
+  await until(() => policy()?.value === "album");
   const draftOnly = window.desktopSettings.pauseScope === "item";
   button("Catalog library").click();
-  await until(() => button("Start catalog"));
+  await until(() => button("Build catalog"));
   window.holdOperation = true;
-  button("Start catalog").click();
+  button("Build catalog").click();
   await until(() => window.operation?.operation === "catalog");
   window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
   await until(() => button("Pause"));
@@ -270,12 +271,12 @@ async function exercisePauseSettings() {
   window.emitEvent({ type: "started" });
   window.emitEvent({ type: "progress", message: "Must not replace the pause message" });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const pendingSurvivesProgress = document.body.innerText.includes("Pausing catalog inventory");
+  const pendingSurvivesProgress = document.body.innerText.includes("Pausing scan inventory");
   window.completeOperation();
   await until(() => !button("Pausing…"));
   button("Convert audio").click();
-  await until(() => button("Preview operation"));
-  button("Preview operation").click();
+  await until(() => button("Preview plan"));
+  button("Preview plan").click();
   await until(() => window.operation?.mode === "preview");
   window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
   await new Promise((resolve) => setTimeout(resolve, 10));
@@ -298,9 +299,9 @@ async function exercisePauseSettings() {
   button("Resume").click();
   await until(() => window.operation?.operation === "resume" && !button("Resume"));
   window.failOperation(changedSettingsMessage);
-  const acceptChangesButton = await until(() =>
+  await until(() =>
     button("Resume with current settings…") && !button("Resume with current settings…").disabled);
-  acceptChangesButton.click();
+  button("Resume with current settings…").click();
   await until(() => window.operation?.operation === "resume" && window.operation.parameters.acceptChanges === true);
   const acceptChangesWasConfirmed = window.runPrompts.some((message) =>
     message.includes("mix outputs made with different settings"));
@@ -309,8 +310,8 @@ async function exercisePauseSettings() {
   document.querySelector(".settings-link").click();
   await until(() => button("Backend connection"));
   button("Backend connection").click();
-  const backendInput = [...document.querySelectorAll(".path-field input")]
-    .find((element) => element.value === "fixture-backend");
+  const backendInput = await until(() => [...document.querySelectorAll(".path-field input")]
+    .find((element) => element.value === "fixture-backend"));
   input(backendInput, "fixture-backend-reconnected");
   const jobsBeforeReconnect = window.jobListCalls;
   button("Save desktop settings").click();
@@ -390,9 +391,9 @@ async function exercise() {
     .find((select) => select.textContent.includes("highest")));
   const defaultQuality = quality.value;
   const convertHasManualSource = [...document.querySelectorAll(".operation-form .path-field")]
-    .some((field) => field.textContent.includes("Source library"));
+    .some((field) => field.textContent.includes("Library folder"));
   window.holdOperation = true;
-  button("Preview operation").click();
+  button("Preview plan").click();
   await until(() => window.operations.length === 1);
   window.emitSourceProgress(1, 50, 0.8);
   await until(() => document.querySelector(".progress-estimate")?.textContent.includes("40%"));
@@ -404,12 +405,12 @@ async function exercise() {
   await until(() => button("Start conversion"));
   const previewBatch = structuredClone(window.operation);
   secondSource().click();
-  await until(() => button("Preview operation"));
+  await until(() => button("Preview plan"));
   const previewInvalidated = !button("Start conversion");
   secondSource().click();
   await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
   window.holdOperation = true;
-  button("Preview operation").click();
+  button("Preview plan").click();
   await until(() => window.operations.length === 2);
   document.querySelector(".settings-link").click();
   await until(() => document.querySelector(".settings-page"));
@@ -418,11 +419,11 @@ async function exercise() {
   window.completeOperation();
   window.holdOperation = false;
   await until(() => !document.querySelector(".run-source-list").disabled);
-  const stalePreviewIgnored = !!button("Preview operation") && !button("Start conversion");
-  button("Preview operation").click();
+  const stalePreviewIgnored = !!button("Preview plan") && !button("Start conversion");
+  button("Preview plan").click();
   await until(() => window.operations.length === 3 && button("Start conversion"));
   button("Start conversion").click();
-  await until(() => window.operations.length === 4 && button("Preview operation"));
+  await until(() => window.operations.length === 4 && button("Preview plan"));
   const executionBatch = structuredClone(window.operation);
   document.querySelector(".settings-link").click();
   await until(() => document.querySelectorAll(".library-editor fieldset").length === 2);
@@ -492,7 +493,7 @@ async function exercise() {
   button("Validate and save backend settings").click();
   await until(() => window.saveCount > savedBeforeScan);
   button("Catalog library").click();
-  await until(() => button("Start catalog"));
+  await until(() => button("Build catalog"));
   const selectors = [...document.querySelectorAll(".operation-form select")];
   const tier = selectors.find((select) => select.textContent.includes("Analyze"));
   const archive = document.querySelector(".catalog-outputs select").value;
@@ -504,10 +505,10 @@ async function exercise() {
   const estimateErrorVisible = true;
   const sourceSelectionNotSaved = window.saveCount === savesBeforeSelecting;
   const scanHasManualSource = [...document.querySelectorAll(".operation-form .path-field")]
-    .some((field) => field.textContent.includes("Source library"));
+    .some((field) => field.textContent.includes("Library folder"));
   const restoredTier = tier.value;
   const beforeScan = window.operations.length;
-  button("Start catalog").click();
+  button("Build catalog").click();
   await until(() => window.operations.length > beforeScan);
   const scanBatch = structuredClone(window.operation);
   document.querySelector(".settings-link").click();
@@ -522,16 +523,16 @@ async function exercise() {
   button("Validate and save backend settings").click();
   await until(() => window.saveCount > savesBeforeDisabling);
   button("Convert audio").click();
-  await until(() => button("Preview operation"));
+  await until(() => button("Preview plan"));
   const privateSelectionSurvivedSave = document.querySelectorAll('.run-source-list input:checked').length === 1;
   for (const input of document.querySelectorAll('.run-source-list input:checked')) input.click();
   await until(() => !document.querySelector('.run-source-list input:checked'));
-  const allDisabledBlocked = button("Preview operation").disabled &&
+  const allDisabledBlocked = button("Preview plan").disabled &&
     !document.querySelector('.run-source-list input:checked');
   document.querySelector('.run-source-list input').click();
-  await until(() => !button("Preview operation").disabled);
+  await until(() => !button("Preview plan").disabled);
   const temporaryOverrideAvailable = window.saveCount === savesBeforeDisabling + 1;
-  button("Manage source libraries").click();
+  button("Manage libraries").click();
   await until(() => document.querySelectorAll(".library-row").length === 2);
   const savesBeforeLibraryReset = window.saveCount;
   button("Restore defaults").click();
@@ -542,12 +543,12 @@ async function exercise() {
   await until(() => window.saveCount > savesBeforeLibraryReset);
   const emptyLibraryPatch = structuredClone(window.savedPatch);
   button("Convert audio").click();
-  await until(() => button("Preview operation"));
-  const emptyConvertBlocked = button("Preview operation").disabled &&
+  await until(() => button("Preview plan"));
+  const emptyConvertBlocked = button("Preview plan").disabled &&
     document.querySelectorAll('.run-source-list input').length === 0;
   button("Catalog library").click();
-  const emptyScanBlocked = (await until(() => button("Start catalog"))).disabled;
-  button("Manage source libraries").click();
+  const emptyScanBlocked = (await until(() => button("Build catalog"))).disabled;
+  button("Manage libraries").click();
   await until(() => document.querySelector(".settings-page"));
   button("Duplicate selection").click();
   await until(() => document.querySelector(".duplicate-profile-editor"));
@@ -594,7 +595,7 @@ async function exerciseRepeatedSources() {
   await until(() => inputs().every((input) => input.checked) && document.querySelector(".source-repeat-warning"));
   const warning = document.querySelector(".source-repeat-warning").textContent;
   window.holdOperation = true;
-  button("Preview operation").click();
+  button("Preview plan").click();
   await until(() => window.operations.length === 1);
   const preview = structuredClone(window.operation);
   window.emitSourceProgress(1, 50, 0.8);
@@ -606,12 +607,12 @@ async function exerciseRepeatedSources() {
   window.holdOperation = false;
   await until(() => button("Start conversion"));
   button("Start conversion").click();
-  await until(() => window.operations.length === 2 && button("Preview operation"));
+  await until(() => window.operations.length === 2 && button("Preview plan"));
   const execution = structuredClone(window.operation);
   button("Catalog library").click();
-  await until(() => button("Start catalog"));
+  await until(() => button("Build catalog"));
   window.holdOperation = true;
-  button("Start catalog").click();
+  button("Build catalog").click();
   await until(() => window.operations.length === 3 && document.querySelector(".run-source-list").disabled);
   const scan = structuredClone(window.operation);
   window.completeOperation();
@@ -648,7 +649,7 @@ async function exerciseFlacSession() {
   const target = () => [...document.querySelectorAll(".operation-form select")]
     .find((select) => [...select.options].some((option) => option.value === "opus"));
   const previewOnce = async (expected) => {
-    button("Preview operation").click();
+    button("Preview plan").click();
     await until(() => window.operations.length === expected);
     await until(() => button("Start conversion"));
     return structuredClone(window.operation.parameters);
@@ -674,7 +675,7 @@ async function exerciseFlacSession() {
   input(field("ExtraEncoderOptions"), "{");
   await until(() => document.querySelector(".session-settings-error"));
   const invalidMessage = document.querySelector(".session-settings-error").textContent;
-  button("Preview operation").click();
+  button("Preview plan").click();
   await until(() => document.body.innerText.includes("Fix the FLAC settings for this run first"));
   const blockedWhileInvalid = window.operations.length === 1;
   input(field("ExtraEncoderOptions"), '{"lpc_type": 2}');
@@ -760,25 +761,25 @@ async function exerciseTooltips() {
     .find((select) => [...select.options].some((option) => option.value === "mp3"));
   target.value = "mp3";
   target.dispatchEvent(new Event("change", { bubbles: true }));
-  await until(() => helpButton("LAME VBR quality"));
+  await until(() => helpButton("MP3 quality (VBR)"));
   selectsHaveHelp();
   output.sidecar = await readHelp("Metadata sidecars");
-  await visit("Catalog library", "Read every file again");
+  await visit("Catalog library", "Re-read unchanged files");
   const rescan = [...document.querySelectorAll(".check-field")]
-    .find((label) => label.textContent === "Read every file again").querySelector("input");
+    .find((label) => label.textContent === "Re-read unchanged files").querySelector("input");
   const before = rescan.checked;
-  output.rescan = await readHelp("Read every file again");
+  output.rescan = await readHelp("Re-read unchanged files");
   check(rescan.checked === before, "Reading help changed the full-rescan option");
-  check(rescan.getAttribute("aria-describedby") === helpButton("Read every file again").getAttribute("aria-describedby"),
+  check(rescan.getAttribute("aria-describedby") === helpButton("Re-read unchanged files").getAttribute("aria-describedby"),
     "Checkbox and help trigger must describe the same behavior");
-  output.database = await readHelp("Catalog database (required for Find duplicates)");
+  output.database = await readHelp("Catalog database (always saved)");
   output.archive = await readHelp("Original FLAC metadata archive");
   selectsHaveHelp();
-  await visit("Find duplicates", "preprocessed collections");
-  output.collections = await readHelp("preprocessed collections");
+  await visit("Find duplicates", "cataloged collections");
+  output.collections = await readHelp("cataloged collections");
   output.filter = await readHelp("collection availability");
-  await visit("Repair metadata", "Dry run only (write no repair output)");
-  output.repair = await readHelp("Dry run only (write no repair output)");
+  await visit("Repair metadata", "Preview only (don't write repaired files)");
+  output.repair = await readHelp("Preview only (don't write repaired files)");
   selectsHaveHelp();
   document.querySelector(".settings-link").click();
   await until(() => button("Duplicate selection"));

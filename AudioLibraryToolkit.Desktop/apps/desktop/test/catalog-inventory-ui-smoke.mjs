@@ -111,18 +111,18 @@ async function exercise() {
   await until(() => alerts().includes("Initial catalog check failed"), "initial error");
   check(!catalogPath() && find().disabled && document.querySelector(".run-chip").textContent.trim() === "Needs attention",
     "Failed readiness must not enable a fallback");
-  button("Reload collection list").click();
+  button("Refresh collections").click();
   await until(() => window.inventoryRequests.length === 2, "inventory retry");
   window.inventoryRequests[1].resolve({ supported: false, collections: [] });
   await until(() => alerts().includes("The selected backend does not provide SQLite catalog inventory."), "unsupported backend");
   check(!catalogPath() && find().disabled, "Unsupported backend cannot search a prototype JSON folder");
-  button("Reload collection list").click();
+  button("Refresh collections").click();
   await until(() => window.inventoryRequests.length === 3, "inventory recheck");
   check(find().disabled && !catalogPath(), "Recheck keeps Find disabled without exposing a JSON path");
   window.inventoryRequests[2].reject(Error("Inventory unavailable"));
   await until(() => alerts().includes("Inventory unavailable"), "recheck failure");
   check(find().disabled, "Inventory failure blocks Find");
-  button("Reload collection list").click();
+  button("Refresh collections").click();
   await until(() => window.inventoryRequests.length === 4, "inventory recovery");
   window.inventoryRequests[3].resolve(inventory);
   await until(() => checks().length === 2, "ready inventory");
@@ -260,7 +260,7 @@ async function exercise() {
   check(checks()[1].checked && window.findRequests.length === 3 && window.reportRequests.length === 3,
     "Navigation preserves selections without searching or reopening");
 
-  button("Reload collection list").click();
+  button("Refresh collections").click();
   await until(() => window.inventoryRequests.length === 6, "old-connection request");
   document.querySelector(".settings-link").click();
   await until(() => button("Backend connection"), "settings");
@@ -359,7 +359,7 @@ async function exercise() {
     filter("Ready only").getAttribute("aria-pressed") === "true",
     "Navigation preserves the availability filter without restoring closed results");
 
-  button("Reload collection list").click();
+  button("Refresh collections").click();
   await until(() => window.inventoryRequests.length === 9, "all-ready inventory");
   window.inventoryRequests[8].resolve({ supported: true, collections: [ready, readyB] });
   await until(() => !find().disabled, "all-ready inventory complete");
@@ -367,7 +367,7 @@ async function exercise() {
   await until(() => checks().length === 0 && document.body.textContent.includes("All collections are ready."),
     "empty not-ready filter");
   check(!find().disabled, "An empty filtered view does not clear selected ready inputs");
-  button("Reload collection list").click();
+  button("Refresh collections").click();
   await until(() => window.inventoryRequests.length === 10, "unready inventory");
   window.inventoryRequests[9].resolve({ supported: true, collections: [unavailable] });
   await until(() => checks().length === 1 && checks()[0].disabled, "filter retained on inventory refresh");

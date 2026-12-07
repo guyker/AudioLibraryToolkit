@@ -94,7 +94,7 @@ export const configurationFields = {
     control: "boolean",
     help: "On: a scan reuses stored records for files whose path, size and modification time are unchanged and " +
       "whose saved data covers the requested extraction groups, so only new, changed or insufficiently covered files are read again. Off: " +
-      "every file is read again, which is slower. Keep this on for routine updates. Use Read every file again " +
+      "every file is read again, which is slower. Keep this on for routine updates. Use Re-read unchanged files " +
       "in Catalog library for a one-run refresh when you suspect stale data, without changing this default.",
   },
   ScanFlacMetadataArchives: {
@@ -120,7 +120,7 @@ export const configurationFields = {
     help: "Default scan depth. catalog reads tags and audio properties (fastest). integrity also decodes every file " +
       "completely to find corruption (much slower). analysis adds signal measurements (slowest). A single scan " +
       "can override it. Stored results can be reused when they cover all requested extraction groups. " +
-      "Choose Read every file again in Catalog library to force a fresh check of unchanged files.",
+      "Choose Re-read unchanged files in Catalog library to force a fresh check of unchanged files.",
   },
   CatalogExtensions: {
     control: "json",

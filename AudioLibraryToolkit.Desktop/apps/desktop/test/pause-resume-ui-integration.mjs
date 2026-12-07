@@ -56,7 +56,7 @@ async function runIntegration() {
     assert.equal(defaults.status, "succeeded", defaults.stderr);
     const configuration = JSON.parse(defaults.stdout).configuration;
     configuration.Library.OutDirectory = path.join(root, "output");
-    configuration.Library.MediaDirectoryList = [{ mediaPath: inputPath, isActive: true }];
+    configuration.Library.MediaDirectoryList = [{ LibraryId: "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5", mediaPath: inputPath, isActive: true }];
     configuration.Scan.AlbumsSplitThreshold = 1000;
     configuration.Scan.MetadataScanMaxThreads = 1;
     configuration.Scan.DecodeWorkers = 1;
@@ -99,10 +99,10 @@ async function runIntegration() {
         if (requested || event.type !== "progress" || !event.progress?.completed ||
             !["scan.discovery", "scan.metadata", "conversion.execution"].includes(event.progress.phase)) return;
         requested = true;
-        setTimeout(() => button(mode === "pause" ? "Pause" : "Stop worker")?.click(), 0);
+        setTimeout(() => button(mode === "pause" ? "Pause" : "Stop")?.click(), 0);
       });
       await until(() => document.querySelector(".run-source-list input:checked"));
-      button("Preview operation").click();
+      button("Preview plan").click();
       await until(() => button("Start conversion") && !button("Start conversion").disabled);
       button("Start conversion").click();
       await until(() => results.some((result) => result.status === "paused") || failures.length);
@@ -116,13 +116,13 @@ async function runIntegration() {
         if (item.textContent.includes("Catalog library")) item.click();
       });
       requested = false;
-      await until(() => button("Start catalog") && !button("Start catalog").disabled);
+      await until(() => button("Build catalog") && !button("Build catalog").disabled);
       const tier = [...document.querySelectorAll(".operation-form select")]
         .find((item) => [...item.options].some((option) => option.value === "analysis"));
       tier.value = "analysis";
       tier.dispatchEvent(new Event("change", { bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 10));
-      button("Start catalog").click();
+      button("Build catalog").click();
       await until(() => results.at(-1)?.status === "paused" || failures.length);
       if (failures.length) throw Error(JSON.stringify(failures));
       await until(() => button("Resume") && !button("Resume").disabled);
@@ -134,9 +134,9 @@ async function runIntegration() {
       requested = false;
       mode = "stop";
       const fullRescan = [...document.querySelectorAll("label")].find((item) =>
-        item.textContent.includes("Read every file again"));
+        item.textContent.includes("Re-read unchanged files"));
       fullRescan?.querySelector("input")?.click();
-      button("Start catalog").click();
+      button("Build catalog").click();
       await until(() => requested);
       await until(() => results.at(-1)?.status === "cancelled" || failures.length);
       if (failures.length) throw Error(JSON.stringify(failures));
