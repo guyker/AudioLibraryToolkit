@@ -3,7 +3,8 @@ id: K-053
 kind: decision
 title: "Keep FLAC scan metadata archives opt-in"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-122
 created: 2026-11-19
 reviewed: 2026-11-26
 cites:

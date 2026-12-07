@@ -45,6 +45,8 @@ namespace PlatformUtils {
 	std::string WideToUTF8(const std::wstring& wstr);
 	std::string wstringToUtf8_ver2(const std::wstring& wstr);
 	std::filesystem::path UserConfigDirectory();
+	bool IsLocalCatalogStorage(const std::filesystem::path& path,
+		std::string_view storageKind, std::string& error);
 	// Directory of the running executable; empty when the platform cannot report it.
 	std::filesystem::path ExecutableDirectory();
 	bool WriteNewTextFile(const std::filesystem::path& path, std::string_view content,

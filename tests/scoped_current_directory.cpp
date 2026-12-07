@@ -1,5 +1,6 @@
 #include "PlatformUtils.h"
 #include "FolderConvert.h"
+#include "TestAppSettings.h"
 
 #include <chrono>
 #include <filesystem>
@@ -45,6 +46,8 @@ void cleanupFixture(const fs::path& root, const fs::path& output)
     if (ec) throw std::runtime_error("Could not remove source fixture: " + ec.message());
     fs::remove(root / "source", ec);
     if (ec) throw std::runtime_error("Could not remove source directory: " + ec.message());
+    fs::remove(root / "test-config.json", ec);
+    if (ec) throw std::runtime_error("Could not remove test configuration: " + ec.message());
     fs::remove(root, ec);
     if (ec) throw std::runtime_error("Could not remove test fixture: " + ec.message());
 }
@@ -170,6 +173,9 @@ int runFixture([[maybe_unused]] bool longPath, [[maybe_unused]] bool extendedPat
             require(static_cast<bool>(file), "Could not create source sentinel");
             file << "source remains unchanged";
         }
+        std::string settingsError;
+        require(loadTestAppSettings(root, source, settingsError),
+            "Could not initialize isolated test settings");
 
         PlatformUtils::ScopedCurrentDirectory anchor;
         require(anchor.EnterValidatedDirectory(configuredOutput, source, true),

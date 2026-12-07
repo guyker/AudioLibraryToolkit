@@ -19,11 +19,10 @@ applyTo: "AudioLibraryToolkit/src/**,AudioLibraryToolkit/include/**"
   locks, sidecars, logs, reports, receipts or databases). Put temporary and generated files only in the output tree or
   the system temp directory, and validate before writing that the destination neither is nor overlaps a source root
   (`isSameOrChildPath` in both directions, `ScopedCurrentDirectory::EnterValidatedDirectory`). Open source files for
-  reading only. Features that would remove or replace originals must copy instead and leave deletion to the user. The
-  single exception is the worker duplicate move (`duplicateSelectionAction: "move"`, K-083): only explicitly selected
-  albums, at least one album kept per group, verified output copy first, then removal of only the unchanged
-  inventoried entries. Never extend it to other operations, the CLI or the menu. Tests for any writing path must
-  assert the source tree is unchanged, or for that move, that only the selected albums were removed.
+  reading only. Features that would remove or replace originals must copy instead and leave deletion to the user.
+  Duplicate review supports only confirmed, verified copies to quarantine; source albums are never moved, modified
+  or deleted. Reject the obsolete worker `duplicateSelectionAction` parameter rather than silently accepting it.
+  Tests for every writing path must assert the source tree remains unchanged.
 - Use collision-safe temporary paths in the output and verified, recoverable replacement for output files.
 - For CLI paths, check process exit status and handle Windows Unicode paths and argument quoting without interpreting
   filenames as shell syntax. Report failures explicitly.

@@ -80,6 +80,7 @@ struct CatalogPicture
     std::optional<std::uint32_t> width;
     std::optional<std::uint32_t> height;
     std::uint64_t sizeBytes{ 0 };
+    std::optional<std::string> sha256;
 };
 
 struct CatalogChapter
@@ -150,6 +151,7 @@ struct MediaRecord
 {
     int schemaVersion{ 2 };
     int metadataInventoryVersion{ 0 };
+    std::vector<std::string> extractionGroups{ "G1", "G2", "G3", "G4", "G5", "G6" };
     std::string relativePath;
     std::uint64_t sizeBytes{ 0 };
     std::optional<std::string> modifiedUtc;

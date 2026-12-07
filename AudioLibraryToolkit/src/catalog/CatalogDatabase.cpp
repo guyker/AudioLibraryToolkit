@@ -1,7 +1,8 @@
 #include "CatalogDatabase.h"
 
+#include "AlbumCollection.h"
 #include "CommonUtils.h"
-#include "MediaConversionTask.h"
+#include "DecodeAnalyzer.h"
 #include "MediaRecordJson.h"
 #include "MediaTrack.h"
 #include "PlatformUtils.h"
@@ -9,13 +10,13 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <filesystem>
 #include <format>
 #include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -23,6 +24,7 @@
 #include <utility>
 
 #include <spdlog/spdlog.h>
+#include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
@@ -39,21 +41,6 @@ struct Database
         const int result = sqlite3_close(handle);
         if (result == SQLITE_OK) handle = nullptr;
         return result;
-    }
-};
-
-struct TemporaryDirectory
-{
-    std::filesystem::path path;
-    ~TemporaryDirectory()
-    {
-        if (path.empty()) return;
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-        if (ec) {
-            spdlog::warn("Cannot clean catalog import staging directory '{}': {}",
-                CommonUtils::path_to_utf8(path), ec.message());
-        }
     }
 };
 
@@ -92,20 +79,6 @@ void execute(sqlite3* db, const char* sql)
         sqlite3_free(error);
         throw std::runtime_error(message);
     }
-}
-
-void checkpointWal(sqlite3* db)
-{
-    Statement statement;
-    checkSqlite(sqlite3_prepare_v2(db, "PRAGMA wal_checkpoint(TRUNCATE);", -1,
-        &statement.handle, nullptr), db, "Preparing catalog WAL checkpoint");
-    const int result = sqlite3_step(statement.handle);
-    if (result != SQLITE_ROW) checkSqlite(result, db, "Checkpointing catalog WAL");
-    if (sqlite3_column_int(statement.handle, 0) != 0) {
-        throw std::runtime_error("Catalog WAL checkpoint is busy.");
-    }
-    const int finishResult = sqlite3_step(statement.handle);
-    if (finishResult != SQLITE_DONE) checkSqlite(finishResult, db, "Finishing catalog WAL checkpoint");
 }
 
 Statement prepare(sqlite3* db, const char* sql)
@@ -193,113 +166,9 @@ bool isSameOrChildPath(const std::filesystem::path& candidate, const std::filesy
     return true;
 }
 
-TemporaryDirectory makeStagingDirectory(const std::filesystem::path& libraryRoot)
+bool samePath(const std::filesystem::path& left, const std::filesystem::path& right)
 {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    const auto tempRoot = fs::temp_directory_path(ec);
-    if (ec) throw std::runtime_error("Cannot locate a temporary directory: " + ec.message());
-    const auto canonicalTempRoot = fs::weakly_canonical(tempRoot, ec);
-    if (ec) throw std::runtime_error("Cannot validate the temporary directory: " + ec.message());
-    const auto canonicalLibraryRoot = fs::weakly_canonical(libraryRoot, ec);
-    if (ec) throw std::runtime_error("Cannot validate the source library: " + ec.message());
-    if (isSameOrChildPath(canonicalTempRoot, canonicalLibraryRoot)) {
-        throw std::runtime_error("The system temporary directory overlaps the source library.");
-    }
-
-    static std::atomic_uint64_t sequence{ 0 };
-    const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    for (unsigned attempt = 0; attempt < 128; ++attempt) {
-        const auto suffix = std::to_string(timestamp) + "-" +
-            std::to_string(++sequence) + "-" + std::to_string(attempt);
-        const auto candidate = tempRoot / ("afc-catalog-import-" + suffix);
-        if (!fs::create_directory(candidate, ec)) {
-            if (ec) throw std::runtime_error("Cannot create catalog import staging directory: " + ec.message());
-            continue;
-        }
-#ifndef _WIN32
-        fs::permissions(candidate, fs::perms::owner_all, fs::perm_options::replace, ec);
-        if (ec) {
-            std::error_code cleanupError;
-            fs::remove(candidate, cleanupError);
-            throw std::runtime_error("Cannot secure catalog import staging directory: " + ec.message());
-        }
-#endif
-        const auto canonicalCandidate = fs::weakly_canonical(candidate, ec);
-        if (ec || isSameOrChildPath(canonicalCandidate, canonicalLibraryRoot) ||
-            isSameOrChildPath(canonicalLibraryRoot, canonicalCandidate)) {
-            std::error_code cleanupError;
-            fs::remove(candidate, cleanupError);
-            throw std::runtime_error("Catalog import staging directory overlaps the source library.");
-        }
-        return { candidate };
-    }
-    throw std::runtime_error("Cannot reserve a unique catalog import staging directory.");
-}
-
-struct FileSnapshot
-{
-    bool exists{ false };
-    std::uintmax_t size{ 0 };
-    std::filesystem::file_time_type modified{};
-};
-
-FileSnapshot snapshotFile(const std::filesystem::path& path)
-{
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) {
-        if (ec) throw std::runtime_error("Cannot inspect catalog database file: " + ec.message());
-        return {};
-    }
-    if (!std::filesystem::is_regular_file(path, ec) || ec) {
-        throw std::runtime_error("Catalog database state is not a regular file.");
-    }
-    const auto size = std::filesystem::file_size(path, ec);
-    if (ec) throw std::runtime_error("Cannot inspect catalog database file size: " + ec.message());
-    const auto modified = std::filesystem::last_write_time(path, ec);
-    if (ec) throw std::runtime_error("Cannot inspect catalog database modification time: " + ec.message());
-    return { true, size, modified };
-}
-
-std::filesystem::path copyExistingDatabaseState(
-    const std::filesystem::path& databasePath,
-    const std::filesystem::path& databaseName,
-    const std::filesystem::path& stagingDirectory)
-{
-    namespace fs = std::filesystem;
-    std::vector<fs::path> sourcePaths{ databasePath };
-    auto wal = databasePath;
-    wal += "-wal";
-    sourcePaths.push_back(wal);
-    auto journal = databasePath;
-    journal += "-journal";
-    sourcePaths.push_back(journal);
-    std::vector<FileSnapshot> before;
-    before.reserve(sourcePaths.size());
-    for (const auto& source : sourcePaths) before.push_back(snapshotFile(source));
-
-    const auto stagedDatabase = stagingDirectory / databaseName;
-    if (before.front().exists && !fs::copy_file(databasePath, stagedDatabase, fs::copy_options::none)) {
-        throw std::runtime_error("Cannot snapshot the existing catalog database.");
-    }
-    if (before.front().exists) {
-        for (std::size_t i = 1; i < sourcePaths.size(); ++i) {
-            if (before[i].exists && !fs::copy_file(
-                    sourcePaths[i], stagingDirectory / sourcePaths[i].filename(),
-                    fs::copy_options::none)) {
-                throw std::runtime_error("Cannot snapshot catalog database recovery state.");
-            }
-        }
-    }
-    for (std::size_t i = 0; i < sourcePaths.size(); ++i) {
-        const auto after = snapshotFile(sourcePaths[i]);
-        if (after.exists != before[i].exists ||
-            (before[i].exists &&
-                (after.size != before[i].size || after.modified != before[i].modified))) {
-            throw std::runtime_error("Catalog database changed while its import snapshot was being copied.");
-        }
-    }
-    return stagedDatabase;
+    return isSameOrChildPath(left, right) && isSameOrChildPath(right, left);
 }
 
 std::string pathString(const std::filesystem::path& path)
@@ -350,7 +219,7 @@ std::string columnHint(std::string_view table, std::string_view column)
         return "Stable file identity is the pair (library_id, relative_path); paths use '/' separators.";
     }
     if (column == "record_json") {
-        return "Canonical schema-v2 record for lossless round-trip; prefer normalized indexed columns for filtering.";
+        return "Canonical media record for lossless round-trip; prefer normalized indexed columns for filtering.";
     }
     if (column == "sha256" || column == "pcm_hash" || column == "fingerprint") {
         return "NULL means this measurement was not computed; it does not mean the file has no value.";
@@ -367,9 +236,13 @@ std::string columnHint(std::string_view table, std::string_view column)
 std::string objectDescription(std::string_view object)
 {
     static const std::map<std::string_view, std::string_view> descriptions{
-        { "libraries", "One source library represented by this catalog database." },
-        { "albums", "A discovered album directory within a library." },
-        { "files", "One audio file and its current catalog record." },
+        { "libraries", "A stable library identity and its current root and catalog profile." },
+        { "library_roots", "Root locations previously used by a stable library identity." },
+        { "catalog_runs", "History of full-library catalog publications." },
+        { "albums", "A discovered album directory and its lifecycle state." },
+        { "files", "One audio file record and its lifecycle state." },
+        { "current_albums", "Albums not removed or excluded from the current catalog state." },
+        { "current_files", "Files not removed or excluded from the current catalog state." },
         { "tags", "Normalized, searchable tag values; repeated values have separate ordinals." },
         { "raw_tags", "Source-scoped native tag entries retained independently of normalization." },
         { "pictures", "Embedded picture descriptors; picture bytes are not stored in the database." },
@@ -393,9 +266,10 @@ void addSchemaDocs(sqlite3* db)
         "VALUES (?, ?, ?, ?, ?, ?, ?);");
 
     static constexpr std::array objects{
-        "libraries", "albums", "files", "tags", "raw_tags", "pictures", "chapters",
+        "libraries", "library_roots", "catalog_runs", "albums", "files", "current_albums",
+        "current_files", "tags", "raw_tags", "pictures", "chapters",
         "chapter_tags", "measurements", "findings", "schema_docs", "enum_docs",
-        "catalog_meta", "v_tracks", "v_findings", "v_albums"
+        "catalog_meta", "v_tracks", "v_findings", "v_albums", "library_status"
     };
     for (const char* object : objects) {
         bindText(db, insert.handle, 1, object);
@@ -440,7 +314,10 @@ void addEnumDocs(sqlite3* db)
     auto insert = prepare(db,
         "INSERT OR REPLACE INTO enum_docs (domain, value, meaning, ai_hint) VALUES (?, ?, ?, ?);");
     const std::array values{
-        std::tuple{"schema_version", "2", "Current catalog database schema.", "Refuse other versions; never auto-delete a database."},
+        std::tuple{"schema_version", "3", "Current shared catalog database schema.", "Refuse other versions; never auto-delete or migrate a database."},
+        std::tuple{"scope_kind", "full", "A complete import of one library root.", "Only complete full-library imports reconcile missing rows."},
+        std::tuple{"run_status", "committed", "The complete library snapshot was atomically published.", "Only committed runs represent current catalog state."},
+        std::tuple{"removed_reason", "not_found", "The row was absent from a successful complete full-library import.", "Soft removal preserves history."},
         std::tuple{"scan_tier", "catalog", "Tags and container properties were collected.", "Decode and signal measurements may remain not_run."},
         std::tuple{"scan_tier", "integrity", "Full decode and deterministic integrity checks were requested.", "Only fields with status ok are verified."},
         std::tuple{"scan_tier", "analysis", "Integrity and signal analysis were requested.", "Heuristic findings include confidence and evidence."},
@@ -528,7 +405,34 @@ void createSchema(sqlite3* db)
     execute(db, R"sql(
 CREATE TABLE libraries (
  id INTEGER PRIMARY KEY, -- Internal key; not stable outside this database.
- root TEXT NOT NULL UNIQUE -- Absolute source-library root path in UTF-8.
+ library_uid TEXT NOT NULL UNIQUE, -- Stable configured identity, independent of name and root.
+ name TEXT NOT NULL, -- Current display name.
+ current_root TEXT NOT NULL UNIQUE, -- Current absolute source-library root in UTF-8.
+ profile TEXT NOT NULL, -- Extraction profile used by the latest committed full run.
+ scope_kind TEXT NOT NULL CHECK(scope_kind='full'), -- Supported import scope.
+ lifecycle_state TEXT NOT NULL DEFAULT 'active', -- Current catalog inclusion state.
+ created_utc TEXT NOT NULL,
+ updated_utc TEXT NOT NULL,
+ generation INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE library_roots (
+ library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, -- Owning library.
+ root TEXT NOT NULL, -- Current or historical absolute source root in UTF-8.
+ first_used_utc TEXT NOT NULL, -- First committed run using this root.
+ last_used_utc TEXT NOT NULL, -- Most recent committed run using this root.
+ PRIMARY KEY(library_id, root)
+);
+CREATE TABLE catalog_runs (
+ run_id TEXT PRIMARY KEY, -- Unique publication attempt.
+ library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, -- Published library.
+ profile TEXT NOT NULL, -- Extraction profile used for this run.
+ scope_kind TEXT NOT NULL CHECK(scope_kind='full'), -- Supported publication scope.
+ status TEXT NOT NULL CHECK(status IN ('running','committed')), -- Transaction outcome.
+ extraction_fingerprint TEXT NOT NULL, -- Reader and effective extraction settings; empty means not reusable.
+ started_utc TEXT NOT NULL, -- Run start time in UTC.
+ committed_utc TEXT, -- Commit time in UTC; NULL until committed.
+ album_count INTEGER NOT NULL DEFAULT 0, -- Albums included in the committed snapshot.
+ file_count INTEGER NOT NULL DEFAULT 0 -- Files included in the committed snapshot.
 );
 CREATE TABLE albums (
  id INTEGER PRIMARY KEY, -- Internal key; use library_id and relative_path externally.
@@ -536,7 +440,11 @@ CREATE TABLE albums (
  relative_path TEXT NOT NULL, -- Album path relative to the library root; '/' separated.
  album_path TEXT NOT NULL, -- Source directory path retained for navigation.
  folder TEXT NOT NULL, -- Album directory leaf name; descriptive only.
- last_seen_scan_id TEXT NOT NULL, -- Import generation used to remove missing files within this album.
+ first_seen_run TEXT NOT NULL,
+ last_seen_run TEXT NOT NULL,
+ removed_run TEXT,
+ removed_reason TEXT,
+ excluded_by_config INTEGER NOT NULL DEFAULT 0 CHECK(excluded_by_config IN (0,1)),
  UNIQUE(library_id, relative_path)
 );
 CREATE TABLE files (
@@ -565,8 +473,12 @@ CREATE TABLE files (
  pcm_hash TEXT, -- Decoded-PCM hash; NULL means not computed.
  fingerprint TEXT, -- Optional acoustic fingerprint; NULL means not computed.
  scanned_utc TEXT NOT NULL, -- Time this record was imported, in UTC.
- last_seen_scan_id TEXT NOT NULL, -- Import generation used for per-album stale-file cleanup.
- record_json TEXT NOT NULL, -- Canonical schema-v2 JSON record for lossless round-trip.
+ first_seen_run TEXT NOT NULL,
+ last_seen_run TEXT NOT NULL,
+ removed_run TEXT,
+ removed_reason TEXT,
+ excluded_by_config INTEGER NOT NULL DEFAULT 0 CHECK(excluded_by_config IN (0,1)),
+ record_json TEXT NOT NULL, -- Canonical media record for lossless round-trip.
  UNIQUE(library_id, relative_path)
 );
 CREATE TABLE tags (
@@ -597,6 +509,7 @@ CREATE TABLE pictures (
  width INTEGER, -- Pixel width when exposed.
  height INTEGER, -- Pixel height when exposed.
  size_bytes INTEGER NOT NULL, -- Embedded image payload size; image bytes are not stored.
+ sha256 TEXT, -- SHA-256 of the embedded image payload; NULL for unavailable or linked artwork.
  PRIMARY KEY(file_id, ordinal)
 );
 CREATE TABLE chapters (
@@ -661,6 +574,11 @@ CREATE INDEX idx_tags_field_value ON tags(field, value); -- Search normalized ta
 CREATE INDEX idx_files_format ON files(format); -- Filter records by detected format.
 CREATE INDEX idx_files_sample_rate ON files(sample_rate_hz); -- Find mixed or uncommon sample rates.
 CREATE INDEX idx_findings_code ON findings(code, severity); -- Locate findings by code and impact.
+CREATE VIEW current_albums AS -- Albums not removed or excluded by the current configuration.
+ SELECT * FROM albums WHERE removed_run IS NULL AND excluded_by_config=0;
+CREATE VIEW current_files AS -- Files in current albums that are not removed or excluded.
+ SELECT f.* FROM files f JOIN current_albums a ON a.id=f.album_id
+ WHERE f.removed_run IS NULL AND f.excluded_by_config=0;
 CREATE VIEW v_tracks AS -- One row per file; tags remain fully available in tags.
  SELECT f.id, f.library_id, f.relative_path, f.format, f.size_bytes, f.duration_seconds,
         f.bit_rate_kbps, f.sample_rate_hz, f.channels, f.declared_bits_per_sample,
@@ -669,34 +587,44 @@ CREATE VIEW v_tracks AS -- One row per file; tags remain fully available in tags
         (SELECT value FROM tags WHERE file_id=f.id AND field='artists' ORDER BY ordinal LIMIT 1) AS artist,
         (SELECT value FROM tags WHERE file_id=f.id AND field='albumArtists' ORDER BY ordinal LIMIT 1) AS album_artist,
         f.decode_support, f.analysis_status
- FROM files f;
+ FROM current_files f;
 CREATE VIEW v_findings AS -- Findings joined to their file or album path.
  SELECT x.finding_id, x.code, x.severity, x.confidence, x.evidence,
         f.relative_path, a.relative_path AS album_relative_path
  FROM findings x
- LEFT JOIN files f ON f.id=x.file_id
- LEFT JOIN albums a ON a.id=x.album_id;
+ LEFT JOIN current_files f ON f.id=x.file_id
+ LEFT JOIN current_albums a ON a.id=x.album_id;
 CREATE VIEW v_albums AS -- Counts and technical ranges, not a quality score.
  SELECT a.id, a.library_id, a.relative_path, a.folder, COUNT(f.id) AS file_count,
         AVG(f.duration_seconds) AS average_duration_seconds,
         MIN(f.sample_rate_hz) AS minimum_sample_rate_hz,
         MAX(f.sample_rate_hz) AS maximum_sample_rate_hz
- FROM albums a LEFT JOIN files f ON f.album_id=a.id
+ FROM current_albums a LEFT JOIN current_files f ON f.album_id=a.id
  GROUP BY a.id, a.library_id, a.relative_path, a.folder;
+CREATE VIEW library_status AS -- Current library identity and latest full-run status.
+ SELECT l.library_uid,l.name,l.current_root,l.profile,l.scope_kind,l.lifecycle_state,l.generation,
+        r.run_id AS latest_full_run_id,r.status AS latest_full_run_status,r.committed_utc AS latest_full_run_utc,
+        r.album_count,r.file_count
+ FROM libraries l
+ LEFT JOIN catalog_runs r ON r.run_id=(
+   SELECT run_id FROM catalog_runs WHERE library_id=l.id AND scope_kind='full'
+   ORDER BY started_utc DESC,run_id DESC LIMIT 1
+ );
 )sql");
 
     addSchemaDocs(db);
     addEnumDocs(db);
     auto meta = prepare(db, "INSERT OR REPLACE INTO catalog_meta(key,value) VALUES (?,?);");
     const std::array<std::pair<std::string, std::string>, 4> metadata{{
-        {"schema_version", "2"},
+        {"schema_version", "3"},
         {"created_utc", utcNow()},
         {"sqlite_version", sqlite3_libversion()},
         {"ai_guide",
-            "Start with v_tracks for browsing and v_findings for issues. File identity is (library_id, relative_path). "
+            "Start with current_albums/current_files for current catalog state; raw tables retain soft-removed history. "
+            "Libraries have stable library_uid values independent of name and root. File identity is (library_id, relative_path). "
             "Tags are embedded claims; measurements are separately method-labelled. NULL means unknown or not computed, "
             "while decode_support/analysis_status='not_run' is not a clean result. Use raw_tags for source-scoped values "
-            "and record_json for the complete schema-v2 record. Example: SELECT relative_path FROM v_tracks "
+            "and record_json for the complete media record. Example: SELECT relative_path FROM v_tracks "
             "WHERE sample_rate_hz BETWEEN 88000 AND 96000; "
             "SELECT relative_path,code,evidence FROM v_findings WHERE severity='warning';"}
     }};
@@ -707,35 +635,103 @@ CREATE VIEW v_albums AS -- Counts and technical ranges, not a quality score.
     }
 }
 
-std::int64_t getLibraryId(sqlite3* db, const std::string& root)
+void requireUnchangedRoot(const fs::path& previous, const fs::path& current)
 {
-    auto insert = prepare(db,
-        "INSERT INTO libraries(root) VALUES (?) ON CONFLICT(root) DO NOTHING;");
-    bindText(db, insert.handle, 1, root);
+    if (!samePath(previous, current)) {
+        throw std::runtime_error("Catalog root changed from '" + pathUtf8(previous) + "' to '" +
+            pathUtf8(current) + "'. Use Manage catalogs to relink it, or assign a new library ID.");
+    }
+}
+
+void recordLibraryRoot(sqlite3* db, sqlite3_int64 libraryId, const std::string& root, const std::string& now)
+{
+    auto history = prepare(db, R"sql(
+INSERT INTO library_roots(library_id,root,first_used_utc,last_used_utc)
+VALUES(?,?,?,?)
+ON CONFLICT(library_id,root) DO UPDATE SET last_used_utc=excluded.last_used_utc;
+)sql");
+    checkSqlite(sqlite3_bind_int64(history.handle, 1, libraryId), db, "Binding library id");
+    bindText(db, history.handle, 2, root);
+    bindText(db, history.handle, 3, now);
+    bindText(db, history.handle, 4, now);
+    stepDone(db, history.handle, "Recording catalog library root");
+}
+
+std::int64_t getLibraryId(sqlite3* db, const CatalogLibraryOptions& options,
+    const std::string& root, const std::string& now)
+{
+    {
+        const auto current = CommonUtils::path_from_utf8(root);
+        auto otherRoots = prepare(db, "SELECT current_root FROM libraries WHERE library_uid<>?;");
+        bindText(db, otherRoots.handle, 1, options.libraryUid);
+        for (int result; (result = sqlite3_step(otherRoots.handle)) != SQLITE_DONE;) {
+            if (result != SQLITE_ROW) checkSqlite(result, db, "Checking registered library roots");
+            const auto* path = reinterpret_cast<const char*>(sqlite3_column_text(otherRoots.handle, 0));
+            if (!path || !*path) throw std::runtime_error("A registered catalog has no source root.");
+            const auto other = fs::weakly_canonical(CommonUtils::path_from_utf8(path));
+            if (isSameOrChildPath(other, current) || isSameOrChildPath(current, other)) {
+                throw std::runtime_error("Source root overlaps a registered catalog: '" + std::string(path) + "'.");
+            }
+        }
+    }
+    {
+        auto existing = prepare(db, "SELECT current_root,generation FROM libraries WHERE library_uid=?;");
+        bindText(db, existing.handle, 1, options.libraryUid);
+        const int result = sqlite3_step(existing.handle);
+        std::uint64_t generation = 0;
+        if (result == SQLITE_ROW) {
+            requireUnchangedRoot(CommonUtils::path_from_utf8(
+                reinterpret_cast<const char*>(sqlite3_column_text(existing.handle, 0))),
+                CommonUtils::path_from_utf8(root));
+            generation = static_cast<std::uint64_t>(sqlite3_column_int64(existing.handle, 1));
+        }
+        else if (result != SQLITE_DONE) checkSqlite(result, db, "Checking committed library root");
+        if (options.expectedGeneration && generation != *options.expectedGeneration) {
+            throw std::runtime_error("The catalog changed since this scan or preview began. Start a new catalog run.");
+        }
+    }
+    auto insert = prepare(db, R"sql(
+INSERT INTO libraries(library_uid,name,current_root,profile,scope_kind,created_utc,updated_utc)
+VALUES(?,?,?,?,?,?,?)
+ON CONFLICT(library_uid) DO UPDATE SET
+ name=excluded.name,profile=excluded.profile,
+ scope_kind=excluded.scope_kind,lifecycle_state='active',updated_utc=excluded.updated_utc;
+)sql");
+    bindText(db, insert.handle, 1, options.libraryUid);
+    bindText(db, insert.handle, 2, options.name);
+    bindText(db, insert.handle, 3, root);
+    bindText(db, insert.handle, 4, options.profile);
+    bindText(db, insert.handle, 5, options.scope);
+    bindText(db, insert.handle, 6, now);
+    bindText(db, insert.handle, 7, now);
     stepDone(db, insert.handle, "Registering catalog library");
-    auto query = prepare(db, "SELECT id FROM libraries WHERE root=?;");
-    bindText(db, query.handle, 1, root);
+    auto query = prepare(db, "SELECT id FROM libraries WHERE library_uid=?;");
+    bindText(db, query.handle, 1, options.libraryUid);
     if (sqlite3_step(query.handle) != SQLITE_ROW) {
         throw std::runtime_error("Could not retrieve catalog library id.");
     }
-    return sqlite3_column_int64(query.handle, 0);
+    const auto libraryId = sqlite3_column_int64(query.handle, 0);
+    recordLibraryRoot(db, libraryId, root, now);
+    return libraryId;
 }
 
 std::int64_t getAlbumId(sqlite3* db, std::int64_t libraryId,
     const std::string& relativePath, const std::string& absolutePath,
-    const std::string& folder, const std::string& scanId)
+    const std::string& folder, const std::string& runId)
 {
     auto insert = prepare(db, R"sql(
-INSERT INTO albums(library_id,relative_path,album_path,folder,last_seen_scan_id)
-VALUES(?,?,?,?,?)
+INSERT INTO albums(library_id,relative_path,album_path,folder,first_seen_run,last_seen_run)
+VALUES(?,?,?,?,?,?)
 ON CONFLICT(library_id,relative_path) DO UPDATE SET
- album_path=excluded.album_path, folder=excluded.folder, last_seen_scan_id=excluded.last_seen_scan_id;
+ album_path=excluded.album_path,folder=excluded.folder,last_seen_run=excluded.last_seen_run,
+ removed_run=NULL,removed_reason=NULL,excluded_by_config=0;
 )sql");
     checkSqlite(sqlite3_bind_int64(insert.handle, 1, libraryId), db, "Binding library id");
     bindText(db, insert.handle, 2, relativePath);
     bindText(db, insert.handle, 3, absolutePath);
     bindText(db, insert.handle, 4, folder);
-    bindText(db, insert.handle, 5, scanId);
+    bindText(db, insert.handle, 5, runId);
+    bindText(db, insert.handle, 6, runId);
     stepDone(db, insert.handle, "Upserting catalog album");
     auto query = prepare(db, "SELECT id FROM albums WHERE library_id=? AND relative_path=?;");
     checkSqlite(sqlite3_bind_int64(query.handle, 1, libraryId), db, "Binding library id");
@@ -758,33 +754,17 @@ std::int64_t findFileId(sqlite3* db, std::int64_t libraryId, const std::string& 
     return sqlite3_column_int64(query.handle, 0);
 }
 
-std::optional<std::string> existingRecordJson(sqlite3* db, std::int64_t libraryId,
-    const std::string& path)
-{
-    auto query = prepare(db,
-        "SELECT record_json FROM files WHERE library_id=? AND relative_path=?;");
-    checkSqlite(sqlite3_bind_int64(query.handle, 1, libraryId), db, "Binding library id");
-    bindText(db, query.handle, 2, path);
-    const int result = sqlite3_step(query.handle);
-    if (result == SQLITE_DONE) return std::nullopt;
-    if (result != SQLITE_ROW) checkSqlite(result, db, "Reading existing catalog record");
-    const auto* text = sqlite3_column_text(query.handle, 0);
-    if (text == nullptr) throw std::runtime_error("Existing catalog record is NULL.");
-    const int length = sqlite3_column_bytes(query.handle, 0);
-    return std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(length));
-}
-
 void insertRecord(sqlite3* db, std::int64_t libraryId, std::int64_t albumId,
     const std::string& relativePath, const MediaRecord& record,
-    const std::string& recordJson, const std::string& scanId, const std::string& scannedUtc)
+    const std::string& recordJson, const std::string& runId, const std::string& scannedUtc)
 {
     auto upsert = prepare(db, R"sql(
 INSERT INTO files(
  library_id,album_id,relative_path,format,size_bytes,modified_utc,duration_seconds,bit_rate_kbps,
  sample_rate_hz,channels,declared_bits_per_sample,total_samples,flac_md5,tag_vendor,support_tags,
  native_inventory_support,decode_support,chapter_support,analysis_status,scan_tier,sha256,pcm_hash,scanned_utc,
- last_seen_scan_id,record_json)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ first_seen_run,last_seen_run,removed_run,removed_reason,excluded_by_config,record_json)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(library_id,relative_path) DO UPDATE SET
  album_id=excluded.album_id,format=excluded.format,size_bytes=excluded.size_bytes,
  modified_utc=excluded.modified_utc,duration_seconds=excluded.duration_seconds,
@@ -795,7 +775,8 @@ ON CONFLICT(library_id,relative_path) DO UPDATE SET
  decode_support=excluded.decode_support,chapter_support=excluded.chapter_support,
  analysis_status=excluded.analysis_status,scan_tier=excluded.scan_tier,
  sha256=excluded.sha256,pcm_hash=excluded.pcm_hash,scanned_utc=excluded.scanned_utc,
- last_seen_scan_id=excluded.last_seen_scan_id,record_json=excluded.record_json;
+ last_seen_run=excluded.last_seen_run,removed_run=NULL,removed_reason=NULL,
+ excluded_by_config=0,record_json=excluded.record_json;
 )sql");
     checkSqlite(sqlite3_bind_int64(upsert.handle, 1, libraryId), db, "Binding library id");
     checkSqlite(sqlite3_bind_int64(upsert.handle, 2, albumId), db, "Binding album id");
@@ -821,8 +802,12 @@ ON CONFLICT(library_id,relative_path) DO UPDATE SET
     bindOptionalText(db, upsert.handle, 21, record.integrity.fileSha256);
     bindOptionalText(db, upsert.handle, 22, record.integrity.pcmSha256);
     bindText(db, upsert.handle, 23, scannedUtc);
-    bindText(db, upsert.handle, 24, scanId);
-    bindText(db, upsert.handle, 25, recordJson);
+    bindText(db, upsert.handle, 24, runId);
+    bindText(db, upsert.handle, 25, runId);
+    checkSqlite(sqlite3_bind_null(upsert.handle, 26), db, "Binding NULL removed run");
+    checkSqlite(sqlite3_bind_null(upsert.handle, 27), db, "Binding NULL removal reason");
+    checkSqlite(sqlite3_bind_int(upsert.handle, 28, 0), db, "Binding catalog exclusion state");
+    bindText(db, upsert.handle, 29, recordJson);
     stepDone(db, upsert.handle, "Upserting catalog file");
 
     const std::int64_t fileId = findFileId(db, libraryId, relativePath);
@@ -868,8 +853,8 @@ VALUES(?,?,?,?,?,?,?,?,?);
     }
 
     auto picture = prepare(db, R"sql(
-INSERT INTO pictures(file_id,ordinal,picture_type,mime,description,width,height,size_bytes)
-VALUES(?,?,?,?,?,?,?,?);
+INSERT INTO pictures(file_id,ordinal,picture_type,mime,description,width,height,size_bytes,sha256)
+VALUES(?,?,?,?,?,?,?,?,?);
 )sql");
     for (std::size_t ordinal = 0; ordinal < record.pictures.size(); ++ordinal) {
         const auto& item = record.pictures[ordinal];
@@ -883,6 +868,7 @@ VALUES(?,?,?,?,?,?,?,?);
         bindOptionalInteger(db, picture.handle, 7, item.height);
         checkSqlite(sqlite3_bind_int64(picture.handle, 8,
             static_cast<sqlite3_int64>(item.sizeBytes)), db, "Binding picture size");
+        bindOptionalText(db, picture.handle, 9, item.sha256);
         stepDone(db, picture.handle, "Inserting picture descriptor");
     }
 
@@ -949,36 +935,31 @@ void validateSchema(sqlite3* db)
 {
     const auto version = pragmaInteger(db, "PRAGMA user_version;");
     if (version == 2) {
+        throw std::runtime_error("Refusing a schema-v2 catalog; prototype databases are not migrated or imported.");
+    }
+    if (version == 3) {
         static constexpr std::array requiredTables{
-            "libraries", "albums", "files", "tags", "raw_tags", "pictures",
-            "chapters", "chapter_tags", "measurements", "findings", "schema_docs",
-            "enum_docs", "catalog_meta"
+            "libraries", "library_roots", "catalog_runs", "albums", "files", "tags",
+            "raw_tags", "pictures", "chapters", "chapter_tags", "measurements", "findings",
+            "schema_docs", "enum_docs", "catalog_meta"
         };
-        static constexpr std::array requiredViews{ "v_tracks", "v_findings", "v_albums" };
-        Database reference;
-        checkSqlite(sqlite3_open(":memory:", &reference.handle), reference.handle,
-            "Creating schema reference");
-        createSchema(reference.handle);
-        const auto definition = [](sqlite3* database, const char* type, const char* name) {
-            auto statement = prepare(database,
-                "SELECT sql FROM sqlite_schema WHERE type=? AND name=?;");
-            bindText(database, statement.handle, 1, type);
-            bindText(database, statement.handle, 2, name);
-            const int result = sqlite3_step(statement.handle);
-            if (result == SQLITE_DONE) return std::string{};
-            if (result != SQLITE_ROW) checkSqlite(result, database, "Validating schema definition");
-            const auto* text = sqlite3_column_text(statement.handle, 0);
-            return text ? std::string(reinterpret_cast<const char*>(text)) : std::string{};
+        static constexpr std::array requiredViews{
+            "current_albums", "current_files", "v_tracks", "v_findings", "v_albums", "library_status"
         };
-        const auto checkObject = [&](const char* type, const char* name) {
-            if (!hasObject(db, type, name) ||
-                definition(db, type, name) != definition(reference.handle, type, name)) {
-                throw std::runtime_error(
-                    std::string("The catalog-v2.sqlite file has an incompatible ") + type + ": " + name);
+        for (const char* table : requiredTables) {
+            if (!hasObject(db, "table", table)) {
+                throw std::runtime_error(std::string("The schema-v3 catalog is missing table '") + table + "'.");
             }
-        };
-        for (const char* table : requiredTables) checkObject("table", table);
-        for (const char* view : requiredViews) checkObject("view", view);
+        }
+        for (const char* view : requiredViews) {
+            if (!hasObject(db, "view", view)) {
+                throw std::runtime_error(std::string("The schema-v3 catalog is missing view '") + view + "'.");
+            }
+        }
+        if (pragmaInteger(db, "SELECT COUNT(*) FROM pragma_table_info('pictures') WHERE name='sha256';") != 1 ||
+            pragmaInteger(db, "SELECT COUNT(*) FROM pragma_table_info('catalog_runs') WHERE name='extraction_fingerprint';") != 1) {
+            throw std::runtime_error("Refusing an intermediate schema-v3 catalog without the current extraction columns.");
+        }
         return;
     }
     if (version != 0) {
@@ -988,12 +969,12 @@ void validateSchema(sqlite3* db)
         "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%';");
     if (userTables != 0) {
         throw std::runtime_error(
-            "Refusing an existing database without catalog schema v2; it was not modified.");
+            "Refusing an existing database without catalog schema v3; it was not modified.");
     }
     execute(db, "BEGIN IMMEDIATE;");
     try {
         createSchema(db);
-        execute(db, "PRAGMA user_version=2;");
+        execute(db, "PRAGMA user_version=3;");
         execute(db, "COMMIT;");
     }
     catch (...) {
@@ -1004,217 +985,1009 @@ void validateSchema(sqlite3* db)
 
 bool isSafeRelative(const std::filesystem::path& path)
 {
-    if (path.empty() || path.is_absolute() || path.has_root_name()) return false;
+    if (path.empty() || path == "." || path.is_absolute() || path.has_root_name()) return false;
     for (const auto& component : path) {
         if (component == "..") return false;
     }
     return true;
 }
 
+fs::path requireReachableLibraryRoot(const fs::path& libraryRoot)
+{
+    std::error_code ec;
+    const auto canonicalRoot = fs::canonical(libraryRoot, ec);
+    if (ec || !fs::is_directory(canonicalRoot)) {
+        throw std::runtime_error("The complete library root is not an accessible directory.");
+    }
+    fs::directory_iterator entry(canonicalRoot, ec);
+    if (ec) {
+        throw std::runtime_error("The complete library root cannot be listed: " + ec.message());
+    }
+    const fs::directory_iterator end;
+    while (entry != end) {
+        entry.increment(ec);
+        if (ec) {
+            throw std::runtime_error("The complete library root cannot be listed: " + ec.message());
+        }
+    }
+    return canonicalRoot;
+}
+
+using CatalogRecordIndex = std::map<std::string, const MediaRecord*>;
+
+CatalogRecordIndex indexInputRecords(const DirectoryContentEntryList& albums,
+    const fs::path& canonicalLibraryRoot)
+{
+    std::set<std::string> seenAlbums;
+    CatalogRecordIndex seenFiles;
+    std::error_code ec;
+    for (const auto& album : albums) {
+        if (album.fragmentIndex || album.fragmentCount || album.fragmentSet) {
+            throw std::runtime_error("Catalog publication requires complete reassembled albums.");
+        }
+        const auto canonicalAlbumPath = fs::weakly_canonical(album.path.path(), ec);
+        const bool rootAlbum = !ec && samePath(canonicalAlbumPath, canonicalLibraryRoot);
+        if (ec || (!rootAlbum && !isSameOrChildPath(canonicalAlbumPath, canonicalLibraryRoot))) {
+            throw std::runtime_error("An album is outside the configured library root.");
+        }
+        const auto albumRelative = rootAlbum ? fs::path(".") :
+            canonicalAlbumPath.lexically_relative(canonicalLibraryRoot);
+        if (albumRelative != "." && !isSafeRelative(albumRelative)) {
+            throw std::runtime_error("An album path is not a safe library-relative path.");
+        }
+        if (!seenAlbums.insert(pathString(albumRelative)).second) {
+            throw std::runtime_error("The complete catalog input contains a duplicate album path.");
+        }
+        for (const auto& track : album.trackList) {
+            if (!track.catalogRecord) {
+                throw std::runtime_error(
+                    "Catalog publication requires a complete extracted media record for every track.");
+            }
+            if (track.libraryRoot) {
+                const auto trackRoot = fs::weakly_canonical(*track.libraryRoot, ec);
+                if (ec || !samePath(trackRoot, canonicalLibraryRoot)) {
+                    throw std::runtime_error("An extracted track belongs to a different library root.");
+                }
+            }
+            const auto fileRelative = (albumRelative /
+                CommonUtils::path_from_utf8(track.catalogRecord->relativePath)).lexically_normal();
+            if (track.catalogRecord->relativePath.empty() || !isSafeRelative(fileRelative) ||
+                fileRelative == albumRelative) {
+                throw std::runtime_error("A catalog file path is not a safe library-relative path.");
+            }
+            if (!seenFiles.emplace(pathString(fileRelative), &*track.catalogRecord).second) {
+                throw std::runtime_error("The complete catalog input contains a duplicate file path.");
+            }
+        }
+    }
+    return seenFiles;
+}
+
+struct CatalogReconciliation
+{
+    CatalogRemovalPreview preview;
+    std::vector<std::pair<std::string, bool>> unseenFiles;
+};
+
+CatalogReconciliation measureRemovals(sqlite3* database, sqlite3_int64 libraryId,
+    const CatalogRecordIndex& inputFilePaths, const fs::path& root)
+{
+    CatalogReconciliation reconciliation;
+    auto query = prepare(database,
+        "SELECT relative_path, excluded_by_config FROM files WHERE library_id=? AND removed_run IS NULL;");
+    checkSqlite(sqlite3_bind_int64(query.handle, 1, libraryId), database,
+        "Binding library id for reconciliation preview");
+    for (;;) {
+        const int result = sqlite3_step(query.handle);
+        if (result == SQLITE_DONE) break;
+        if (result != SQLITE_ROW) {
+            checkSqlite(result, database, "Reading current catalog files for reconciliation");
+        }
+        const auto* path = sqlite3_column_text(query.handle, 0);
+        if (path == nullptr) {
+            throw std::runtime_error("The catalog contains a current file without a relative path.");
+        }
+        const auto* file = reinterpret_cast<const char*>(path);
+        const bool wasIncluded = sqlite3_column_int(query.handle, 1) == 0;
+        if (wasIncluded) ++reconciliation.preview.presentFiles;
+        if (inputFilePaths.contains(file)) continue;
+        const auto relative = CommonUtils::path_from_utf8(file);
+        if (!isSafeRelative(relative)) {
+            throw std::runtime_error("Unsafe file path in catalog reconciliation.");
+        }
+        auto current = root;
+        bool absent = false;
+        for (const auto& part : relative) {
+            current /= part;
+            std::error_code error;
+            const auto status = fs::symlink_status(current, error);
+            if (error == std::errc::no_such_file_or_directory ||
+                (!error && status.type() == fs::file_type::not_found)) {
+                absent = true;
+                break;
+            }
+            if (error || PlatformUtils::IsLinkOrReparsePoint(current)) {
+                throw std::runtime_error("Cannot verify catalog removal for '" + pathUtf8(current) + "'.");
+            }
+            if (!fs::is_directory(status)) break;
+        }
+        reconciliation.unseenFiles.emplace_back(file, absent);
+        if (absent) {
+            if (!wasIncluded) ++reconciliation.preview.presentFiles;
+            ++reconciliation.preview.filesToRemove;
+        }
+    }
+    return reconciliation;
+}
+
 }
 
 bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
-    const std::filesystem::path& databasePath,
-    const std::optional<std::filesystem::path>& requestedLibraryRoot)
+    const CatalogLibraryOptions& library, const std::filesystem::path& databasePath,
+    bool allowMassRemoval)
 {
-    if (albums.empty()) {
-        spdlog::error("Cannot import an empty catalog into SQLite.");
-        return false;
-    }
     try {
-        RunLogging::PhaseProgress validation("Database input validation", albums.size(),
-            "albums validated", "", "catalog.validation");
-        std::optional<std::filesystem::path> recordLibraryRoot;
-        for (const auto& album : albums) {
-            if (album.fragmentIndex || album.fragmentCount || album.fragmentSet) {
-                throw std::runtime_error("Database import requires complete reassembled albums.");
-            }
-            for (const auto& track : album.trackList) {
-                if (!track.catalogRecord || !track.libraryRoot) {
-                    throw std::runtime_error(
-                        "Database import requires schema-v2 catalog JSON with Library Root; rescan the library first.");
-                }
-                const auto trackRoot = std::filesystem::absolute(*track.libraryRoot).lexically_normal();
-                if (!recordLibraryRoot) {
-                    recordLibraryRoot = trackRoot;
-                }
-                else if (*recordLibraryRoot != trackRoot) {
-                    throw std::runtime_error("JSON batches contain more than one source library root.");
-                }
-            }
-            validation.Advance();
+        if (library.libraryUid.empty() || library.name.empty() ||
+            library.currentRoot.empty() || library.profile.empty() || library.scope != "full") {
+            throw std::runtime_error("A stable library UID, name, root, profile and full scope are required.");
         }
-        if (!recordLibraryRoot) {
-            throw std::runtime_error("Could not determine catalog library root from JSON.");
-        }
-        const auto libraryRoot = *recordLibraryRoot;
-        validation.Finish();
-        if (requestedLibraryRoot &&
-            std::filesystem::absolute(*requestedLibraryRoot).lexically_normal() != libraryRoot) {
-            throw std::runtime_error("Configured library root does not match the root recorded in JSON.");
-        }
+
+        const auto canonicalLibraryRoot = requireReachableLibraryRoot(library.currentRoot);
+        const auto inputFilePaths = indexInputRecords(albums, canonicalLibraryRoot);
         std::error_code ec;
-        const auto canonicalLibraryRoot = std::filesystem::weakly_canonical(libraryRoot, ec);
-        if (ec) throw std::runtime_error("Cannot resolve source library root: " + ec.message());
-        const auto canonicalDatabase = std::filesystem::weakly_canonical(databasePath, ec);
-        if (ec) throw std::runtime_error("Cannot resolve database destination: " + ec.message());
-        if (isSameOrChildPath(canonicalDatabase, canonicalLibraryRoot)) {
-            throw std::runtime_error("Database destination must not be inside the source library.");
-        }
-        const auto absoluteDatabase = std::filesystem::absolute(databasePath, ec).lexically_normal();
+
+        const auto absoluteDatabase = fs::absolute(databasePath, ec).lexically_normal();
         if (ec || absoluteDatabase.filename().empty()) {
             throw std::runtime_error("Cannot resolve database destination: " +
                 (ec ? ec.message() : std::string("missing file name")));
         }
-        const auto databaseName = absoluteDatabase.filename();
+        const auto canonicalDatabase = fs::weakly_canonical(absoluteDatabase, ec);
+        if (ec) throw std::runtime_error("Cannot resolve database destination: " + ec.message());
+        if (isSameOrChildPath(canonicalDatabase, canonicalLibraryRoot)) {
+            throw std::runtime_error("Database destination must not be inside the source library.");
+        }
+        std::string storageError;
+        if (!PlatformUtils::IsLocalCatalogStorage(absoluteDatabase,
+                library.storageKind, storageError)) {
+            throw std::runtime_error(storageError);
+        }
+
         const auto databaseParent = absoluteDatabase.parent_path();
         PlatformUtils::ScopedCurrentDirectory outputDirectory;
-        if (!outputDirectory.EnterValidatedDirectory(databaseParent, libraryRoot, true)) {
+        if (!outputDirectory.EnterValidatedDirectory(databaseParent, canonicalLibraryRoot, true)) {
             throw std::runtime_error("Cannot safely enter the database output directory.");
         }
-        auto staging = makeStagingDirectory(libraryRoot);
-        const auto outputDatabasePath = outputDirectory.ResolvePath(databaseName);
-        std::size_t totalTracks = 0;
-        for (const auto& album : albums) totalTracks += album.trackList.size();
-        RunLogging::PhaseProgress records("Database staging", totalTracks,
-            "records processed", "", "database.records");
-        std::optional<RunLogging::PhaseProgress> publication;
-        const auto stagedDatabase = copyExistingDatabaseState(
-            outputDatabasePath, databaseName, staging.path);
-        const std::string libraryRootUtf8 = pathUtf8(libraryRoot);
-        const auto importIntoStagingDatabase = [&] {
+        const auto outputDatabasePath = outputDirectory.ResolvePath(absoluteDatabase.filename());
+        if (!outputDirectory.IsAnchored(databaseParent)) {
+            throw std::runtime_error("Database output directory changed before import.");
+        }
+
         Database database;
+        const auto databasePathUtf8 = pathUtf8(outputDatabasePath);
 #ifdef _WIN32
-        const auto databasePathUtf8 = pathUtf8(stagedDatabase);
         const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "win32-longpath");
 #else
-        const auto databasePathUtf8 = pathUtf8(stagedDatabase);
-        const int openResult = sqlite3_open(databasePathUtf8.c_str(), &database.handle);
+        const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
 #endif
-        checkSqlite(openResult, database.handle, "Opening catalog database");
+        checkSqlite(openResult, database.handle, "Opening shared catalog database");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle,
+            "Setting catalog database busy timeout");
         execute(database.handle, "PRAGMA foreign_keys=ON;");
         validateSchema(database.handle);
         execute(database.handle, "PRAGMA journal_mode=WAL;");
+        execute(database.handle, "PRAGMA synchronous=FULL;");
+
+        std::size_t totalTracks = 0;
+        for (const auto& album : albums) totalTracks += album.trackList.size();
+        RunLogging::PhaseProgress records("Database publication", totalTracks,
+            "records processed", "", "database.records");
 
         execute(database.handle, "BEGIN IMMEDIATE;");
         try {
-            const auto scanId = newScanId();
-            const auto scannedUtc = utcNow();
-            const auto libraryId = getLibraryId(database.handle, libraryRootUtf8);
-            std::vector<std::int64_t> seenAlbums;
+            const auto runId = library.publicationId.empty() ? newScanId() : library.publicationId;
+            const auto startedUtc = utcNow();
+            const auto libraryRootUtf8 = pathUtf8(canonicalLibraryRoot);
+            if (!library.publicationId.empty()) {
+                auto previous = prepare(database.handle, R"sql(
+SELECT l.library_uid,l.current_root,l.generation,r.profile,r.extraction_fingerprint,r.status
+FROM catalog_runs r JOIN libraries l ON l.id=r.library_id WHERE r.run_id=?;
+)sql");
+                bindText(database.handle, previous.handle, 1, runId);
+                const int step = sqlite3_step(previous.handle);
+                if (step == SQLITE_ROW) {
+                    const auto matches = [&](int column, std::string_view expected) {
+                        const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(previous.handle, column));
+                        return value && expected == value;
+                    };
+                    if (!library.expectedGeneration ||
+                        static_cast<std::uint64_t>(sqlite3_column_int64(previous.handle, 2)) != *library.expectedGeneration + 1 ||
+                        !matches(0, library.libraryUid) || !matches(1, libraryRootUtf8) ||
+                        !matches(3, library.profile) || !matches(4, library.extractionFingerprint) ||
+                        !matches(5, "committed")) {
+                        throw std::runtime_error("The existing publication cannot be replayed against this catalog.");
+                    }
+                    previous = Statement{};
+                    {
+                        auto recordsQuery = prepare(database.handle,
+                            "SELECT relative_path,record_json FROM files WHERE last_seen_run=? AND removed_run IS NULL;");
+                        bindText(database.handle, recordsQuery.handle, 1, runId);
+                        std::size_t matched = 0;
+                        const auto changed = [] {
+                            throw std::runtime_error("Extraction differs from the committed run; no exports were replaced.");
+                        };
+                        for (int row; (row = sqlite3_step(recordsQuery.handle)) != SQLITE_DONE;) {
+                            if (row != SQLITE_ROW) checkSqlite(row, database.handle, "Reading replayed catalog records");
+                            const auto* path = reinterpret_cast<const char*>(sqlite3_column_text(recordsQuery.handle, 0));
+                            const auto* json = reinterpret_cast<const char*>(sqlite3_column_text(recordsQuery.handle, 1));
+                            const auto found = path ? inputFilePaths.find(path) : inputFilePaths.end();
+                            if (!json || found == inputFilePaths.end() ||
+                                SerializeMediaRecord(*found->second) != json) changed();
+                            ++matched;
+                        }
+                        if (matched != inputFilePaths.size()) changed();
+                    }
+                    execute(database.handle, "COMMIT;");
+                    records.Finish();
+                    checkSqlite(database.Close(), database.handle, "Closing replayed catalog publication");
+                    spdlog::info("Catalog run '{}' was already committed.", runId);
+                    return true;
+                }
+                if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Checking catalog publication ID");
+            }
+            const auto libraryId = getLibraryId(database.handle, library, libraryRootUtf8, startedUtc);
+            const auto reconciliation = measureRemovals(database.handle, libraryId, inputFilePaths, canonicalLibraryRoot);
+            const auto& removalPreview = reconciliation.preview;
+            if (removalPreview.RequiresMassRemovalApproval() && !allowMassRemoval) {
+                throw std::runtime_error(std::format(
+                    "The complete scan would remove {} of {} currently present files; "
+                    "explicit allowMassRemoval authorization is required.",
+                    removalPreview.filesToRemove, removalPreview.presentFiles));
+            }
+
+            auto createRun = prepare(database.handle, R"sql(
+INSERT INTO catalog_runs(run_id,library_id,profile,scope_kind,status,started_utc,extraction_fingerprint)
+VALUES(?,?,?,'full','running',?,?);
+)sql");
+            bindText(database.handle, createRun.handle, 1, runId);
+            checkSqlite(sqlite3_bind_int64(createRun.handle, 2, libraryId),
+                database.handle, "Binding library id");
+            bindText(database.handle, createRun.handle, 3, library.profile);
+            bindText(database.handle, createRun.handle, 4, startedUtc);
+            bindText(database.handle, createRun.handle, 5, library.extractionFingerprint);
+            stepDone(database.handle, createRun.handle, "Starting full catalog run");
+            createRun = Statement{};
+
+            std::set<std::string> seenAlbums;
+            const auto& seenFiles = inputFilePaths;
             for (const auto& album : albums) {
                 const auto albumPath = album.path.path().lexically_normal();
-                const auto albumRelative = albumPath.lexically_relative(libraryRoot);
-                if (!isSafeRelative(albumRelative)) {
+                const auto canonicalAlbumPath = fs::weakly_canonical(albumPath, ec);
+                const bool rootAlbum = !ec && samePath(canonicalAlbumPath, canonicalLibraryRoot);
+                if (ec || (!rootAlbum && !isSameOrChildPath(canonicalAlbumPath, canonicalLibraryRoot))) {
                     throw std::runtime_error("An album is outside the configured library root.");
                 }
+                const auto albumRelative = rootAlbum ? fs::path(".") :
+                    canonicalAlbumPath.lexically_relative(canonicalLibraryRoot);
+                if (albumRelative != "." && !isSafeRelative(albumRelative)) {
+                    throw std::runtime_error("An album path is not a safe library-relative path.");
+                }
                 const auto albumRelativeUtf8 = pathString(albumRelative);
-                const auto albumPathUtf8 = pathUtf8(albumPath);
-                const auto folderUtf8 = pathUtf8(albumPath.filename());
+                if (!seenAlbums.insert(albumRelativeUtf8).second) {
+                    throw std::runtime_error("The complete catalog input contains a duplicate album path.");
+                }
+                const auto albumPathUtf8 = pathUtf8(canonicalAlbumPath);
+                const auto folderUtf8 = pathUtf8(canonicalAlbumPath.filename());
                 const auto albumId = getAlbumId(database.handle, libraryId, albumRelativeUtf8,
-                    albumPathUtf8, folderUtf8, scanId);
-                seenAlbums.push_back(albumId);
+                    albumPathUtf8, folderUtf8, runId);
 
                 for (const auto& track : album.trackList) {
                     const auto& record = *track.catalogRecord;
-                    auto fileRelative = albumRelative / CommonUtils::path_from_utf8(record.relativePath);
-                    fileRelative = fileRelative.lexically_normal();
-                    if (!isSafeRelative(fileRelative)) {
+                    auto fileRelative = (albumRelative /
+                        CommonUtils::path_from_utf8(record.relativePath)).lexically_normal();
+                    if (record.relativePath.empty() || !isSafeRelative(fileRelative) ||
+                        fileRelative == albumRelative) {
                         throw std::runtime_error("A catalog file path is not a safe library-relative path.");
                     }
                     const auto fileRelativeUtf8 = pathString(fileRelative);
-                    records.SetItem({ fileRelativeUtf8, "Writing staged records",
+                    records.SetItem({ fileRelativeUtf8, "Publishing complete library records",
                         std::nullopt, std::nullopt, std::nullopt });
-                    const auto recordJson = SerializeMediaRecord(record);
-                    if (existingRecordJson(database.handle, libraryId, fileRelativeUtf8) == recordJson) {
-                        auto markSeen = prepare(database.handle,
-                            "UPDATE files SET album_id=?,last_seen_scan_id=? "
-                            "WHERE library_id=? AND relative_path=?;");
-                        checkSqlite(sqlite3_bind_int64(markSeen.handle, 1, albumId),
-                            database.handle, "Binding album id");
-                        bindText(database.handle, markSeen.handle, 2, scanId);
-                        checkSqlite(sqlite3_bind_int64(markSeen.handle, 3, libraryId),
-                            database.handle, "Binding library id");
-                        bindText(database.handle, markSeen.handle, 4, fileRelativeUtf8);
-                        stepDone(database.handle, markSeen.handle, "Marking unchanged catalog file");
-                        records.Advance();
-                        continue;
-                    }
                     insertRecord(database.handle, libraryId, albumId, fileRelativeUtf8,
-                        record, recordJson, scanId, scannedUtc);
+                        record, SerializeMediaRecord(record), runId, startedUtc);
                     records.Advance();
                 }
-
-                auto removeMissing = prepare(database.handle,
-                    "DELETE FROM files WHERE album_id=? AND last_seen_scan_id<>?;");
-                checkSqlite(sqlite3_bind_int64(removeMissing.handle, 1, albumId),
-                    database.handle, "Binding album id");
-                bindText(database.handle, removeMissing.handle, 2, scanId);
-                stepDone(database.handle, removeMissing.handle, "Removing missing album files");
             }
+
+            auto updateUnseenFile = prepare(database.handle, R"sql(
+UPDATE files SET removed_run=CASE WHEN ?1 THEN ?2 END,
+                 removed_reason=CASE WHEN ?1 THEN 'not_found' END, excluded_by_config=NOT ?1
+WHERE library_id=?3 AND relative_path=?4;
+)sql");
+            for (const auto& [path, absent] : reconciliation.unseenFiles) {
+                checkSqlite(sqlite3_bind_int(updateUnseenFile.handle, 1, absent),
+                    database.handle, "Binding absence evidence");
+                bindText(database.handle, updateUnseenFile.handle, 2, runId);
+                checkSqlite(sqlite3_bind_int64(updateUnseenFile.handle, 3, libraryId),
+                    database.handle, "Binding library id");
+                bindText(database.handle, updateUnseenFile.handle, 4, path);
+                stepDone(database.handle, updateUnseenFile.handle, "Reconciling an unseen catalog file");
+                checkSqlite(sqlite3_reset(updateUnseenFile.handle), database.handle, "Resetting catalog reconciliation");
+            }
+            updateUnseenFile = Statement{};
+
+            auto removeMissingAlbums = prepare(database.handle, R"sql(
+UPDATE albums AS a
+SET excluded_by_config=EXISTS(SELECT 1 FROM files f WHERE f.album_id=a.id AND f.removed_run IS NULL),
+    removed_run=CASE WHEN NOT EXISTS(SELECT 1 FROM files f WHERE f.album_id=a.id AND f.removed_run IS NULL) THEN ?1 END,
+    removed_reason=CASE WHEN NOT EXISTS(SELECT 1 FROM files f WHERE f.album_id=a.id AND f.removed_run IS NULL) THEN 'not_found' END
+WHERE library_id=?2 AND last_seen_run<>?1 AND removed_run IS NULL;
+)sql");
+            bindText(database.handle, removeMissingAlbums.handle, 1, runId);
+            checkSqlite(sqlite3_bind_int64(removeMissingAlbums.handle, 2, libraryId),
+                database.handle, "Binding library id");
+            stepDone(database.handle, removeMissingAlbums.handle, "Soft-removing absent catalog albums");
+            removeMissingAlbums = Statement{};
+
+            auto finishRun = prepare(database.handle, R"sql(
+UPDATE catalog_runs SET status='committed',committed_utc=?,album_count=?,file_count=?
+WHERE run_id=?;
+)sql");
+            bindText(database.handle, finishRun.handle, 1, utcNow());
+            checkSqlite(sqlite3_bind_int64(finishRun.handle, 2,
+                static_cast<sqlite3_int64>(seenAlbums.size())), database.handle, "Binding album count");
+            checkSqlite(sqlite3_bind_int64(finishRun.handle, 3,
+                static_cast<sqlite3_int64>(seenFiles.size())), database.handle, "Binding file count");
+            bindText(database.handle, finishRun.handle, 4, runId);
+            stepDone(database.handle, finishRun.handle, "Committing full catalog run");
+            finishRun = Statement{};
+
+            auto updateGeneration = prepare(database.handle,
+                "UPDATE libraries SET generation=generation+1,updated_utc=? WHERE id=?;");
+            bindText(database.handle, updateGeneration.handle, 1, utcNow());
+            checkSqlite(sqlite3_bind_int64(updateGeneration.handle, 2, libraryId),
+                database.handle, "Binding library id");
+            stepDone(database.handle, updateGeneration.handle, "Updating catalog generation");
+            updateGeneration = Statement{};
+
             execute(database.handle, "COMMIT;");
             records.Finish();
-            publication.emplace("Database checkpoint and publication", std::nullopt,
-                "database", "", "database.publication");
-            spdlog::info("Catalog database updated: {} album(s), schema v2.",
-                seenAlbums.size());
+            if (!outputDirectory.IsAnchored(databaseParent)) {
+                throw std::runtime_error("Database output directory changed during import.");
+            }
+            checkSqlite(database.Close(), database.handle, "Closing catalog database");
+            spdlog::info("Shared catalog updated: library '{}', {} album(s), schema v3.",
+                library.libraryUid, albums.size());
         }
         catch (...) {
             sqlite3_exec(database.handle, "ROLLBACK;", nullptr, nullptr, nullptr);
             throw;
         }
-        checkpointWal(database.handle);
-        checkSqlite(database.Close(), database.handle, "Closing staged catalog database");
-        };
-        importIntoStagingDatabase();
-
-        auto stagedWal = stagedDatabase;
-        stagedWal += "-wal";
-        const bool walExists = std::filesystem::exists(stagedWal, ec);
-        if (ec) throw std::runtime_error("Cannot inspect staged catalog WAL: " + ec.message());
-        if (walExists && std::filesystem::file_size(stagedWal, ec) != 0) {
-            throw std::runtime_error("Staged catalog WAL was not fully checkpointed.");
-        }
-        if (ec) throw std::runtime_error("Cannot inspect staged catalog WAL size: " + ec.message());
-
-        if (!outputDirectory.IsAnchored(databaseParent)) {
-            throw std::runtime_error("Database output directory changed during import.");
-        }
-        static std::atomic_uint64_t publishSequence{ 0 };
-        const auto publishName = std::filesystem::path(".afc-catalog-publish-") +=
-            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
-            std::to_string(++publishSequence);
-        const auto publishPath = outputDirectory.ResolvePath(publishName);
-        if (!std::filesystem::copy_file(stagedDatabase, publishPath,
-                std::filesystem::copy_options::none, ec) || ec) {
-            throw std::runtime_error("Cannot stage completed catalog database for installation: " +
-                (ec ? ec.message() : std::string("temporary path already exists")));
-        }
-        if (!outputDirectory.IsAnchored(databaseParent)) {
-            std::filesystem::remove(publishPath, ec);
-            throw std::runtime_error("Database output directory changed before installation.");
-        }
-        if (!MediaConversionTask::InstallOutputFile(publishPath, outputDatabasePath, true)) {
-            std::filesystem::remove(publishPath, ec);
-            throw std::runtime_error("Cannot atomically install the completed catalog database.");
-        }
-        for (const auto* suffix : { "-wal", "-shm", "-journal" }) {
-            auto sidecar = outputDatabasePath;
-            sidecar += suffix;
-            if (std::filesystem::remove(sidecar, ec) && !ec) continue;
-            if (ec) {
-                spdlog::warn("Cannot remove stale catalog sidecar '{}': {}",
-                    pathUtf8(sidecar), ec.message());
-                ec.clear();
-            }
-        }
-        spdlog::info("Catalog database atomically installed at '{}'.", pathUtf8(databasePath));
-        publication->Finish();
         return true;
     }
     catch (const std::exception& error) {
-        spdlog::error("Catalog database import failed for '{}': {}",
+        spdlog::error("Shared catalog import failed for '{}': {}",
+            pathUtf8(databasePath), error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::PreviewReconciliation(const DirectoryContentEntryList& albums,
+    const CatalogLibraryOptions& library, const std::filesystem::path& databasePath,
+    CatalogRemovalPreview& preview)
+{
+    try {
+        if (library.libraryUid.empty() || library.name.empty() ||
+            library.currentRoot.empty() || library.profile.empty() || library.scope != "full") {
+            throw std::runtime_error("A stable library UID, name, root, profile and full scope are required.");
+        }
+        const auto canonicalLibraryRoot = requireReachableLibraryRoot(library.currentRoot);
+        const auto inputFilePaths = indexInputRecords(albums, canonicalLibraryRoot);
+        std::error_code ec;
+        const auto absoluteDatabase = fs::absolute(databasePath, ec).lexically_normal();
+        if (ec || absoluteDatabase.filename().empty()) {
+            throw std::runtime_error("Cannot resolve database destination.");
+        }
+        if (isSameOrChildPath(fs::weakly_canonical(absoluteDatabase, ec), canonicalLibraryRoot) || ec) {
+            throw std::runtime_error("Database destination must not be inside the source library.");
+        }
+        std::string storageError;
+        if (!PlatformUtils::IsLocalCatalogStorage(absoluteDatabase,
+                library.storageKind, storageError)) {
+            throw std::runtime_error(storageError);
+        }
+        const bool databaseExists = fs::exists(absoluteDatabase, ec);
+        if (ec) throw std::runtime_error("Cannot inspect catalog database: " + ec.message());
+        if (!databaseExists) {
+            preview = {};
+            return true;
+        }
+
+        Database database;
+        const auto databasePathUtf8 = pathUtf8(absoluteDatabase);
+#ifdef _WIN32
+        const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
+            SQLITE_OPEN_READONLY, "win32-longpath");
+#else
+        const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
+            SQLITE_OPEN_READONLY, nullptr);
+#endif
+        checkSqlite(openResult, database.handle, "Opening shared catalog for reconciliation preview");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle,
+            "Setting catalog preview busy timeout");
+        validateSchema(database.handle);
+        execute(database.handle, "PRAGMA query_only=ON;");
+        execute(database.handle, "BEGIN;");
+        {
+            auto findLibrary = prepare(database.handle,
+                "SELECT id,current_root,generation FROM libraries WHERE library_uid=?;");
+            bindText(database.handle, findLibrary.handle, 1, library.libraryUid);
+            const int result = sqlite3_step(findLibrary.handle);
+            if (result == SQLITE_DONE) {
+                preview = {};
+            }
+            else {
+                if (result != SQLITE_ROW) {
+                    checkSqlite(result, database.handle, "Finding library for reconciliation preview");
+                }
+                requireUnchangedRoot(CommonUtils::path_from_utf8(
+                    reinterpret_cast<const char*>(sqlite3_column_text(findLibrary.handle, 1))), canonicalLibraryRoot);
+                preview = measureRemovals(database.handle,
+                    sqlite3_column_int64(findLibrary.handle, 0), inputFilePaths, canonicalLibraryRoot).preview;
+                preview.generation = static_cast<std::uint64_t>(sqlite3_column_int64(findLibrary.handle, 2));
+            }
+        }
+        execute(database.handle, "COMMIT;");
+        const int closeResult = database.Close();
+        checkSqlite(closeResult, database.handle, "Closing reconciliation preview database");
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot preview shared catalog reconciliation: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::ReadExtractionCache(const std::filesystem::path& databasePath,
+    const CatalogLibraryOptions& library, std::map<std::string, MediaRecord>& records)
+{
+    records.clear();
+    if (library.extractionFingerprint.empty()) return true;
+    try {
+        const auto absoluteDatabase = fs::weakly_canonical(fs::absolute(databasePath));
+        const auto root = fs::canonical(library.currentRoot);
+        if (isSameOrChildPath(absoluteDatabase, root) || isSameOrChildPath(root, absoluteDatabase)) {
+            throw std::runtime_error("The catalog database overlaps the source library.");
+        }
+        std::string storageError;
+        if (!PlatformUtils::IsLocalCatalogStorage(absoluteDatabase, library.storageKind, storageError)) {
+            throw std::runtime_error(storageError);
+        }
+        if (!fs::exists(absoluteDatabase)) return true;
+
+        Database database;
+        const auto databasePathUtf8 = pathUtf8(absoluteDatabase);
+#ifdef _WIN32
+        const auto* vfs = "win32-longpath";
+#else
+        const char* vfs = nullptr;
+#endif
+        checkSqlite(sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle, SQLITE_OPEN_READONLY, vfs),
+            database.handle, "Opening catalog extraction cache");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle,
+            "Setting catalog extraction cache busy timeout");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        auto query = prepare(database.handle, R"sql(
+SELECT l.current_root, f.relative_path, f.record_json
+FROM libraries l
+JOIN current_files f ON f.library_id=l.id
+JOIN catalog_runs r ON r.run_id=f.last_seen_run AND r.library_id=l.id
+WHERE l.library_uid=? AND l.lifecycle_state='active' AND r.status='committed' AND r.extraction_fingerprint=?;
+)sql");
+        bindText(database.handle, query.handle, 1, library.libraryUid);
+        bindText(database.handle, query.handle, 2, library.extractionFingerprint);
+        std::map<std::string, MediaRecord> loaded;
+        for (;;) {
+            const int step = sqlite3_step(query.handle);
+            if (step == SQLITE_DONE) break;
+            if (step != SQLITE_ROW) checkSqlite(step, database.handle, "Reading catalog extraction cache");
+            const auto text = [&](int column) {
+                const auto* value = sqlite3_column_text(query.handle, column);
+                if (!value) throw std::runtime_error("Missing catalog extraction cache data.");
+                return std::string_view(reinterpret_cast<const char*>(value),
+                    static_cast<std::size_t>(sqlite3_column_bytes(query.handle, column)));
+            };
+            if (!samePath(root, CommonUtils::path_from_utf8(std::string(text(0))))) return true;
+            const auto relativePath = CommonUtils::path_from_utf8(std::string(text(1)));
+            if (!isSafeRelative(relativePath)) {
+                throw std::runtime_error("Unsafe path in catalog extraction cache.");
+            }
+            const auto json = text(2);
+            rapidjson::Document document;
+            document.Parse(json.data(), json.size());
+            auto record = document.HasParseError() ? std::nullopt : ParseMediaRecord(document);
+            if (!record || !loaded.emplace(
+                    pathUtf8((fs::absolute(library.currentRoot) / relativePath).lexically_normal()),
+                    std::move(*record)).second) {
+                throw std::runtime_error("Invalid or duplicate record in catalog extraction cache.");
+            }
+        }
+        records = std::move(loaded);
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot read catalog extraction cache: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::Validate(const std::filesystem::path& databasePath, std::string_view storageKind)
+{
+    try {
+        const auto file = fs::canonical(databasePath);
+        std::string error;
+        if (!PlatformUtils::IsLocalCatalogStorage(file, storageKind, error)) throw std::runtime_error(error);
+        Database database;
+        const auto path = pathUtf8(file);
+#ifdef _WIN32
+        const auto* vfs = "win32-longpath";
+#else
+        const char* vfs = nullptr;
+#endif
+        checkSqlite(sqlite3_open_v2(path.c_str(), &database.handle, SQLITE_OPEN_READONLY, vfs),
+            database.handle, "Opening catalog for validation");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle, "Setting catalog busy timeout");
+        execute(database.handle, "BEGIN;");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        auto integrity = prepare(database.handle, "PRAGMA integrity_check;");
+        if (sqlite3_step(integrity.handle) != SQLITE_ROW) {
+            throw std::runtime_error("SQLite integrity_check returned no result.");
+        }
+        const auto* result = reinterpret_cast<const char*>(sqlite3_column_text(integrity.handle, 0));
+        if (!result || std::string_view(result) != "ok") {
+            throw std::runtime_error(std::string("SQLite integrity_check: ") + (result ? result : "invalid result"));
+        }
+        auto foreignKeys = prepare(database.handle, "PRAGMA foreign_key_check;");
+        const int step = sqlite3_step(foreignKeys.handle);
+        if (step == SQLITE_ROW) {
+            const auto* table = reinterpret_cast<const char*>(sqlite3_column_text(foreignKeys.handle, 0));
+            throw std::runtime_error(std::string("Invalid foreign key in table ") + (table ? table : "(unknown)"));
+        }
+        if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Checking catalog foreign keys");
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Catalog validation failed: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::ForgetLibrary(const std::filesystem::path& databasePath,
+    const CatalogLibraryInfo& library, std::string_view storageKind)
+{
+    try {
+        const auto absoluteDatabase = fs::canonical(databasePath);
+        std::string error;
+        if (!PlatformUtils::IsLocalCatalogStorage(absoluteDatabase, storageKind, error)) {
+            throw std::runtime_error(error);
+        }
+        Database database;
+        const auto path = pathUtf8(absoluteDatabase);
+#ifdef _WIN32
+        const auto* vfs = "win32-longpath";
+#else
+        const char* vfs = nullptr;
+#endif
+        checkSqlite(sqlite3_open_v2(path.c_str(), &database.handle, SQLITE_OPEN_READWRITE, vfs),
+            database.handle, "Opening catalog for soft forget");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle, "Setting catalog busy timeout");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        execute(database.handle, "PRAGMA synchronous=FULL;");
+        auto update = prepare(database.handle, R"sql(
+UPDATE libraries SET lifecycle_state='forgotten',updated_utc=?,generation=generation+1
+WHERE library_uid=? AND generation=? AND lifecycle_state='active';
+)sql");
+        bindText(database.handle, update.handle, 1, utcNow());
+        bindText(database.handle, update.handle, 2, library.libraryUid);
+        checkSqlite(sqlite3_bind_int64(update.handle, 3, static_cast<sqlite3_int64>(library.generation)),
+            database.handle, "Binding confirmed catalog generation");
+        stepDone(database.handle, update.handle, "Soft-forgetting catalog library");
+        if (sqlite3_changes(database.handle) != 1) {
+            throw std::runtime_error("The catalog changed after selection; refresh the inventory and try again.");
+        }
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot forget catalog '{}': {}", library.name, error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::RelinkLibrary(const fs::path& databasePath, const CatalogLibraryInfo& library,
+    const fs::path& newRoot, std::string_view storageKind)
+{
+    try {
+        if (PlatformUtils::IsLinkOrReparsePoint(newRoot)) {
+            throw std::runtime_error("The new root must not be a link or reparse point.");
+        }
+        const auto root = requireReachableLibraryRoot(newRoot);
+        const auto file = fs::canonical(databasePath);
+        if (isSameOrChildPath(file, root) || isSameOrChildPath(root, file) ||
+            isSameOrChildPath(file, library.currentRoot)) {
+            throw std::runtime_error("Catalog database overlaps a source root.");
+        }
+        if (samePath(root, library.currentRoot)) throw std::runtime_error("The root is unchanged.");
+        std::string error;
+        if (!PlatformUtils::IsLocalCatalogStorage(file, storageKind, error)) throw std::runtime_error(error);
+        Database database;
+#ifdef _WIN32
+        const auto* vfs = "win32-longpath";
+#else
+        const char* vfs = nullptr;
+#endif
+        const int opened = sqlite3_open_v2(pathUtf8(file).c_str(), &database.handle, SQLITE_OPEN_READWRITE, vfs);
+        auto* db = database.handle;
+        checkSqlite(opened, db, "Opening catalog for relink");
+        checkSqlite(sqlite3_busy_timeout(db, 5000), db, "Setting catalog busy timeout");
+        if (pragmaInteger(db, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(db);
+        execute(db, "PRAGMA synchronous=FULL;");
+        execute(db, "BEGIN IMMEDIATE;");
+        sqlite3_int64 id = 0;
+        {
+            auto roots = prepare(db, "SELECT id,library_uid,current_root,generation,lifecycle_state FROM libraries;");
+            for (int result; (result = sqlite3_step(roots.handle)) != SQLITE_DONE;) {
+                if (result != SQLITE_ROW) checkSqlite(result, db, "Checking registered library roots");
+                const auto text = [&](int column) {
+                    return std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(roots.handle, column)));
+                };
+                const auto other = CommonUtils::path_from_utf8(std::string(text(2)));
+                if (text(1) == library.libraryUid) {
+                    if (!samePath(other, library.currentRoot) ||
+                        sqlite3_column_int64(roots.handle, 3) != static_cast<sqlite3_int64>(library.generation) ||
+                        text(4) != "active") {
+                        throw std::runtime_error("The catalog changed after selection; refresh and try again.");
+                    }
+                    id = sqlite3_column_int64(roots.handle, 0);
+                }
+                else {
+                    const auto otherKey = fs::weakly_canonical(other);
+                    if (isSameOrChildPath(root, otherKey) || isSameOrChildPath(otherKey, root)) {
+                        throw std::runtime_error("New root overlaps a registered library: '" + pathUtf8(other) + "'.");
+                    }
+                }
+            }
+        }
+        if (id == 0) throw std::runtime_error("The selected library no longer exists.");
+        {
+            auto files = prepare(db, "SELECT relative_path,size_bytes,modified_utc,sha256 FROM current_files WHERE library_id=?;");
+            checkSqlite(sqlite3_bind_int64(files.handle, 1, id), db, "Binding relink library");
+            bool matched = false;
+            for (int result; (result = sqlite3_step(files.handle)) != SQLITE_DONE;) {
+                if (result != SQLITE_ROW) checkSqlite(result, db, "Reading relink evidence");
+                const auto relative = CommonUtils::path_from_utf8(
+                    reinterpret_cast<const char*>(sqlite3_column_text(files.handle, 0)));
+                if (!isSafeRelative(relative)) throw std::runtime_error("Unsafe relative path in catalog evidence.");
+                auto candidate = newRoot;
+                for (const auto& component : relative) {
+                    candidate /= component;
+                    if (PlatformUtils::IsLinkOrReparsePoint(candidate)) {
+                        throw std::runtime_error("Relink refuses linked paths: '" + pathUtf8(candidate) + "'.");
+                    }
+                }
+                const auto* timestamp = reinterpret_cast<const char*>(sqlite3_column_text(files.handle, 2));
+                const auto* digest = reinterpret_cast<const char*>(sqlite3_column_text(files.handle, 3));
+                const auto size = static_cast<std::uintmax_t>(sqlite3_column_int64(files.handle, 1));
+                const auto matchesSnapshot = [&] {
+                    if (!samePath(fs::canonical(newRoot), root)) return false;
+                    return fs::is_regular_file(fs::symlink_status(candidate)) &&
+                        isSameOrChildPath(fs::canonical(candidate), root) && fs::file_size(candidate) == size &&
+                        timestamp && CommonUtils::fileModificationTimeUtc(candidate) == std::string_view(timestamp);
+                };
+                if (!matchesSnapshot() ||
+                    (digest && (DecodeAnalyzer::FileSha256(candidate) != std::string_view(digest) || !matchesSnapshot()))) {
+                    throw std::runtime_error("File evidence does not match at '" + pathUtf8(candidate) +
+                        "'. To catalog a different library, assign a new library ID.");
+                }
+                matched = true;
+            }
+            if (!matched) throw std::runtime_error("There are no current files to establish library continuity.");
+        }
+        const auto now = utcNow();
+        auto update = prepare(db,
+            "UPDATE libraries SET current_root=?,updated_utc=?,generation=generation+1 WHERE id=?;");
+        bindText(db, update.handle, 1, pathUtf8(root));
+        bindText(db, update.handle, 2, now);
+        checkSqlite(sqlite3_bind_int64(update.handle, 3, id), db, "Binding relink library");
+        stepDone(db, update.handle, "Updating catalog root");
+        auto albumPaths = prepare(db,
+            "UPDATE albums SET album_path=CASE WHEN relative_path='.' THEN ? ELSE ?||relative_path END,"
+            " folder=CASE WHEN relative_path='.' THEN ? ELSE folder END WHERE library_id=?;");
+        auto prefix = pathString(root);
+        if (!prefix.ends_with('/')) prefix += '/';
+        bindText(db, albumPaths.handle, 1, pathString(root));
+        bindText(db, albumPaths.handle, 2, prefix);
+        bindText(db, albumPaths.handle, 3, pathUtf8(root.filename()));
+        checkSqlite(sqlite3_bind_int64(albumPaths.handle, 4, id), db, "Binding library album paths");
+        stepDone(db, albumPaths.handle, "Updating catalog album paths");
+        recordLibraryRoot(db, id, pathUtf8(root), now);
+        execute(db, "COMMIT;");
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot relink catalog '{}': {}", library.name, error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::ReadAlbums(const std::filesystem::path& databasePath,
+    const std::vector<std::string>& libraryUids, DirectoryContentEntryList& albums,
+    std::string_view storageKind, std::span<const CatalogLibraryInfo> expected)
+{
+    try {
+        std::error_code ec;
+        const auto absoluteDatabase = fs::absolute(databasePath, ec).lexically_normal();
+        if (ec || absoluteDatabase.filename().empty()) {
+            throw std::runtime_error("Cannot resolve catalog database path.");
+        }
+        std::string storageError;
+        if (!PlatformUtils::IsLocalCatalogStorage(absoluteDatabase, storageKind, storageError)) {
+            throw std::runtime_error(storageError);
+        }
+        Database database;
+        const auto databasePathUtf8 = pathUtf8(absoluteDatabase);
+#ifdef _WIN32
+        const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
+            SQLITE_OPEN_READONLY, "win32-longpath");
+#else
+        const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
+            SQLITE_OPEN_READONLY, nullptr);
+#endif
+        checkSqlite(openResult, database.handle, "Opening shared catalog database for reading");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle,
+            "Setting catalog reader busy timeout");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        execute(database.handle, "PRAGMA query_only=ON;");
+        execute(database.handle, "BEGIN;");
+
+        const std::set<std::string> selected(libraryUids.begin(), libraryUids.end());
+        if (!expected.empty()) {
+            auto unchecked = selected;
+            auto snapshot = prepare(database.handle, R"sql(
+SELECT 1 FROM libraries
+WHERE library_uid=? AND generation=? AND current_root=? AND lifecycle_state='active';
+)sql");
+            for (const auto& library : expected) {
+                if (unchecked.erase(library.libraryUid) != 1) {
+                    throw std::runtime_error("Catalog inventory does not match the requested library IDs.");
+                }
+                bindText(database.handle, snapshot.handle, 1, library.libraryUid);
+                checkSqlite(sqlite3_bind_int64(snapshot.handle, 2, static_cast<sqlite3_int64>(library.generation)),
+                    database.handle, "Binding expected catalog generation");
+                bindText(database.handle, snapshot.handle, 3, pathUtf8(library.currentRoot));
+                const int result = sqlite3_step(snapshot.handle);
+                if (result == SQLITE_DONE) {
+                    throw std::runtime_error("Catalog '" + library.libraryUid + "' changed since selection; refresh and retry.");
+                }
+                if (result != SQLITE_ROW) checkSqlite(result, database.handle, "Checking selected catalog generation");
+                checkSqlite(sqlite3_reset(snapshot.handle), database.handle, "Resetting selected catalog generation query");
+            }
+            if (!unchecked.empty()) {
+                throw std::runtime_error("Catalog inventory does not cover all requested library IDs.");
+            }
+        }
+
+        struct AlbumRecords {
+            std::string libraryUid;
+            std::string libraryRoot;
+            std::string relativePath;
+            std::string folder;
+            std::vector<std::string> records;
+        };
+        std::map<std::pair<std::string, std::string>, AlbumRecords> grouped;
+        auto query = prepare(database.handle, R"sql(
+SELECT l.library_uid,l.current_root,a.relative_path,a.folder,f.record_json,f.relative_path
+FROM current_files f
+JOIN current_albums a ON a.id=f.album_id
+JOIN libraries l ON l.id=a.library_id
+WHERE l.lifecycle_state='active'
+ORDER BY l.library_uid,a.relative_path,f.relative_path;
+)sql");
+
+        for (;;) {
+            const int result = sqlite3_step(query.handle);
+            if (result == SQLITE_DONE) break;
+            if (result != SQLITE_ROW) checkSqlite(result, database.handle, "Reading current catalog records");
+            const auto columnText = [&](int index, const char* field) {
+                const auto* value = sqlite3_column_text(query.handle, index);
+                if (value == nullptr) {
+                    throw std::runtime_error(std::string("Catalog database contains a NULL ") + field + ".");
+                }
+                const int length = sqlite3_column_bytes(query.handle, index);
+                return std::string(reinterpret_cast<const char*>(value),
+                    static_cast<std::size_t>(length));
+            };
+            const auto uid = columnText(0, "library UID");
+            if (!selected.empty() && !selected.contains(uid)) continue;
+            const auto root = columnText(1, "current library root");
+            const auto relativePath = columnText(2, "album relative path");
+            const auto folder = columnText(3, "album folder");
+            const auto recordJson = columnText(4, "record JSON");
+            const auto fileRelativePath = columnText(5, "file relative path");
+            if ((relativePath != "." && !isSafeRelative(CommonUtils::path_from_utf8(relativePath))) ||
+                !isSafeRelative(CommonUtils::path_from_utf8(fileRelativePath))) {
+                throw std::runtime_error("Catalog database contains an unsafe library-relative path.");
+            }
+            rapidjson::Document record;
+            record.Parse(recordJson.c_str(), recordJson.size());
+            if (record.HasParseError() || !record.IsObject() ||
+                !record.HasMember("schemaVersion")) {
+                throw std::runtime_error("Catalog database contains an invalid media record JSON object.");
+            }
+            auto& target = grouped[{ uid, relativePath }];
+            target.libraryUid = uid;
+            target.libraryRoot = root;
+            target.relativePath = relativePath;
+            target.folder = folder;
+            target.records.push_back(recordJson);
+        }
+        query = Statement{};
+
+        if (grouped.empty()) {
+            execute(database.handle, "COMMIT;");
+            checkSqlite(database.Close(), database.handle, "Closing read-only catalog database");
+            albums.clear();
+            return true;
+        }
+
+        rapidjson::Document document;
+        document.SetArray();
+        auto& allocator = document.GetAllocator();
+        for (const auto& [key, album] : grouped) {
+            (void)key;
+            const auto root = CommonUtils::path_from_utf8(album.libraryRoot);
+            const auto albumRelative = CommonUtils::path_from_utf8(album.relativePath);
+            const auto albumPath = (root / albumRelative).lexically_normal();
+            rapidjson::Value value(rapidjson::kObjectType);
+            const auto albumPathUtf8 = pathUtf8(albumPath);
+            value.AddMember("Album Path",
+                rapidjson::Value(albumPathUtf8.c_str(), allocator), allocator);
+            value.AddMember("Folder",
+                rapidjson::Value(album.folder.c_str(), allocator), allocator);
+            value.AddMember("Library Root",
+                rapidjson::Value(album.libraryRoot.c_str(), allocator), allocator);
+            rapidjson::Value tracks(rapidjson::kArrayType);
+            for (const auto& recordJson : album.records) {
+                rapidjson::Document record;
+                record.Parse(recordJson.c_str(), recordJson.size());
+                if (record.HasParseError() || !record.IsObject()) {
+                    throw std::runtime_error("Catalog database record JSON became invalid while loading.");
+                }
+                rapidjson::Value copy;
+                copy.CopyFrom(record, allocator);
+                tracks.PushBack(copy, allocator);
+            }
+            value.AddMember("Tracks", tracks, allocator);
+            document.PushBack(value, allocator);
+        }
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        document.Accept(writer);
+        AlbumCollection collection;
+        const auto loaded = collection.LoadAlbumsFromJSON({},
+            std::string_view(buffer.GetString(), buffer.GetSize()));
+        if (!loaded) {
+            throw std::runtime_error("Could not decode current catalog records as album metadata.");
+        }
+        execute(database.handle, "COMMIT;");
+        checkSqlite(database.Close(), database.handle, "Closing read-only catalog database");
+        albums.assign(loaded->begin(), loaded->end());
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot read shared catalog database '{}': {}",
+            pathUtf8(databasePath), error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::ListLibraries(const std::filesystem::path& databasePath,
+    std::vector<CatalogLibraryInfo>& libraries, std::string_view storageKind)
+{
+    try {
+        std::error_code ec;
+        const auto absoluteDatabase = fs::absolute(databasePath, ec).lexically_normal();
+        if (ec || absoluteDatabase.filename().empty()) {
+            throw std::runtime_error("Cannot resolve catalog database path.");
+        }
+        std::string storageError;
+        if (!PlatformUtils::IsLocalCatalogStorage(absoluteDatabase, storageKind, storageError)) {
+            throw std::runtime_error(storageError);
+        }
+        if (!fs::exists(absoluteDatabase, ec)) {
+            if (ec) throw std::runtime_error("Cannot inspect catalog database: " + ec.message());
+            libraries.clear();
+            return true;
+        }
+        if (!fs::is_regular_file(absoluteDatabase, ec) || ec) {
+            throw std::runtime_error("Catalog database path is not a regular file.");
+        }
+        Database database;
+        const auto databasePathUtf8 = pathUtf8(absoluteDatabase);
+#ifdef _WIN32
+        const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
+            SQLITE_OPEN_READONLY, "win32-longpath");
+#else
+        const int openResult = sqlite3_open_v2(databasePathUtf8.c_str(), &database.handle,
+            SQLITE_OPEN_READONLY, nullptr);
+#endif
+        checkSqlite(openResult, database.handle, "Opening shared catalog database for inventory");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle,
+            "Setting catalog inventory busy timeout");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        execute(database.handle, "PRAGMA query_only=ON;");
+        execute(database.handle, "BEGIN;");
+        auto query = prepare(database.handle, R"sql(
+SELECT library_uid,name,current_root,profile,scope_kind,lifecycle_state,generation,
+       latest_full_run_id,latest_full_run_status,latest_full_run_utc,album_count,file_count
+FROM library_status ORDER BY name,library_uid;
+)sql");
+        std::vector<CatalogLibraryInfo> result;
+        for (;;) {
+            const int step = sqlite3_step(query.handle);
+            if (step == SQLITE_DONE) break;
+            if (step != SQLITE_ROW) checkSqlite(step, database.handle, "Reading catalog library inventory");
+            const auto text = [&](int index, const char* field) {
+                const auto* value = sqlite3_column_text(query.handle, index);
+                if (value == nullptr) {
+                    if (sqlite3_column_type(query.handle, index) == SQLITE_NULL) return std::string{};
+                    throw std::runtime_error(std::string("Catalog library inventory has invalid ") + field + ".");
+                }
+                return std::string(reinterpret_cast<const char*>(value),
+                    static_cast<std::size_t>(sqlite3_column_bytes(query.handle, index)));
+            };
+            CatalogLibraryInfo library;
+            library.libraryUid = text(0, "library UID");
+            library.name = text(1, "name");
+            library.currentRoot = CommonUtils::path_from_utf8(text(2, "root"));
+            library.profile = text(3, "profile");
+            library.scope = text(4, "scope");
+            library.lifecycleState = text(5, "lifecycle state");
+            library.generation = static_cast<std::uint64_t>(sqlite3_column_int64(query.handle, 6));
+            library.latestFullRunId = text(7, "run ID");
+            library.latestFullRunStatus = text(8, "run status");
+            library.latestFullRunUtc = text(9, "run timestamp");
+            if (sqlite3_column_type(query.handle, 10) != SQLITE_NULL)
+                library.albumCount = static_cast<std::uint64_t>(sqlite3_column_int64(query.handle, 10));
+            if (sqlite3_column_type(query.handle, 11) != SQLITE_NULL)
+                library.fileCount = static_cast<std::uint64_t>(sqlite3_column_int64(query.handle, 11));
+            result.push_back(std::move(library));
+        }
+        query = Statement{};
+        execute(database.handle, "COMMIT;");
+        checkSqlite(database.Close(), database.handle, "Closing read-only catalog inventory");
+        libraries = std::move(result);
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot list shared catalog libraries '{}': {}",
             pathUtf8(databasePath), error.what());
         return false;
     }

@@ -57,8 +57,9 @@ async function runIntegration() {
     configuration.Library.OutDirectory = outputDirectory;
     configuration.Library.MediaDirectoryList = [{ mediaPath: libraryPath, isActive: true }];
     await writeFile(configPath, JSON.stringify(configuration));
-    const scan = await client.run({ operation: "scan", parameters: { configPath, inputPath: libraryPath } });
-    assert.equal(scan.status, "succeeded", scan.stderr);
+    const catalog = await client.run({ operation: "catalog",
+      parameters: { configPath, inputPath: libraryPath, profile: "standard", exportJson: true } });
+    assert.equal(catalog.status, "succeeded", catalog.stderr);
     console.log("Generated catalog ready");
     await mkdir(app.getPath("userData"), { recursive: true });
     await writeFile(path.join(app.getPath("userData"), "ui-settings.json"), JSON.stringify({

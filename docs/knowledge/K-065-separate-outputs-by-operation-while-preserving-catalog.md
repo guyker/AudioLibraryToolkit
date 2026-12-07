@@ -3,8 +3,9 @@ id: K-065
 kind: decision
 title: "Separate outputs by operation while preserving catalog workflows"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-025, K-026, K-031]
+superseded_by: K-114
 created: 2026-11-23
 reviewed: 2026-11-26
 cites:

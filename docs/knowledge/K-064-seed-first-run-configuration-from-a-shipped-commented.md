@@ -20,7 +20,7 @@ this behaviour.
 
 **Why it matters:** The comments in the template are the main in-file documentation for optional settings that users
 are told to open and edit. Removing the template from build staging or install rules silently degrades first run to
-an uncommented file; a template with preset paths would reintroduce machine-specific locations rejected by K-061.
+an uncommented file; a template with preset paths would reintroduce machine-specific locations rejected by K-110.
 
 **Rejected:** Built-in generation only (loses explanatory comments); embedding the template text in the executable
 (duplicates the source of truth and complicates edits); requiring the template to exist (an incomplete install or a

@@ -18,7 +18,6 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     return ipcRenderer.invoke("catalogs:list", requestId)
       .finally(() => ipcRenderer.removeListener("catalogs:progress", listener));
   },
-  removeCatalogCollection: (catalogPath) => ipcRenderer.invoke("catalogs:remove", catalogPath),
   estimateSourceAlbums: (paths) => ipcRenderer.invoke("sources:estimate-albums", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),

@@ -14,7 +14,7 @@ def main(executable):
         env = dict(os.environ, HOME=directory, LOCALAPPDATA=directory, XDG_CONFIG_HOME=directory,
                    XDG_STATE_HOME=directory, PYTHONIOENCODING="utf-8")
         config_root = root / "Library" / "Application Support" if sys.platform == "darwin" else root
-        config = config_root / "AudioLibraryToolkit" / "config.json"
+        config = config_root / "AudioLibraryToolkit" / "v1" / "config.json"
         script = executable.with_name("migrate_config.py")
         library = root / "source"
         library.mkdir()
@@ -22,7 +22,7 @@ def main(executable):
 {
   // Keep this comment, path and per-library metadata.
   "Version": "1.0.0",
-  "MediaDirectoryList": [{"mediaPath": %s, "custom": 9}],
+  "MediaDirectoryList": [{"LibraryId": "c0a80123-4567-489a-bcde-123456789abc", "mediaPath": %s, "custom": 9}],
   "RepairCategories": {"integrity": "detect" /* user decision */},
   "UseAsyncFFmpegCalls": false,
   "Custom": [null, 8],
@@ -84,7 +84,9 @@ def main(executable):
         assert template.keys() <= data.keys() and data["Version"] == template["Version"]
         assert data["Repair"]["RepairCategories"] == {**template["Repair"]["RepairCategories"], "integrity": "detect"}
         assert data["Performance"]["UseAsyncMetadataReads"] is False and data["Custom"] == [None, 8]
-        assert data["Library"]["MediaDirectoryList"] == [{"mediaPath": str(library), "custom": 9}]
+        assert data["Library"]["MediaDirectoryList"] == [{
+            "LibraryId": "c0a80123-4567-489a-bcde-123456789abc",
+            "mediaPath": str(library), "custom": 9}]
         assert data["Scan"]["CatalogExtensions"] == [".mp3"]
         assert data["Tools"]["FFmpeg"]["Executable"] == "ffmpeg.exe"
         assert data["FLACSettings"]["customEncoderNote"] == 5

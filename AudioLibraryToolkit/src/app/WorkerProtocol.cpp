@@ -21,6 +21,7 @@
 #include "AppSettings.h"
 #include "JobJournal.h"
 #include "RepairRules.h"
+#include "CatalogExtractionSelection.h"
 
 namespace
 {
@@ -179,47 +180,31 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         options.action = CommandAction::InitializeConfig;
         inputKey = "libraryPath";
     }
-    else if (operation == "scan") {
-        options.action = CommandAction::Scan;
+    else if (operation == "catalog") {
+        options.action = CommandAction::Catalog;
         inputKey = "inputPath";
     }
     else if (operation == "duplicates") {
         options.action = CommandAction::Duplicates;
-        if (params.HasMember("jsonDirectory") == params.HasMember("jsonDirectories")) {
-            error = "Provide exactly one of jsonDirectory or jsonDirectories.";
+        if (!params.HasMember("libraryIds") || !params["libraryIds"].IsArray() ||
+            params["libraryIds"].Empty()) {
+            error = "libraryIds must be a non-empty array.";
             return false;
         }
-        if (params.HasMember("jsonDirectory")) {
-            if (!getString(params, "jsonDirectory", options.inputPath, true, error)) return false;
-            options.duplicateJsonDirectories.push_back(options.inputPath);
-        }
-        else {
-            const auto& directories = params["jsonDirectories"];
-            if (!directories.IsArray() || directories.Empty()) {
-                error = "jsonDirectories must be a non-empty array of catalog directories.";
+        for (const auto& id : params["libraryIds"].GetArray()) {
+            if (!id.IsString() || id.GetStringLength() == 0) {
+                error = "libraryIds must contain only non-empty strings.";
                 return false;
             }
-            for (const auto& directory : directories.GetArray()) {
-                if (!directory.IsString() || directory.GetStringLength() == 0) {
-                    error = "jsonDirectories must contain only non-empty strings.";
-                    return false;
-                }
-                options.duplicateJsonDirectories.emplace_back(
-                    directory.GetString(), directory.GetStringLength());
-            }
-            options.inputPath = options.duplicateJsonDirectories.front();
+            options.duplicateLibraryIds.emplace_back(id.GetString(), id.GetStringLength());
         }
     }
     else if (operation == "listCatalogs") {
         options.action = CommandAction::ListCatalogs;
-    }
-    else if (operation == "removeCatalog") {
-        options.action = CommandAction::RemoveCatalog;
-        inputKey = "catalogPath";
-    }
-    else if (operation == "databaseImport") {
-        options.action = CommandAction::DatabaseImport;
-        inputKey = "jsonDirectory";
+        if (params.HasMember("shared")) {
+            error = "listCatalogs always reads SQLite; omit the shared parameter.";
+            return false;
+        }
     }
     else if (operation == "listUnfinishedWork") {
         options.action = CommandAction::Jobs;
@@ -300,6 +285,20 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             !getBool(params, "update", options.conversion.updateExisting, error) ||
             !getBool(params, "noMetadataSidecar", options.noMetadataSidecar, error) ||
             !parseTagIssueResolutions(params, options.conversion, error)) return false;
+        if (params.HasMember("unverifiedOutputPolicy")) {
+            std::string policyName;
+            if (!getString(params, "unverifiedOutputPolicy", policyName, true, error) ||
+                !ParseUpdateUnverifiedOutputPolicy(
+                    policyName, options.conversion.updateUnverifiedOutputPolicy)) {
+                if (error.empty()) error = "unverifiedOutputPolicy must be 'rebuild' or 'keep'.";
+                return false;
+            }
+        }
+        if (options.conversion.updateUnverifiedOutputPolicy != UpdateUnverifiedOutputPolicy::Unspecified &&
+            !options.conversion.updateExisting) {
+            error = "unverifiedOutputPolicy requires update: true.";
+            return false;
+        }
         if (options.overwrite && options.conversion.updateExisting) {
             error = "overwrite and update cannot be combined.";
             return false;
@@ -411,16 +410,19 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             }
         }
     }
-    else if (operation == "scan") {
+    else if (operation == "catalog") {
         if (!getBool(params, "fullRescan", options.fullRescan, error)) return false;
-        if (params.HasMember("tier")) {
-            std::string tier;
-            if (!getString(params, "tier", tier, true, error)) return false;
-            if (tier != "catalog" && tier != "integrity" && tier != "analysis") {
-                error = "tier must be 'catalog', 'integrity', or 'analysis'.";
+        if (!getBool(params, "exportJson", options.exportCatalogJson, error) ||
+            !getBool(params, "allowMassRemoval", options.allowMassRemoval, error)) return false;
+        if (params.HasMember("profile")) {
+            std::string profile;
+            if (!getString(params, "profile", profile, true, error)) return false;
+            if (profile != "standard" && profile != "verify" && profile != "analyze") {
+                error = "profile must be 'standard', 'verify', or 'analyze'.";
                 return false;
             }
-            options.scanTier = tier;
+            options.scanTier = profile == "verify" ? "integrity" :
+                profile == "analyze" ? "analysis" : "catalog";
             options.scanTierSpecified = true;
         }
         if (params.HasMember("archiveFlacMetadata")) {
@@ -429,8 +431,25 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
                 return false;
             }
             options.archiveFlacMetadata = params["archiveFlacMetadata"].GetBool();
-            options.noArchiveFlacMetadata = !options.archiveFlacMetadata;
         }
+        if (params.HasMember("groupOverrides")) {
+            const auto& overrides = params["groupOverrides"];
+            if (!overrides.IsObject()) {
+                error = "groupOverrides must be an object of optional extraction-group booleans.";
+                return false;
+            }
+            for (auto member = overrides.MemberBegin(); member != overrides.MemberEnd(); ++member) {
+                const std::string group(member->name.GetString(), member->name.GetStringLength());
+                if (!member->value.IsBool()) {
+                    error = "groupOverrides values must be booleans.";
+                    return false;
+                }
+                options.catalogGroupOverrides.emplace(group, member->value.GetBool());
+            }
+        }
+        CatalogExtractionSelection selection;
+        if (!CatalogExtractionSelection::FromProfile(options.scanTier,
+                options.catalogGroupOverrides, selection, error)) return false;
     }
     else if (operation == "duplicates") {
         if (!getBool(params, "openFolders", options.openDuplicateFolders, error) ||
@@ -450,17 +469,8 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             }
         }
         if (params.HasMember("duplicateSelectionAction")) {
-            std::string selectionAction;
-            if (!getString(params, "duplicateSelectionAction", selectionAction, true, error)) return false;
-            if (selectionAction != "copy" && selectionAction != "move") {
-                error = "duplicateSelectionAction must be 'copy' or 'move'.";
-                return false;
-            }
-            options.duplicateMoveSources = selectionAction == "move";
-            if (options.duplicateMoveSources && options.duplicateQuarantinePaths.empty()) {
-                error = "duplicateSelectionAction 'move' requires a non-empty duplicateQuarantinePaths array.";
-                return false;
-            }
+            error = "duplicateSelectionAction is no longer supported; duplicate selections are copy-only.";
+            return false;
         }
     }
     return true;
@@ -514,7 +524,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.Key("capabilities");
         writer.StartArray();
         for (const auto* capability : std::array{
-                "convert", "scan", "duplicates", "listCatalogs", "removeCatalog", "databaseImport", "repair", "initializeConfig",
+                "convert", "catalog", "duplicates", "listCatalogs", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
                 "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
                 "listUnfinishedWork", "resume", "dismissUnfinishedWork", "retryFailedItems" }) {
@@ -525,10 +535,9 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.StartArray();
         writer.String("repair.categories.v1");
         writer.String("progress.structured.v1");
-        writer.String("duplicates.move.v1");
-        writer.String("duplicates.multiCatalog.v1");
+        writer.String("duplicates.libraryIds.v1");
         writer.String("catalogs.inventory.v1");
-        writer.String("catalogs.remove.v1");
+        writer.String("catalog.group-overrides.v1");
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");
         writer.String("operation.pause.v1");
@@ -660,7 +669,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
             std::lock_guard lock(queueMutex);
             activeRequestId = requestId;
             activePausable = !options.preview && (options.action == CommandAction::Convert ||
-                options.action == CommandAction::Repair || options.action == CommandAction::Scan ||
+                options.action == CommandAction::Repair || options.action == CommandAction::Catalog ||
                 options.action == CommandAction::Resume ||
                 (options.action == CommandAction::Jobs && options.jobsCommand == "retry"));
         }

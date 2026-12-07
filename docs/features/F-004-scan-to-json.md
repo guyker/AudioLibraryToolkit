@@ -1,24 +1,36 @@
-# F-004: Scan libraries to JSON metadata
+# F-004: Catalog extraction and JSON export
 
 Status: active
 
 ## Behaviour
-Discovers album folders under a library, including audio files directly under the library root, and reads the
+`catalog` discovers album folders under a library, including audio files directly under the library root, and reads the
 case-insensitively matched extensions in `CatalogExtensions` (default `.flac` and `.mp3`) with TagLib. Preparation
 fails if the library root or any discovered source entry is a symlink or reparse point, including regular-file links;
 links are not followed or cataloged as their targets. Folders deeper than `RecursionDirectorySearchDepth` below the
 library root are not cataloged or traversed; each depth-limited folder is logged, counted in the menu option 2 preview
 and recorded in `scan-report.json` as a `scan_depth_limit_skipped` warning with its `affectedPath`. M4A/MP4,
 Ogg/Opus, WavPack/APE, WAV and AIFF can be enabled explicitly for TagLib property extraction. Each track uses catalog schema v2:
-technical properties, normalized tag arrays, raw scoped tag entries, and explicit support and analysis status. FLAC
-and MP3 also expose picture descriptors; chapter boundaries and tags are read through the linked FFmpeg libraries. The contract is
+technical properties, normalized tag arrays, raw scoped tag entries, selected extraction-group coverage, and explicit support and analysis status. FLAC
+and MP3 also expose picture descriptors with SHA-256 for available embedded payloads; linked artwork is not fetched.
+Chapter boundaries and tags are read through the linked FFmpeg libraries. The contract is
 `docs/schemas/media-catalog-v2.schema.json`; it does not contain picture payloads or claim byte-complete native
 metadata inventory.
-This is a TagLib/linked-FFmpeg catalog, not a raw FFmpeg JSON dump. Per-record non-fatal diagnostics are included
-with their records; `scan-report.json` records run status, counts, timing, and path-linked diagnostics for both
-successful and failed scans using `docs/schemas/scan-report-v2.schema.json`. A failed scan does not install staged
-catalog JSON, preserving the previous generated JSON set; the report is written separately when the output directory
-is available. Report counts distinguish discovered albums/tracks, successfully serialized albums/tracks, staged
+This is a TagLib/linked-FFmpeg catalog, not a raw FFmpeg JSON dump. Standard extraction is published to the shared
+SQLite catalog; optional JSON batches are written under `catalog-json/library-<identity-digest>/`.
+Extraction always includes G1 identity, G2 technical properties, G3 normalized tags and G5 structure. Optional
+groups are G4 raw tag entries, G6 validation findings, G7 integrity decode/hashes and G8 signal measurements.
+Standard enables G4/G6, Verify adds G7, and Analyze adds G7/G8; CLI `--include-group` and `--exclude-group`,
+worker `groupOverrides`, and the menu/Desktop advanced controls override optional groups for one run. Signal
+requires integrity. A record's `extractionGroups` identifies the groups actually present; incremental reuse requires
+coverage of every group requested by the current run. FLAC native-byte archives are a separate optional export, not
+an extraction group.
+Per-record non-fatal diagnostics are included with their records; a run-scoped
+`catalog-reports/library-<identity-digest>/<run-id>/scan-report.json` records run status, counts, timing, and path-linked diagnostics for both
+successful and failed scans using `docs/schemas/scan-report-v2.schema.json`. The report distinguishes accepted audio
+from skipped regular files by lowercase extension within the traversed directories. A failed extraction does not
+publish partial SQLite rows or install staged JSON, preserving the prior catalog and generated JSON set; the report is
+written separately when the output directory is available. Report counts distinguish discovered albums/tracks,
+successfully serialized albums/tracks, staged
 batches, and installed batches. Discovery counts can be partial if enumeration fails. Library-level diagnostics omit
 `albumPath`. Filesystem diagnostics carry an `affectedPath` and native error code/category when available; track paths also populate `filePath`. FFmpeg warnings/errors without a thread-local file context are captured
 at scan scope and intentionally remain unattributed to a track.
@@ -33,16 +45,16 @@ Live phase progress includes cache preparation, discovery, collection, library-w
 publication. Metadata totals do not restart at batch boundaries; reused records count as processed. Parallel activity
 identifies a representative latest file, not a sequential current track (F-010/F-012).
 FFmpeg format and stream tags are included with separate source scopes; older incremental records are reread to
-populate this inventory. Each successful scan also writes `scan-manifest.json`, which inventories every batch by
+populate this inventory. A JSON export writes `scan-manifest.json`, which inventories its batches by
 filename, size, and SHA-256. Separate byte-exact native FLAC metadata archives are optional and default to off via
-`ScanFlacMetadataArchives`; menu option 2 asks for a per-run choice, and CLI `--archive-flac-metadata` or
-`--no-archive-flac-metadata` overrides the configured default. Readable catalog JSON is written in either mode.
-When enabled, the manifest lists verified archives; when disabled, it records the policy and lists none. Album records carry the
-manifest scan ID. Duplicate detection, database import, and incremental cache reuse reject missing, extra, or changed
-batches before using the records. Legacy batches without a manifest ID remain readable. Native FLAC archives retain
+`ScanFlacMetadataArchives`; menu option 2 asks for a per-run choice, and CLI/worker `catalog --store archive` or
+`--store json,archive` selects the archive sink. When enabled, each archive run has its own manifest under
+`catalog-archives/library-<identity-digest>/<run-id>/`; the JSON export manifest records that it does not own archives.
+Album records carry the JSON manifest scan ID. Operations consuming JSON exports validate the complete batch set and
+hashes before use. Native FLAC archives retain
 the original FLAC marker, metadata blocks, and recognized leading/trailing ID3/APE tags without copying audio;
-when archiving is enabled, unsupported formats and counts are listed in the manifest and scan warnings. A successful
-rescan retires archives owned by the previous manifest even when archiving is disabled; a failed scan preserves them.
+when archiving is enabled, unsupported formats and counts are listed in the archive manifest and scan warnings.
+Archives are run-scoped: later scans, including archive-disabled scans, do not replace or retire prior runs.
 
 The reader records findings for missing title/artist/album tags, malformed track/disc numbers, non-ISO dates,
 malformed MusicBrainz UUIDs, ISRCs and EAN/UPC/GTIN check digits, inconsistent album-level tags within a directory,
@@ -53,46 +65,51 @@ track after its metadata read completes, with decode concurrency limited indepen
 asynchronous reads are disabled, metadata remains serial and requested decodes still use their bounded worker pool.
 A positive
 `MetadataScanMaxThreads` sets the cap; the default value `0` selects hardware concurrency (falling back to 4).
-The scan writes batches of up to `AlbumsSplitThreshold` albums to
-`OutDirectory/catalog-json/<name>/media_out_<name>[_<n>].json`. Previous generated JSON is replaced per library through staging,
-backup and rollback; databases and sources are not touched. The RapidJSON writer escapes control characters and
-omits unavailable optional fields instead of fabricating zero values. The configured `ScanTier` defaults to
-`catalog`; `scan --tier catalog|integrity|analysis` selects metadata-only, full-decode integrity, or decode plus
-signal-statistics analysis. Decode failures are retained in the record without discarding successfully read tags.
+The optional JSON sink writes batches of up to `AlbumsSplitThreshold` albums to
+`OutDirectory/catalog-json/library-<identity-digest>/media_out_<name>[_<n>].json`. Generated JSON is installed
+through staging, backup and rollback, independently of SQLite publication. The RapidJSON writer escapes control
+characters and omits unavailable optional fields instead of fabricating zero values. The `standard` profile is the
+default; `verify` adds full-decode integrity and `analyze` adds signal-statistics analysis. Decode failures are
+retained in the record without discarding successfully read tags.
 If discovery cannot read a directory, writing a JSON batch fails, or any accepted track has a read error or lacks usable audio technical metadata, the scan fails
 before installing staged JSON, leaving the previous generated files unchanged.
-Album objects include the source `"Library Root"` for stable downstream database identity. With `Incremental=true`,
-unchanged records are reused only when the source path, file size, full-precision modification time match and the cached tier is the requested tier or higher;
-`scan --full-rescan` forces metadata rereads.
+Album objects include the source `"Library Root"` for stable downstream identity. With incremental cataloging enabled,
+unchanged records are reused only when the source path, file size, full-precision modification time match and the
+cached profile is the requested profile or higher; `catalog --full-rescan` forces metadata rereads.
 `Tools.FFmpeg.Analysis` configures true-peak work and the leading/trailing silence threshold for the analysis tier.
 Changing either invalidates cached analysis measurements; old records without those configuration indicators are
 reread. Turning true peak off keeps sample-peak and integrity checks. `Tools.FFmpeg.Probe` controls linked-library
 metadata probe budgets, not the stricter repair decoder.
 Set `JsonBatchTargetBytes` to a positive hard byte limit; the default 0 disables size-based splitting. Albums that
 exceed it are split into indexed track fragments. If one track and its envelope cannot fit, the scan fails and
-preserves prior catalog files. Duplicate detection and database import validate the complete manifest inventory and
-then reassemble fragment sets before use.
+preserves prior catalog files. Duplicate detection reads committed SQLite, not JSON exports. Optional JSON consumers validate the complete manifest
+inventory and then reassemble fragment sets before use.
+
+Menu option 2 ("Catalog library") uses the same SQLite-first operation as CLI/worker `catalog`. SQLite publication
+uses the in-memory records and does not require JSON or FLAC archives. Optional exports install independently of
+the SQLite commit, and a per-run report identifies whether SQLite was committed when an export fails.
 
 ## Entry points
-- `AudioLibraryToolkit scan <library> [--output-dir] [--full-rescan] [--tier catalog|integrity|analysis] [--archive-flac-metadata|--no-archive-flac-metadata]` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
-- Menu option 2 → `app/AudioLibraryToolkitMain.cpp#ScanFolderAndCreateJSON`, `app/AudioLibraryToolkitMain.cpp#installGeneratedFiles`
+- `AudioLibraryToolkit catalog <library-id-or-path...> [--profile standard|verify|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--output-dir]` and worker `catalog` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::Catalog`
+- Menu option 2 → `app/AudioLibraryToolkitMain.cpp#CatalogConfiguredLibraries`, `app/AudioLibraryToolkitMain.cpp#installGeneratedFiles`
 - `catalog/AlbumCollection.cpp#AlbumCollection::LoadAlbumsCo`, `catalog/AlbumCollection.cpp#AlbumCollection::ImportMetadata`,
   `catalog/AlbumCollection.cpp#AlbumCollection::SaveAlbumsToJSON`
 - `metadata/TagLibReader.cpp#TagLibReader::Read`, `catalog/MediaRecordJson.cpp#SerializeMediaRecord`
 
 ## Design and knowledge
-- DESIGN: `AudioLibraryToolkit/DESIGN.md` → Scan to JSON; Files and schemas (album JSON)
+- DESIGN: `AudioLibraryToolkit/DESIGN.md` → Catalog extraction and optional exports; Files and schemas (album JSON)
 - Schema: `docs/schemas/media-catalog-v2.schema.json`
 - Manifest schema: `docs/schemas/scan-manifest-v1.schema.json`
 - Scan report schema: `docs/schemas/scan-report-v2.schema.json` (version 1 remains available for older reports)
-- K-051 manifest-owned scan output replacement; K-053 opt-in FLAC scan archives; K-035 fail scans before installing incomplete metadata; K-065 operation layout and legacy input compatibility;
+- K-051 manifest-owned scan output replacement; K-122 opt-in FLAC metadata archives; K-035 fail scans before installing incomplete metadata; K-120 shared catalog storage; K-123 mandatory evidence and optional group coverage;
   K-058 source symlink/reparse-point rejection
 
 ## Acceptance checks
 - [x] Changing silence/true-peak settings reanalyzes unchanged files and produces the configured measurements;
       repeating the same settings reuses the refreshed records without changing source bytes.
 - [ ] Output JSON validates against the v2 schema and contains one object per album with non-empty `Tracks`.
-- [ ] Menu and CLI publish under `catalog-json/<library-name>`; menu options 3 and 4 consume that complete batch set.
+- [ ] Menu and CLI `catalog` publish SQLite and optionally export under `catalog-json/library-<identity-digest>`;
+      menu option 3 reads SQLite rather than JSON.
 - [ ] A failed scan leaves the previous `media_out_*.json` files unchanged.
 - [ ] Successful scans write a completed `scan-report.json` with discovered, serialized, staged, installed, and diagnostic counts.
 - [ ] Failed scans preserve prior generated JSON and identify the failing album/track plus the underlying diagnostic in `scan-report.json`.
@@ -117,17 +134,18 @@ then reassemble fragment sets before use.
 - [ ] A TagLib extraction failure reports the source path and underlying diagnostic.
 - [ ] Session logs retain contextual TagLib/FFmpeg diagnostics without assigning unscoped errors to a track; redirected output has no terminal control sequences (F-010).
 - [ ] Output directory overlapping the source library is rejected.
-- [ ] On Windows, repeated scans work under near-limit and longer output paths, including toggling and retiring archives whose full paths exceed `MAX_PATH`.
+- [ ] On Windows, catalog reports, JSON exports and run-scoped archives work under near-limit and longer output paths.
 - [ ] With the byte target disabled, batch count = ceil(albums / `AlbumsSplitThreshold`).
 - [ ] With a byte limit, all batches fit, large albums reassemble correctly, and an oversized track fails safely.
 - [ ] Archive export defaults to off; menu choice and CLI flags override the configured default without changing catalog tags.
-- [ ] A successful scan writes a manifest whose batch hashes/sizes match the complete batch set and whose enabled archives verify against native FLAC sources.
-- [ ] Missing or modified batches, missing archives, and a missing manifest for manifest-marked albums fail before duplicate, database, or cache use.
+- [ ] A successful JSON export writes a manifest whose batch hashes/sizes match the complete batch set; enabled archives have a separate run-scoped manifest and verify against native FLAC sources.
+- [ ] Every record declares its extracted groups; mandatory groups remain present, optional group overrides are honored, signal without integrity is rejected, and incremental reuse rereads records that lack requested coverage.
+- [ ] Missing or modified JSON batches fail before an export consumer uses them; damaged archive manifests fail archive validation.
 - [ ] With archiving enabled, unsupported formats are identified and counted without claiming byte-exact archive coverage.
-- [ ] A failed scan/install preserves the previous manifest, JSON batches, and metadata archives; unrelated files and databases remain unchanged.
-- [ ] A successful rescan retires only archives owned by the previous manifest, including when export is disabled.
+- [ ] An extraction failure preserves prior SQLite rows and installed exports. A JSON or archive publication failure does not roll back SQLite; failed JSON replacement preserves the previous manifest and batches, and archive publication leaves earlier run-scoped archives intact.
+- [ ] A later scan, including one with archives disabled, leaves prior run-scoped archives unchanged.
 - [ ] With `JsonBatchTargetBytes=0`, serialization streams the album wrapper and one track record at a time.
-- [ ] Missing, duplicate, inconsistent or mixed album fragments are rejected before database import or duplicate detection.
+- [ ] Missing, duplicate, inconsistent or mixed album fragments are rejected before JSON export consumption.
 - [ ] With async metadata reads enabled, scan succeeds when the configured worker cap is lower than the album's track count.
 - [ ] Same-size source edits within one second invalidate incremental cache records, and album-level findings are recomputed after cache reuse.
 
@@ -140,7 +158,7 @@ then reassemble fragment sets before use.
   report-write failures attempt a report in a safe system temporary directory; failures before the scan is
   initialized, or when that directory is unavailable or overlaps a source library, can only be logged.
 - The manifest detects output changes relative to the generated inventory; it is not a signed authenticity mechanism.
-- Legacy catalogs without a manifest can still be consumed, but cannot provide manifest-level detection of a missing complete batch.
+- JSON exports are optional; duplicate matching reads SQLite directly and does not consume JSON batches.
 - Compressed ID3 frame handling depends on whether the build includes ZLIB.
 - Analysis includes per-track EBU R128 values when the filter is available, sample statistics and a fixed -60 dBFS leading/trailing silence threshold; it does not calculate album loudness or detect upsampling/lossy-origin cutoffs.
 - True effective resolution, Chromaprint fingerprints, full native block inventory, and some planned quality heuristics remain unavailable.

@@ -24,13 +24,13 @@ def main():
             env["XDG_STATE_HOME"] = str(root / "state-home")
         if os.name == "nt":
             env["LOCALAPPDATA"] = str(root / "local")
-            config = Path(env["LOCALAPPDATA"]) / "AudioLibraryToolkit" / "config.json"
+            config = Path(env["LOCALAPPDATA"]) / "AudioLibraryToolkit" / "v1" / "config.json"
         elif sys.platform == "darwin":
             env["HOME"] = str(root / "home")
-            config = Path(env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "config.json"
+            config = Path(env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "v1" / "config.json"
         else:
             env["XDG_CONFIG_HOME"] = str(root / "config-home")
-            config = Path(env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "config.json"
+            config = Path(env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "v1" / "config.json"
 
         def run(*args, stdin=""):
             return subprocess.run(
@@ -57,9 +57,9 @@ def main():
             redirected_env["HOME"] = str(root / "redirected-home")
             redirected_env["XDG_CONFIG_HOME"] = str(root / "redirected-config")
             if sys.platform == "darwin":
-                redirected_config = Path(redirected_env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "config.json"
+                redirected_config = Path(redirected_env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "v1" / "config.json"
             else:
-                redirected_config = Path(redirected_env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "config.json"
+                redirected_config = Path(redirected_env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "v1" / "config.json"
             master, slave = pty.openpty()
             try:
                 result = subprocess.run(
@@ -80,9 +80,9 @@ def main():
             interactive_env["HOME"] = str(root / "interactive-home")
             interactive_env["XDG_CONFIG_HOME"] = str(root / "interactive-config")
             if sys.platform == "darwin":
-                interactive_config = Path(interactive_env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "config.json"
+                interactive_config = Path(interactive_env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "v1" / "config.json"
             else:
-                interactive_config = Path(interactive_env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "config.json"
+                interactive_config = Path(interactive_env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "v1" / "config.json"
             master, slave = pty.openpty()
             process = None
             try:
@@ -105,6 +105,16 @@ def main():
             assert interactive_settings["Library"]["OutDirectory"] == str(destination)
             assert interactive_settings["Library"]["MediaDirectoryList"][0]["mediaPath"] == str(library)
 
+        prototype_config = config.parent.parent / "config.json"
+        prototype_config.parent.mkdir(parents=True, exist_ok=True)
+        prototype_config.write_text('{"LogLevel":4}\n', encoding="utf-8")
+        prototype_contents = prototype_config.read_bytes()
+        prototype_result = run()
+        prototype_text = prototype_result.stdout + prototype_result.stderr
+        assert prototype_result.returncode != 0 and "not read, changed, or migrated" in prototype_text, prototype_text
+        assert prototype_config.read_bytes() == prototype_contents, "Prototype configuration was changed"
+        assert config.exists(), "A fresh versioned configuration was not created"
+
         settings["Library"]["OutDirectory"] = str(destination)
         config.write_text(json.dumps(settings), encoding="utf-8")
         before = config.read_bytes()
@@ -112,7 +122,9 @@ def main():
         assert result.returncode != 0 and "at least one active" in result.stdout + result.stderr
         assert config.read_bytes() == before, "Incomplete user configuration was modified"
 
-        settings["Library"]["MediaDirectoryList"] = [{"isActive": True, "mediaPath": str(library)}]
+        settings["Library"]["MediaDirectoryList"] = [{
+            "LibraryId": "c0a80123-4567-489a-bcde-123456789abc",
+            "isActive": True, "mediaPath": str(library)}]
         config.write_text(json.dumps(settings), encoding="utf-8")
         result = run(stdin="0\n")
         assert result.returncode == 0, result.stdout + result.stderr
@@ -132,7 +144,7 @@ def main():
         assert result.returncode == 0 and str(custom) in result.stdout, result.stdout + result.stderr
 
         missing = root / "missing.json"
-        result = run("scan", library, "--output-dir", destination, "--config", missing)
+        result = run("catalog", library, "--output-dir", destination, "--config", missing)
         assert result.returncode != 0 and str(missing) in result.stdout + result.stderr
         assert not missing.exists(), "An explicit missing config was created"
 

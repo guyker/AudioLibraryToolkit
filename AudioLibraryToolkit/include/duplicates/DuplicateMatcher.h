@@ -42,6 +42,8 @@ namespace DuplicateMatcher
         std::optional<int> track;
         std::string title;
         std::string flacMd5;
+        std::string pcmSha256;
+        bool operator==(const TrackProfile&) const = default;
     };
 
     struct AlbumProfile
@@ -52,6 +54,7 @@ namespace DuplicateMatcher
         std::vector<std::string> trackArtists;
         std::string musicBrainzId;
         std::vector<TrackProfile> tracks;
+        bool operator==(const AlbumProfile&) const = default;
     };
 
     struct TrackPair

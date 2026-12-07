@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 
 struct RepairPcmProof
 {
@@ -29,6 +30,7 @@ public:
     static RepairPcmProof Prove(const std::filesystem::path& path, bool flac,
         std::optional<std::uint64_t> frameOffset = {}, bool retainPartialPcm = false);
     static std::optional<std::string> FileSha256(const std::filesystem::path& path);
+    static std::optional<std::string> BytesSha256(std::string_view bytes);
     // Decodes the best audio stream and measures BS.1770 loudness blocks and sample peak.
     static bool MeasureLoudness(const std::filesystem::path& path, LoudnessMeasurement& measurement,
         std::string& error);

@@ -327,7 +327,8 @@ int main(int argc, char** argv)
         const auto manuallyEditedConfig = testRoot / "manually-edited.json";
         auto manuallyEdited = AppSettingsJson::GetDefaultSettings();
         manuallyEdited.MediaDirectoryList.push_back(
-            { true, CommonUtils::path_to_utf8(library / fs::path{}), std::nullopt });
+            { true, CommonUtils::path_to_utf8(library / fs::path{}), std::nullopt,
+                "d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841" });
         manuallyEdited.saveToFile(manuallyEditedConfig);
         const auto manuallyLoaded = AppSettingsJson::LoadWithDefaults(manuallyEditedConfig, errorMessage);
         require(manuallyLoaded != nullptr && manuallyLoaded->MediaDirectoryList.size() == 1 &&

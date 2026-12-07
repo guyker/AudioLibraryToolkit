@@ -9,7 +9,6 @@ import {
   WorkerRunControl,
   WORKER_PROTOCOL_VERSION,
   parseCatalogInventory,
-  parseCatalogRemoval,
   parseUnfinishedWork,
   parseWorkerEvent,
 } from "../dist/index.js";
@@ -35,22 +34,18 @@ test("parses unfinished-work records and ignores other output", () => {
 
 test("parses catalog inventory records and ignores malformed or non-record output", () => {
   const ready = {
-    name: "Library A", sourcePath: "D:\\Music\\A", catalogPath: "E:\\out\\catalog-json\\A",
-    status: "ready", reason: "", scanId: "scan-a", contentKey: "content-a", active: true,
+    name: "Library A", libraryId: "music-a", sourcePath: "D:\\Music\\A", catalogPath: "E:\\db\\catalog.sqlite",
+    status: "ready", reason: "", contentKey: "music-a:1", active: true,
     albumCount: 12, trackCount: 48,
   };
-  const unavailable = { ...ready, name: "Library B", status: "scanning", active: false, albumCount: 0 };
+  const unavailable = { ...ready, name: "Library B", libraryId: "music-b",
+    status: "not-scanned", contentKey: "", active: false, albumCount: 0, trackCount: 0 };
+  const { libraryId: _libraryId, ...prototype } = ready;
   assert.deepEqual(parseCatalogInventory(
-    `diagnostic output\n${JSON.stringify(ready)}\n{not json\n${JSON.stringify(unavailable)}\n`),
+    `diagnostic output\n${JSON.stringify(ready)}\n{not json\n${JSON.stringify(prototype)}\n${JSON.stringify(unavailable)}\n`),
   [ready, unavailable]);
   assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, status: "unrecognized" })}\n`), []);
   assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, albumCount: 1.5 })}\n`), []);
-});
-
-test("parses the catalog removal record", () => {
-  const record = { catalogPath: "E:\\out\\catalog-json\\old", removed: false, reason: "not an orphan" };
-  assert.deepEqual(parseCatalogRemoval(`log line\n{bad\n${JSON.stringify(record)}\n`), record);
-  assert.equal(parseCatalogRemoval(`${JSON.stringify({ ...record, removed: "yes" })}\n`), undefined);
 });
 
 test("sends a pause control line for the running request and keeps the paused job id", async () => {
@@ -98,10 +93,10 @@ test("parses a compatible ready event and its advertised operations", () => {
     protocolVersion: WORKER_PROTOCOL_VERSION,
     requestId: "",
     type: "ready",
-    capabilities: ["convert", "scan", "initializeDefaultConfig"],
+    capabilities: ["convert", "catalog", "initializeDefaultConfig"],
   }));
   assert.equal(event.type, "ready");
-  assert.deepEqual(event.capabilities, ["convert", "scan", "initializeDefaultConfig"]);
+  assert.deepEqual(event.capabilities, ["convert", "catalog", "initializeDefaultConfig"]);
 });
 
 test("rejects malformed, incompatible, and unknown events", () => {
@@ -245,5 +240,44 @@ test("does not send an operation absent from the worker capability list", async 
     operation: "repair",
     parameters: { inputPath: "generated-fixture" },
   }), /does not advertise support for operation "repair"/);
+  assert.equal(requestText, "");
+});
+
+test("does not send catalog group overrides without the advertised worker feature", async () => {
+  let requestText = "";
+  const spawnWorker = () => {
+    const child = new EventEmitter();
+    child.pid = undefined;
+    child.kill = () => true;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new Writable({
+      write(chunk, _encoding, callback) {
+        requestText += chunk.toString();
+        callback();
+      },
+    });
+    setImmediate(() => {
+      child.stdout.write(JSON.stringify({
+        protocolVersion: WORKER_PROTOCOL_VERSION,
+        requestId: "",
+        type: "ready",
+        capabilities: ["catalog"],
+        features: ["progress.structured.v1"],
+      }) + "\n");
+      setImmediate(() => {
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", 0, null);
+      });
+    });
+    return child;
+  };
+  const client = new WorkerClient("fixture-worker", process.env, spawnWorker);
+
+  await assert.rejects(client.run({
+    operation: "catalog",
+    parameters: { inputPath: "generated-fixture", groupOverrides: { rawTags: false } },
+  }), /does not advertise support for catalog extraction-group overrides/);
   assert.equal(requestText, "");
 });

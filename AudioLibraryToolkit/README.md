@@ -12,17 +12,16 @@ audio integrity, repair FLAC and MP3 metadata, convert audio, and export a searc
 ## What can it do?
 
 - **Find duplicate music albums:** compare scanned albums using names, MusicBrainz IDs, FLAC MD5s and track details.
-- **Scan and catalog a music library:** collect tags and audio properties in JSON, optionally check audio integrity,
-  and import the results into SQLite.
+- **Catalog a music library:** collect tags, audio properties and checks in the shared SQLite catalog, with optional JSON and native FLAC metadata exports.
 - **Repair FLAC and MP3 metadata:** preview recognized problems and write repaired copies without re-encoding audio.
 - **Convert audio:** create configurable FLAC files (default 16-bit / 44.1 kHz; sample rate, bit depth, channels, tags, cue sheets and artwork are all tunable) or convert lossless audio to MP3, Opus or AAC using FFmpeg.
 
 Scanning and duplicate checking are read-only with respect to the music library. Conversion and repair write to a
 separate output tree. Source libraries are strictly read-only in every option: no file or folder in a source is ever
 created, modified, renamed or deleted. The interactive duplicate-review menu can optionally copy an album to
-quarantine after explicit confirmation; you delete originals yourself. The only exception is a worker client
-(the Desktop app) moving duplicate albums the user explicitly selected to `removed-duplicates` after a verified copy,
-always keeping at least one album per group. Review matches yourself: the tool does not automatically choose which copy to keep.
+quarantine after explicit confirmation; worker-selected albums use the same verified copy-only behavior. You delete
+originals yourself if desired. The obsolete worker `duplicateSelectionAction` parameter is rejected. Review matches
+yourself: the tool does not automatically choose which copy to keep.
 
 ## Quick start
 
@@ -35,13 +34,18 @@ These Windows examples use an existing `D:\Music` library and output locations o
 own system. On Linux, use Linux paths instead.
 
 ```text
-AudioLibraryToolkit scan "D:\Music" --output-dir "E:\AudioOutput"
-AudioLibraryToolkit duplicates "E:\AudioOutput\catalog-json\Music"
+AudioLibraryToolkit catalog "D:\Music"
+AudioLibraryToolkit catalogs
+AudioLibraryToolkit duplicates --library-id <id>
 AudioLibraryToolkit repair "D:\Music" --output-dir "E:\AudioOutput" --dry-run
 AudioLibraryToolkit convert "D:\Music" --to mp3 --output-dir "E:\AudioOutput"
 ```
 
-By default, scanning catalogs FLAC and MP3 without decoding audio; use `scan --tier integrity` for full-decode checks.
+By default, cataloging stores tags and technical data in the shared SQLite catalog without decoding audio. Use
+`catalog --profile verify` for full-decode integrity checks or `--profile analyze` for signal measurements; add
+`--store json` or `--store archive` to select optional file exports. Optional extraction groups can be selected
+per run with repeatable `--include-group`/`--exclude-group` flags (`raw-tags`, `findings`, `integrity`, `signal`);
+identity, technical properties, normalized tags and structure remain mandatory.
 Run `AudioLibraryToolkit` without arguments for the interactive menu. The conversion command requires an FFmpeg
 executable; lossy targets also require its `libmp3lame` (MP3) or `libopus` (Opus) encoder; AAC uses FFmpeg's native
 `aac` encoder.
@@ -54,7 +58,8 @@ Found 1 duplicate album pair(s) in 1 group(s) (exact 1, strong 0, probable 0, pa
   ## CONFIDENCE: EXACT   scale: [EXACT] > strong > probable; partial (coverage-only)
     Coverage: 1/1 scanned tracks in [1], 1/1 in [2]; currently readable pairs 1/1.
     Match methods: flac-md5=1
-    Exact means all paired stored FLAC MD5s matched, NOT byte-identical files or a fresh audio verification.
+    Exact means every pair has matching recorded PCM SHA-256 or declared FLAC MD5, not byte-identical files or
+    fresh audio verification.
 ```
 
 ## Output layout
@@ -64,26 +69,23 @@ Found 1 duplicate album pair(s) in 1 group(s) (exact 1, strong 0, probable 0, pa
 | Operation | Output below the base root |
 |---|---|
 | 1 / `convert --to flac` | `normalized-flac\<library-name>` |
-| 2 / `scan` | `catalog-json\<library-name>` |
-| 3 / confirmed duplicate quarantine copy | `quarantine\<unique-move-folder>\<album-folder>` |
-| Worker duplicate move (Desktop) | `removed-duplicates\<unique-move-folder>\<album-folder>` |
-| 4 / `db import` | `catalog-sqlite\<library-name>\catalog-v2.sqlite` |
-| 6 / `convert --to mp3` | `converted-mp3\<library-name>` |
+| 2 / `catalog` | Shared SQLite; reports in `catalog-reports`, optional `catalog-json` and `catalog-archives` |
+| 3 / confirmed duplicate quarantine copy | `quarantine\<unique-copy-folder>\<album-folder>` |
+| 4 / `Inspect & repair files` or `repair` | `repaired-metadata\<library-name>` |
 | `convert --to opus` / `--to aac` | `converted-opus\<library-name>` / `converted-aac\<library-name>` |
-| 7 / `repair` | `repaired-metadata\<library-name>` |
+
+The shared SQLite catalog defaults to `catalog.sqlite` in the versioned per-user configuration directory.
+`Catalog.DatabasePath` can select another supported local-storage path. The menu, CLI and worker can match duplicates
+from this database without JSON exports.
 
 Relative source paths are retained within conversion and repair output. Audits, reports and sidecars stay alongside
-the output they describe. CLI commands use the input folder name; menu operations use configured `mediaName` when set.
+the output they describe. CLI commands use the input folder name; menu operations use a non-empty configured
+`mediaName`, otherwise they use the input folder name.
 Conversion preparation rejects internal `.afc-convert-...` temporary files in the source with recovery guidance;
 review them before moving them outside the source tree. No artifacts are automatically deleted or ignored.
 
-Menu options 3 and 4 automatically read option 2's `catalog-json` output. If that library's new catalog folder is
-absent, they can read the previous `<base-root>\<library-name>` scan folder with a warning. Old and new batches are
-never merged, and an empty or corrupt new catalog does not fall back to older data. Explicit CLI catalog inputs can
-still point to previous scan locations.
-
-Previous `FLAC`, `MP3`, `FIXED`, `deleted` and catalog folders are not renamed, moved or deleted. Existing databases at
-previous locations are not migrated; importing into a new database location creates a new catalog there.
+Duplicate readiness checks require a matching stable library ID and configured root. The `Catalog library` menu
+publishes SQLite from one extraction pass, with optional JSON and native FLAC metadata exports.
 
 ## Detailed overview
 
@@ -106,14 +108,21 @@ explicitly. Native metadata inventory is partial for FLAC/MP3 and unsupported fo
 
 <h3>Album Organization and Persistence:</h3>
 1. It organizes the discovered audio files into "albums" based on their folder structure.
-2. It can save this collected album and track metadata into JSON files, potentially splitting large collections into multiple JSON files for easier management.
-3. It can also load album and track metadata from these previously saved JSON files.
-4. It can export the collected metadata into a SQLite database for structured storage and querying.
+2. **Catalog library** publishes to shared SQLite by default. Before the preview, type `JSON` to toggle the JSON
+   export, independently of the `YES`/`NO` choice for byte-exact FLAC metadata archives.
+3. Use `AudioLibraryToolkit catalog <library-id-or-path...>` to publish directly to shared SQLite. Select
+   `--profile standard`, `verify`, or `analyze`; add `--store json`, `archive`, or `json,archive` for optional
+   exports. Repeat `--include-group raw-tags` or `--exclude-group findings` to override optional extraction groups;
+   signal measurements require integrity decoding. A failed export does not undo a committed catalog. CLI and
+   worker `catalog` use the same SQLite-first operation; JSON exports are not an import source.
 
-<h3>Audio File Conversion/Processing (Limited Scope):</h3>
-1. The `convert` command uses FFmpeg to write FLAC or convert FLAC to MP3 into a separate output tree and leaves source files unchanged. The legacy menu remains available without arguments during the CLI transition.
+<h3>Audio File Conversion/Processing:</h3>
+1. The `convert` command uses FFmpeg to write FLAC or convert supported sources to MP3, Opus or AAC into a separate
+   output tree and leaves source files unchanged.
 
 <h3>Duplicate Album Detection and Comparison:</h3>
+Run `AudioLibraryToolkit catalogs` to list stable library IDs, then use
+`AudioLibraryToolkit duplicates --library-id <id> --library-id <other-id>` to compare committed catalogs without JSON exports.
 1. A key feature is finding "duplicate" albums within the scanned collection (`DuplicateMatcher`). Candidates share a
    normalized album name (case, accents and punctuation ignored), a MusicBrainz release ID, or a stored FLAC MD5.
    Track pairing maximizes matched tracks; its deterministic search order prefers MD5, disc/track number, title, then
@@ -122,10 +131,9 @@ explicitly. Native metadata inventory is partial for FLAC/MP3 and unsupported fo
    exact, strong, probable or partial and grouped, so three copies form one group. The same folder loaded twice
    (overlapping libraries) is compared once. Fuzzy names, edition-text stripping and partial (unequal track count)
    matches are opt-in settings.
-2. Before matching, menu option 3 lists all configured and discovered catalogs. It checks ready, complete catalogs by
-   default when their collection is enabled; other catalogs remain visible with a reason but cannot be selected.
-   Toggle any set of ready collections and run matching without rescanning. After another option 2 scan, return to
-   option 3 to refresh the list.
+2. The interactive duplicate menu selects committed libraries from the shared SQLite catalog by stable library ID.
+   Libraries with changed roots or no committed full run are unavailable. CLI and worker duplicate operations also
+   require stable library IDs; JSON directories are not duplicate-matching inputs.
 3. Candidate pairs are re-probed. A numbered album recap and track-by-track comparison show why each pair matched,
    coverage, edition/release tags, format/resolution, durations and differences, missing/added tracks and full differing
    tags. Stored hashes, artwork and integrity results are clearly scan-only; changed files prompt a rescan warning.
@@ -137,7 +145,7 @@ explicitly. Native metadata inventory is partial for FLAC/MP3 and unsupported fo
    album is never changed or deleted. A unique destination and `move.json` receipt are retained. Direct match
    relationships are shown, and a selection that disconnects the remaining group is refused. Later pairs involving a
    quarantined folder are skipped. After deleting reviewed originals yourself, rerun option 2 to refresh the
-   scan; option 4 reimports current albums but does not purge absent albums from an existing database.
+   scan to update the shared catalog.
    Library roots, linked/nested pairs and unsafe output overlap cannot be quarantined.
    The `duplicates` command stays noninteractive/read-only and opens folders only with `--open`. Use
    `--report <new file>` to write a JSON report of groups, evidence, track pairings and optional structured current
@@ -146,82 +154,21 @@ explicitly. Native metadata inventory is partial for FLAC/MP3 and unsupported fo
    Reports must be outside source
    libraries; legacy input without library-root metadata cannot be reported.
 
-<h3>Legacy interactive menu (no arguments):</h3>
-The compact menu shows numbered actions; selecting one displays its input, output and file changes. Enter one number and
-press Enter; invalid input is retried, `0` exits, and end-of-input exits without running an action.
-Option `5` is explicitly unavailable: scan with `2`, then import into SQLite with `4`.
-Option `1` writes to `OutDirectory\normalized-flac\<mediaName>` and leaves the source tree untouched.
-It uses `Tools.FFmpeg.Flac` (default 16-bit / 44.1 kHz with triangular dithering; see [FLAC output options](#flac-output-options)), maps tags and supported embedded pictures,
-archives original native FLAC metadata in `<filename>.flac.flac-metadata` sidecars when
-`MetadataSidecars.ConvertToFlac` is `optional` or `required` (default `disabled`), and keeps every written
-folder complete: other regular files there, including MP3 beside converted tracks, are copied unchanged, as are
-folders without audio (artwork, scans, empty folders). A folder whose subtree contains audio but nothing to
-convert is skipped entirely and listed in `conversion-audit.json`; a library without conversions produces only
-that report. Folder names and relative paths stay intact. Existing outputs are rejected;
-use explicit `convert --overwrite` to replace outputs, or `--update` to keep current ones and convert only new or
-changed sources. When existing destinations alone block option 1 or 6, the preview offers `UPDATE` for that run.
-No active libraries is an error. `<mediaName>` defaults to the source folder name.
-Selected actions show an operation preview with absolute configured input/output paths, input counts,
-conversion quality/overwrite policies, and existing or duplicate destinations. Options `1`, `2`, `3`, `4`,
-`6` and `7` require `RUN` after the preview (Enter/EOF cancels).
-No catalog, conversion or repair output files/directories are written during preview. A scan preflight or discovery
-failure attempts a diagnostic report in a safe system temporary directory. All active conversion libraries are planned
-before execution, so a conflict in a later library prevents earlier libraries from being converted.
-Conversion (option 1), catalog scanning (option 2) and repair (option 7) fail during preparation if the source
-library contains any file or directory symlink/Windows reparse point; they neither follow nor silently skip links.
-Option 2's separate recursion-depth limit still skips over-depth directories with a warning.
-The prepared audio/companion lists, scan album batches and JSON input lists are reused for execution.
-Scan previews discover albums without collecting track metadata until confirmed. Source quality/channel
-checks remain part of conversion; counts and destination checks reflect preview-time file state.
-Enter `?` at the selection prompt to see all action descriptions without scanning or writing.
-At the preview confirmation, `BACK` returns to the menu and `EXIT` quits without starting the action.
-Starting an action uses the same single `RUN` confirmation. Optional album quarantine copies during option 3 require a separate `COPY`.
-Enter, unrecognized confirmation text or EOF still cancels and exits. Option numbers are unchanged.
-Option `2` asks whether to export separate byte-exact native FLAC metadata archives; the configured default is
-`ScanFlacMetadataArchives` (normally `false`). Enter keeps that default; `YES` or `NO` applies only to the current
-operation. The preview states that previous manifest-owned archives are retired after a successful scan.
-Finished manual actions report `Completed`, `Partially completed` or `Failed` (`Stopped by user` for an early duplicate-review stop), elapsed execution time,
-output locations, completed work and copied files. Counts reflect successfully installed audio,
-installed JSON batch files (not optional error reports), committed JSON database batches, or fully
-processed duplicate pairs; they are not preview estimates. A failure stops at the first error (unless `ContinueOnError` is set) and
-does not count unattempted work as failed or imply whole-operation rollback. Preflight failures state
-that no action started; cancellation and Back/Exit do not print a success summary.
-Option `6` prompts for MP3 VBR quality `0-9` (default `0`, highest quality), multichannel stereo
-downmix (default `NO`) and overwrite (default `NO`) before preparing the preview. Enter keeps each
-default; invalid values are retried, and `BACK`/`EXIT` or EOF cancels without conversion.
-The final preview shows the selected settings and still requires `RUN`. Overwrite applies to MP3,
-metadata sidecars and copied companions, never to source files. Settings are per operation and reset
-to safe defaults when selecting option `6` again; they do not modify config.json.
-Option `7` checks FLAC and MP3 files for common metadata defects (redundant ID3/APE tags, duplicate or empty tags,
-wrong picture MIME types or FLAC picture dimensions/depth, invalid FLAC seek tables, ID3v2.3 encoding errors, and more). It writes repaired copies to
-`OutDirectory\repaired-metadata\<mediaName>`, copying only affected folders and keeping other files unchanged. By default
-the inferred audio range is copied unchanged, without decoding. At the menu prompt enter `CATEGORIES` to change this run's
-checks before choosing overwrite or ID3v1 removal; normal answers still work. Audio integrity fixes change file bytes but
-never decoded audio. Repair does not write to source files. Conflicting values, invalid comments, unsupported
-ID3 layouts and unreadable files are left for manual review and listed in `repair-report.json`. Before `RUN`, option 7
-shows counts by rule and prints the path to a searchable HTML preview with every planned change and unresolved finding,
-grouped by issue with separate risks of leaving each finding unchanged or applying its fix. The preview is saved outside the source libraries;
-cancelling leaves the preview but creates no `repaired-metadata` output. After execution, open the printed `repair-summary.html` path for a
-searchable issue-first and album-folder view of installed changes, compatibility cautions and unresolved findings.
-Nested output symlinks/junctions that redirect destinations are rejected and checked again before writes.
-Redundant MP3 ID3v1 tags are kept unless removal is explicitly enabled, to
-preserve compatibility with older players. Four workers inspect and stage files concurrently.
-
-The console menu options are:
-
-- `1` converts audio to FLAC in a separate output tree.
-- `2` scans directories and creates JSON metadata files.
-- `3` processes existing JSON files to find duplicate albums.
-- `4` imports JSON files into the SQLite catalog.
-- `5` is unavailable (see above).
-- `6` converts active configured libraries from FLAC to MP3, writing to
-   `OutDirectory\converted-mp3\<mediaName>` (defaults to the source folder name). It defaults to VBR quality 0,
-   preserves metadata/companions, never changes sources, and rejects existing destinations or
-   multichannel input unless overwrite or stereo downmix is explicitly enabled.
-- `7` validates FLAC/MP3 metadata and optionally stream integrity and container structure into `OutDirectory\repaired-metadata\<mediaName>` without
-   changing sources; it requires `RUN` after preview.
-- `8` lists unfinished (paused or interrupted) work and offers resume, retry of failed items, or dismissal. The menu
-   also lists unfinished work when it starts.
+<h3>Interactive menu (no arguments):</h3>
+The workflow-oriented menu offers **Convert library**, **Catalog library**, **Find duplicate albums**,
+**Inspect & repair files**, and **More tools**. Conversion target selection includes FLAC, MP3, Opus and AAC.
+Catalog library defaults to the active sources; type `LIBRARIES` to select configured sources for this run.
+It publishes extracted records into SQLite; JSON and native FLAC archives are optional exports. Advanced extraction
+groups let each run omit raw tags, findings, integrity work or signal measurements without omitting duplicate-matching
+identity, technical properties, normalized tags or structure.
+Duplicate matching reads the committed shared catalog; it does not require the JSON export. Inspect & repair files
+creates separate verified copies and never modifies sources. More tools contains Unfinished work and Manage catalogs.
+Manage catalogs can validate committed records and any present JSON/archive export manifests and hashes, or regenerate
+JSON from SQLite without reopening source audio.
+After changing a library's configured root, use Manage catalogs and confirm `RELINK` to retain its ID and history
+if the files at the new path match the committed evidence.
+Operations show a preview and require `RUN`; confirmed duplicate quarantine copies require a separate `COPY`.
+Canceling before confirmation creates no operation output (except documented safe temporary diagnostic reports).
 
 ## Pause and resume
 
@@ -353,9 +300,9 @@ Without `--config`, the per-user file is:
 
 | Platform | Configuration file |
 |---|---|
-| Windows | `%LOCALAPPDATA%\AudioLibraryToolkit\config.json` |
-| Linux | `$XDG_CONFIG_HOME/AudioLibraryToolkit/config.json`, or `~/.config/AudioLibraryToolkit/config.json` |
-| macOS | `~/Library/Application Support/AudioLibraryToolkit/config.json` |
+| Windows | `%LOCALAPPDATA%\AudioLibraryToolkit\v1\config.json` |
+| Linux | `$XDG_CONFIG_HOME/AudioLibraryToolkit/v1/config.json`, or `~/.config/AudioLibraryToolkit/v1/config.json` |
+| macOS | `~/Library/Application Support/AudioLibraryToolkit/v1/config.json` |
 
 The runtime defines a macOS configuration location, but the supplied CMake build presets currently target Windows
 and Linux only.
@@ -428,7 +375,7 @@ perform first-time setup or silently overwrite invalid or newer configs.
 
 Other applications can launch `AudioLibraryToolkit --worker` and exchange versioned UTF-8 JSON Lines over stdin/stdout.
 The [worker protocol](../docs/api/worker-protocol-v1.md) defines operations, previews, configuration initialization,
-explicit tag/quarantine/duplicate-move decisions, progress, errors and completion. Consumers must check the version/capability
+explicit tag and duplicate-quarantine decisions, progress, errors and completion. Consumers must check the version/capability
 handshake and must not parse informational console text as an API.
 
 The executable and its native runtime dependencies can be installed and delivered independently. The internal
@@ -468,12 +415,11 @@ AudioLibraryToolkit convert "D:\Music" --to mp3 --output-dir "E:\MP3"
 AudioLibraryToolkit convert "D:\Music" --to mp3 --mp3-quality 2 --output-dir "E:\MP3"
 AudioLibraryToolkit convert "D:\Music" --to opus --bitrate 128 --output-dir "E:\Portable"
 AudioLibraryToolkit convert "D:\Music" --to aac --output-dir "E:\Portable"
-AudioLibraryToolkit scan "D:\Music" --output-dir "E:\Catalog"
-AudioLibraryToolkit scan "D:\Music" --full-rescan --tier integrity
-AudioLibraryToolkit scan "D:\Music" --archive-flac-metadata
-AudioLibraryToolkit duplicates "E:\Catalog\catalog-json\Music"
-AudioLibraryToolkit duplicates "E:\Catalog\catalog-json\Music" --report "E:\Reports\duplicates.json"
-AudioLibraryToolkit db import "E:\Catalog\catalog-json\Music" --output-dir "E:\Databases"
+AudioLibraryToolkit catalog "D:\Music"
+AudioLibraryToolkit catalog "D:\Music" --profile verify --store json
+AudioLibraryToolkit catalog "D:\Music" --store json,archive
+AudioLibraryToolkit catalogs
+AudioLibraryToolkit duplicates --library-id <id> --report "E:\Reports\duplicates.json"
 AudioLibraryToolkit repair "D:\Music" --output-dir "E:\Repaired"
 AudioLibraryToolkit repair "D:\Music" --rules flac.duplicate-comments,mp3.redundant-id3v1
 AudioLibraryToolkit repair "D:\Music" --dry-run --jobs 2
@@ -491,27 +437,30 @@ with the configured FLAC profile (default 16-bit, 44.1 kHz with triangular dithe
 (repeatable, for example `--flac-set SampleRateMode=keep --flac-set Channels.Downmix=stereo`) overrides any
 `Tools.FFmpeg.Flac` member for one run without touching the configuration file.
 Existing destinations cause an error unless `--overwrite` is
-specified; `--update` instead keeps destinations not older than their source (companions must also match in size)
-and replaces older ones, never deleting outputs whose source was removed. `--jobs N` (0-16) sets parallel encodes
+specified; `--update` uses the completed conversion audit and profile fingerprint to keep verified current outputs
+and replace changed ones. When existing outputs lack a trusted matching manifest (including after a profile change),
+choose `--unverified-output rebuild|keep`; `keep` does not trust them on later runs. Orphan outputs are reported,
+never deleted. `--jobs N` (0-16) sets parallel encodes
 and `--continue-on-error` records failed files, converts the rest and exits 1 with audit status
 `completed-with-errors`. `--playlists` (or `Conversion.Playlists`) writes a UTF-8 `<folder>.m3u8` with relative
-entries in each output folder receiving audio; failed tracks are omitted. `scan` replaces the generated JSON output for that library only after a new scan completes. Incremental
-scans reuse metadata when file path, size, and modification time are unchanged; pass
-`--full-rescan` to force rereads. `--tier` accepts `catalog` (default), `integrity`, or `analysis`; configure the
-menu/default tier with `ScanTier`. `CatalogExtensions` selects accepted scan formats; only FLAC and MP3 are enabled
+entries in each output folder receiving audio; failed tracks are omitted. `catalog` publishes each complete library directly to shared SQLite. Incremental runs reuse metadata when file path,
+size, and modification time are unchanged; pass `--full-rescan` to force rereads. `--profile` accepts `standard`
+(default), `verify`, or `analyze`; `CatalogExtensions` selects accepted formats, with only FLAC and MP3 enabled
 by default. Set `JsonBatchTargetBytes` to a positive hard byte limit for JSON batching (default `0` disables it);
 oversized albums split into track fragments, and a scan fails if a track cannot fit. Unlimited batches stream one
-track record at a time. Successful scans also write `scan-manifest.json`, which protects the complete JSON batch set
-with SHA-256. Separate byte-exact native FLAC metadata archives are disabled by default; enable them with
-`ScanFlacMetadataArchives: true` or `scan --archive-flac-metadata`, and override an enabled setting for one run with
-`--no-archive-flac-metadata`. Catalog JSON still contains extracted FLAC and MP3 tags in either mode, but not artwork
-bytes or every original metadata block. When enabled, the manifest lists verified archives and unsupported formats;
-when disabled, it records that no archives were made. A successful rescan retires previous manifest-owned archives
-even when archiving is disabled; a failed scan preserves the previous set. Conversion sidecars are configured
-separately by `MetadataSidecars`. Duplicate detection, database import, and incremental cache reuse validate the
-manifest before using marked batches. `DecodeWorkers` caps the independent full-decode stage. `duplicates` reports matches without
-opening folders; pass `--open` to open matched folders in Explorer. `db import` creates or updates a library-named
-`catalog-v2.sqlite` database and leaves legacy `.db` files untouched. `repair` writes verified FLAC/MP3 copies to
+track record at a time. With `--store json`, successful runs write `scan-manifest.json` with SHA-256 inventory for the JSON batch set.
+Separate byte-exact native FLAC metadata archives are disabled by default; select `--store archive` or
+`--store json,archive`. Catalog JSON contains extracted FLAC and MP3 tags in either mode, but not artwork bytes or
+every original metadata block. Each enabled archive run has a separate manifest under its run-scoped archive path;
+later runs do not retire earlier archives. Conversion sidecars are configured separately by `MetadataSidecars`.
+Duplicate matching reads the committed SQLite catalog and does not depend on JSON manifests. `DecodeWorkers` caps the
+independent full-decode stage. `duplicates` reports matches without
+opening folders; pass `--open` to open matched folders in Explorer. `catalog` publishes directly to the shared
+schema-v3 SQLite catalog in per-user configuration storage (or `Catalog.DatabasePath`), independent of
+`--output-dir`. Reconciliation removes only records absent from a complete successful full-library catalog run with
+a reachable, listable source root. If removals exceed 20% of currently present files or exceed 500 files, menu
+cataloging requires `REMOVE` after `RUN`; noninteractive catalog requests require `--allow-mass-removal`. The SQLite
+transaction rechecks the threshold before publishing. `repair` writes verified FLAC/MP3 copies to
 `<output-root>\repaired-metadata\<input-folder-name>`; `--rules` limits it to listed rule ids (see `AudioLibraryToolkit repair --help`).
 `--dry-run` prints a complete JSON report without writing repair output, and `--jobs` selects 1–16 workers
 (default 4). Normal session logs still apply. `--metadata-mode` and `--integrity-mode` accept `off`, `detect` or
@@ -563,7 +512,7 @@ or `required` (always written; `--no-metadata-sidecar` is an error); both defaul
 `config.json` uses `//` comments, accepted by the config loader, to explain these choices. Without a sidecar,
 metadata the output cannot carry (application blocks, repeated tags, unsupported pictures, etc.) stops the
 conversion instead of being lost, unless a tag-issue choice for MP3 (see FLAC to MP3) explicitly discards it.
-Scan, duplicates and database import are unaffected.
+Catalog and duplicate matching are unaffected.
 Every regular file not selected for FLAC conversion in a written folder is copied unchanged, including MP3, AAC,
 Ogg and other unsupported audio beside converted tracks. Folders without audio, including empty folders, stay with
 their written parent. Converted
@@ -669,7 +618,7 @@ the `FILE` line of a `.cue` sheet in the same folder - into one output per track
 cue sheet (title, performer, album, date, genre, disc, track n/total; artwork kept) and listed in the folder playlist;
 the `.cue` is not copied and no metadata sidecar is written for the tracks. A sheet that cannot be parsed or matched
 is logged and the album is converted as one file. FLAC output never splits. Tags of non-FLAC sources are read through
-TagLib; `.flac-metadata` sidecars apply only to FLAC sources. The default `--to flac` and legacy menu retain their
+TagLib; `.flac-metadata` sidecars apply only to FLAC sources. The default `--to flac` and interactive menu retain their
 existing FLAC conversion behavior.
 
 MP3's default profile keeps 44.1/48 kHz source rates; other accepted rates are resampled to 48 kHz.

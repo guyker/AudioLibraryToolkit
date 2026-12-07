@@ -2,9 +2,9 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   canSelectAlbum,
+  duplicateCopyParameters,
   duplicateFindParameters,
-  duplicateMoveParameters,
-  removedDuplicatesFolder,
+  duplicateReviewFolder,
   selectedAlbumsInGroup,
   toggleAlbumSelection,
 } from "../renderer/src/duplicateReview.mjs";
@@ -12,29 +12,29 @@ import {
 const group = { albums: ["D:\\Music\\A", "D:\\Music\\B", "D:\\Music\\C"] };
 const [albumA, albumB, albumC] = group.albums;
 
-test("a group move sends only that group's selection, excluding already moved albums", () => {
+test("a group copy sends only that group's explicit selection", () => {
   const otherAlbum = "D:\\Music\\Other";
   const selected = [albumA, otherAlbum, albumB];
-  const albumPaths = selectedAlbumsInGroup(group, selected, [albumB]);
-  const request = duplicateMoveParameters({
-    catalogDirectory: "C:\\catalog",
+  const albumPaths = selectedAlbumsInGroup(group, selected);
+  const request = duplicateCopyParameters({
+    libraryIds: ["catalog-A"],
     outputDirectory: "C:\\out",
     configuredOutputDirectory: "C:\\out",
     albumPaths,
   });
-  assert.deepEqual(request.duplicateQuarantinePaths, [albumA]);
+  assert.deepEqual(request.duplicateQuarantinePaths, [albumA, albumB]);
   assert.deepEqual(selected, [albumA, otherAlbum, albumB]);
-  assert.deepEqual(selectedAlbumsInGroup(group, [otherAlbum], []), []);
+  assert.deepEqual(selectedAlbumsInGroup(group, [otherAlbum]), []);
 });
 
 test("Find is report-only and never carries an album selection", () => {
   const request = duplicateFindParameters({
-    catalogDirectory: "C:\\catalog",
+    libraryIds: ["catalog-A"],
     reportPath: "  C:\\out\\duplicates.json  ",
     openFolders: true,
   });
   assert.deepEqual(request, {
-    jsonDirectory: "C:\\catalog",
+    libraryIds: ["catalog-A"],
     openFolders: true,
     reportPath: "C:\\out\\duplicates.json",
   });
@@ -44,54 +44,52 @@ test("Find is report-only and never carries an album selection", () => {
 
 test("Find omits a blank report path and only treats true as open-folders", () => {
   assert.deepEqual(
-    duplicateFindParameters({ catalogDirectory: "C:\\catalog", reportPath: "   ", openFolders: "yes" }),
-    { jsonDirectory: "C:\\catalog", openFolders: false });
+    duplicateFindParameters({ libraryIds: ["catalog-A"], reportPath: "   ", openFolders: "yes" }),
+    { libraryIds: ["catalog-A"], openFolders: false });
   assert.deepEqual(
-    duplicateFindParameters({ catalogDirectory: "C:\\catalog" }),
-    { jsonDirectory: "C:\\catalog", openFolders: false });
+    duplicateFindParameters({ libraryIds: ["catalog-A"] }),
+    { libraryIds: ["catalog-A"], openFolders: false });
 });
 
-test("Find and Move can target multiple selected catalog directories", () => {
-  const directories = ["C:\\catalog\\A", "C:\\catalog\\D"];
+test("Find and copy target the selected SQLite library IDs", () => {
+  const libraryIds = ["catalog-A", "catalog-D"];
   assert.deepEqual(duplicateFindParameters({
-    catalogDirectory: directories[0],
-    catalogDirectories: directories,
+    libraryIds,
   }), {
-    jsonDirectories: directories,
+    libraryIds,
     openFolders: false,
   });
-  assert.deepEqual(duplicateMoveParameters({
-    catalogDirectory: directories[0],
-    catalogDirectories: directories,
+  assert.deepEqual(duplicateCopyParameters({
+    libraryIds,
     outputDirectory: "C:\\out",
     configuredOutputDirectory: "C:\\out",
     albumPaths: [albumA],
   }), {
-    jsonDirectories: directories,
+    libraryIds,
     duplicateQuarantinePaths: [albumA],
-    duplicateSelectionAction: "move",
+    duplicateSelectionAction: "copy",
   });
 });
 
-test("Move sends only the selected albums with an explicit move action", () => {
+test("copy sends only selected albums with an explicit copy action", () => {
   const selected = [albumA];
-  const request = duplicateMoveParameters({
-    catalogDirectory: "C:\\catalog",
+  const request = duplicateCopyParameters({
+    libraryIds: ["catalog-A"],
     outputDirectory: "  C:\\out ",
     configuredOutputDirectory: "C:\\out",
     albumPaths: selected,
   });
   assert.deepEqual(request, {
-    jsonDirectory: "C:\\catalog",
+    libraryIds: ["catalog-A"],
     duplicateQuarantinePaths: [albumA],
-    duplicateSelectionAction: "move",
+    duplicateSelectionAction: "copy",
   });
   assert.notEqual(request.duplicateQuarantinePaths, selected);
 });
 
-test("Move overrides the output root only when it differs from the configured one", () => {
-  const request = duplicateMoveParameters({
-    catalogDirectory: "C:\\catalog",
+test("copy overrides the output root only when it differs from the configured one", () => {
+  const request = duplicateCopyParameters({
+    libraryIds: ["catalog-A"],
     outputDirectory: "E:\\other",
     configuredOutputDirectory: "C:\\out",
     albumPaths: [albumB],
@@ -99,38 +97,29 @@ test("Move overrides the output root only when it differs from the configured on
   assert.equal(request.outputDirectory, "E:\\other");
 });
 
-test("the removed-duplicates folder is shown inside the output root using its own separator", () => {
-  assert.equal(removedDuplicatesFolder("C:\\out"), "C:\\out\\removed-duplicates");
-  assert.equal(removedDuplicatesFolder("C:\\out\\"), "C:\\out\\removed-duplicates");
-  assert.equal(removedDuplicatesFolder("/music/out/"), "/music/out/removed-duplicates");
-  assert.equal(removedDuplicatesFolder("   "), "");
+test("the review-copy folder is shown inside the output root using its own separator", () => {
+  assert.equal(duplicateReviewFolder("C:\\out"), "C:\\out\\quarantine");
+  assert.equal(duplicateReviewFolder("C:\\out\\"), "C:\\out\\quarantine");
+  assert.equal(duplicateReviewFolder("/music/out/"), "/music/out/quarantine");
+  assert.equal(duplicateReviewFolder("   "), "");
 });
 
-test("at least one album in a group stays unmarked", () => {
-  assert.equal(canSelectAlbum(group, albumA, [], []), true);
-  assert.equal(canSelectAlbum(group, albumC, [albumA], []), true);
-  assert.equal(canSelectAlbum(group, albumC, [albumA, albumB], []), false);
-  assert.equal(canSelectAlbum(group, albumA, [albumA, albumB], []), true, "a selected album can be unchecked");
+test("copy-only selection permits every album because source albums remain in place", () => {
+  assert.equal(canSelectAlbum(group, albumA), true);
+  assert.equal(canSelectAlbum(group, albumB), true);
+  assert.equal(canSelectAlbum(group, albumC), true);
+  assert.equal(canSelectAlbum(group, "D:\\Music\\Other"), false);
 });
 
-test("selection rules give the same answers for Set and array lookups", () => {
-  assert.equal(canSelectAlbum(group, albumC, new Set([albumA, albumB]), new Set()), false);
-  assert.equal(canSelectAlbum(group, albumC, new Set([albumA]), new Set()), true);
-  assert.equal(canSelectAlbum(group, albumB, new Set(), new Set([albumA])), true);
-  assert.deepEqual(selectedAlbumsInGroup(group, new Set([albumA, albumB, "D:\\Music\\Other"]), new Set([albumB])),
-    [albumA]);
+test("group selection accepts arrays and Sets and ignores albums outside the report group", () => {
+  assert.deepEqual(selectedAlbumsInGroup(group, new Set([albumA, albumB, "D:\\Music\\Other"])), [albumA, albumB]);
+  assert.deepEqual(selectedAlbumsInGroup(group, [albumC]), [albumC]);
 });
 
-test("albums already moved out of the library count as marked and cannot be selected again", () => {
-  assert.equal(canSelectAlbum(group, albumA, [], [albumA]), false);
-  assert.equal(canSelectAlbum(group, albumB, [], [albumA]), true);
-  assert.equal(canSelectAlbum(group, albumC, [albumB], [albumA]), false);
-});
-
-test("toggling checks, unchecks and refuses to mark the last remaining album", () => {
-  assert.deepEqual(toggleAlbumSelection([], group, albumA, true, []), [albumA]);
-  assert.deepEqual(toggleAlbumSelection([albumA], group, albumA, true, []), [albumA]);
-  assert.deepEqual(toggleAlbumSelection([albumA, albumB], group, albumA, false, []), [albumB]);
-  assert.deepEqual(toggleAlbumSelection([albumA, albumB], group, albumC, true, []), [albumA, albumB]);
-  assert.deepEqual(toggleAlbumSelection([albumB], group, albumC, true, [albumA]), [albumB]);
+test("toggling permits copying every group album while refusing paths outside the report", () => {
+  assert.deepEqual(toggleAlbumSelection([], group, albumA, true), [albumA]);
+  assert.deepEqual(toggleAlbumSelection([albumA], group, albumA, true), [albumA]);
+  assert.deepEqual(toggleAlbumSelection([albumA, albumB], group, albumA, false), [albumB]);
+  assert.deepEqual(toggleAlbumSelection([albumA, albumB], group, albumC, true), [albumA, albumB, albumC]);
+  assert.deepEqual(toggleAlbumSelection([albumA], group, "D:\\Music\\Other", true), [albumA]);
 });

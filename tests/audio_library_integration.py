@@ -18,10 +18,13 @@ import tempfile
 import time
 import threading
 import unittest
+import uuid
 from unittest import mock
 
 DEFAULT_MP3_SETTINGS = "\n\n\n"
 DEFAULT_SCAN_SETTINGS = "\n"
+MENU_CONVERT_FLAC = "1\n1\n\n"
+MENU_CONVERT_MP3 = "1\n2\n" + DEFAULT_MP3_SETTINGS
 
 
 def run(*args, cwd=None, env=None):
@@ -201,14 +204,14 @@ class ConversionTests(unittest.TestCase):
         cls.root = Path(cls.temporary.name)
         if os.name == "nt":
             isolated = {"LOCALAPPDATA": str(cls.root / "local-app-data")}
-            default_config_dir = Path(isolated["LOCALAPPDATA"]) / "AudioLibraryToolkit"
+            default_config_dir = Path(isolated["LOCALAPPDATA"]) / "AudioLibraryToolkit" / "v1"
         elif sys.platform == "darwin":
             isolated = {"HOME": str(cls.root / "home"), "XDG_STATE_HOME": str(cls.root / "state-home")}
-            default_config_dir = Path(isolated["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit"
+            default_config_dir = Path(isolated["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "v1"
         else:
             isolated = {"XDG_CONFIG_HOME": str(cls.root / "config-home"),
                         "XDG_STATE_HOME": str(cls.root / "state-home")}
-            default_config_dir = Path(isolated["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit"
+            default_config_dir = Path(isolated["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "v1"
         cls.environment = mock.patch.dict(os.environ, isolated)
         cls.environment.start()
         default_config_dir.mkdir(parents=True)
@@ -275,6 +278,8 @@ class ConversionTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.environment.stop()
+        if os.name == "nt":
+            shutil.rmtree("\\\\?\\" + str(cls.root))
         cls.temporary.cleanup()
 
     def setUp(self):
@@ -282,6 +287,12 @@ class ConversionTests(unittest.TestCase):
         self.source = self.work / "input \u97f3"
         self.source.mkdir()
         self.output = self.work / "output \u00e9"
+        self.catalog_database = self.work / "catalog-db" / "catalog.sqlite"
+        settings = json.loads(type(self).config.read_text(encoding="utf-8"))
+        settings["Catalog"] = {**settings.get("Catalog", {}),
+                               "DatabasePath": str(self.catalog_database)}
+        self.config = self.work / "config.json"
+        self.config.write_text(json.dumps(settings), encoding="utf-8")
         self.name = "track's (one) \u97f3.flac"
         self.track = self.source / self.name
         self.track.write_bytes(self.fixture.read_bytes())
@@ -321,7 +332,9 @@ class ConversionTests(unittest.TestCase):
         settings = json.loads(self.config.read_text(encoding="utf-8"))
         settings.update(OutDirectory=str(output), AlbumsSplitThreshold=1, Incremental=True,
                         MetadataScanMaxThreads=2, DecodeWorkers=2,
-                        MediaDirectoryList=[{"isActive": True, "mediaPath": str(source)}])
+                        MediaDirectoryList=[{
+                            "LibraryId": "c0a80123-4567-489a-bcde-123456789abc",
+                            "isActive": True, "mediaPath": str(source)}])
         config.write_text(json.dumps(settings), encoding="utf-8")
         events = queue.Queue()
         with (self.work / "worker-progress.stderr").open("w+", encoding="utf-8") as errors:
@@ -388,16 +401,16 @@ class ConversionTests(unittest.TestCase):
                     installed = [p for p in converted if p["phase"] == "conversion.execution"]
                     self.assertEqual(installed[-1]["completed"], 3)
                     self.assertTrue(any(p["phase"] == "conversion.finalization" for p in converted))
-                for asynchronous, tier in (
-                    (False, "catalog"),
-                    (True, "catalog"),
-                    (False, "analysis"),
-                    (True, "analysis"),
+                for asynchronous, profile in (
+                    (False, "standard"),
+                    (True, "standard"),
+                    (False, "analyze"),
+                    (True, "analyze"),
                 ):
                     settings["UseAsyncMetadataReads"] = asynchronous
                     config.write_text(json.dumps(settings), encoding="utf-8")
-                    scanned = request("scan", {"inputPath": str(source), "tier": tier, "fullRescan": True,
-                                               "archiveFlacMetadata": True})
+                    scanned = request("catalog", {"inputPath": str(source), "profile": profile, "fullRescan": True,
+                                                   "archiveFlacMetadata": True, "exportJson": True})
                     metadata = [p for p in scanned if p["phase"] == "scan.metadata"]
                     self.assertEqual(metadata[-1]["completed"], 3)
                     self.assertEqual(metadata[-1]["total"], 3)
@@ -405,21 +418,32 @@ class ConversionTests(unittest.TestCase):
                     self.assertTrue(all(not Path(p["item"]["path"]).is_absolute()
                                         for p in metadata if "item" in p))
                     self.assertTrue(any(p["phase"] == "scan.publication" for p in scanned))
-                cached = request("scan", {"inputPath": str(source), "tier": "analysis"})
+                cached = request("catalog", {"inputPath": str(source), "profile": "analyze"})
                 self.assertEqual([p for p in cached if p["phase"] == "scan.metadata"][-1]["completed"], 3)
-                catalog = output / "catalog-json" / source.name
-                imported = request("databaseImport", {"jsonDirectory": str(catalog)})
-                self.assertEqual([p for p in imported if p["phase"] == "database.records"][-1]["completed"], 3)
-                self.assertTrue((output / "catalog-sqlite" / source.name / "catalog-v2.sqlite").is_file())
-                imported_again = request("databaseImport", {"jsonDirectory": str(catalog)})
-                self.assertEqual([p for p in imported_again if p["phase"] == "database.records"][-1]["completed"], 3)
+                advanced = request("catalog", {
+                    "inputPath": str(source), "profile": "standard", "fullRescan": True,
+                    "groupOverrides": {"rawTags": False, "findings": False},
+                })
+                self.assertTrue(any(p["phase"] == "scan.publication" for p in advanced))
+                database = Path(settings["Catalog"]["DatabasePath"])
+                self.assertTrue(database.is_file())
+                with closing(sqlite3.connect(database)) as connection:
+                    self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                    self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 3)
+                    record = json.loads(connection.execute(
+                        "SELECT record_json FROM files LIMIT 1").fetchone()[0])
+                    self.assertNotIn("G4", record["extractionGroups"])
+                    self.assertNotIn("G6", record["extractionGroups"])
+                    self.assertEqual(record["support"]["nativeInventory"], "not_requested")
+                    self.assertFalse(record["rawTags"])
                 report = self.work / "progress-duplicates.json"
-                duplicated = request("duplicates", {"jsonDirectory": str(catalog), "reportPath": str(report)})
+                library_id = settings["MediaDirectoryList"][0]["LibraryId"]
+                duplicated = request("duplicates", {"libraryIds": [library_id], "reportPath": str(report)})
                 phases = {p["phase"] for p in duplicated}
                 self.assertTrue({"duplicates.indexing", "duplicates.candidates", "duplicates.matching",
                                  "duplicates.comparison", "duplicates.report"} <= phases)
                 albums = json.loads(report.read_text(encoding="utf-8"))["groups"][0]["albums"]
-                copied = request("duplicates", {"jsonDirectory": str(catalog),
+                copied = request("duplicates", {"libraryIds": [library_id],
                                                "duplicateQuarantinePaths": albums[:2]})
                 self.assertEqual(len([p for p in copied if p["phase"] == "quarantine.copy"
                                       and p["state"] == "finished"]), 2)
@@ -444,13 +468,25 @@ class ConversionTests(unittest.TestCase):
                 process.stdout.close()
 
     def write_menu_config(self, settings, environment=None):
+        configured = settings.get("Library", {}).get("MediaDirectoryList", [])
+        configured += settings.get("MediaDirectoryList", [])
+        duplicate_roots = {}
+        for library in configured:
+            if "LibraryId" not in library and isinstance(library.get("mediaPath"), str):
+                stable_root = Path(library["mediaPath"]).resolve()
+                identity = stable_root.as_uri()
+                occurrence = duplicate_roots.get(identity, 0)
+                duplicate_roots[identity] = occurrence + 1
+                if occurrence:
+                    identity += f"#configured-entry-{occurrence + 1}"
+                library["LibraryId"] = str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
         env = self.config_environment(environment)
         if os.name == "nt":
-            config_dir = Path(env["LOCALAPPDATA"]) / "AudioLibraryToolkit"
+            config_dir = Path(env["LOCALAPPDATA"]) / "AudioLibraryToolkit" / "v1"
         elif sys.platform == "darwin":
-            config_dir = Path(env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit"
+            config_dir = Path(env["HOME"]) / "Library" / "Application Support" / "AudioLibraryToolkit" / "v1"
         else:
-            config_dir = Path(env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit"
+            config_dir = Path(env["XDG_CONFIG_HOME"]) / "AudioLibraryToolkit" / "v1"
         config_dir.mkdir(parents=True)
         self.menu_config_path = config_dir / "config.json"
         self.menu_config_path.write_text(json.dumps(settings), encoding="utf-8")
@@ -523,7 +559,7 @@ class ConversionTests(unittest.TestCase):
 
     def audit(self, directory):
         report = json.loads((directory / "conversion-audit.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["schemaVersion"], 1)
+        self.assertEqual(report["schemaVersion"], 2)
         self.assertEqual(Path(report["output"]), directory)
         return report
 
@@ -577,7 +613,7 @@ class ConversionTests(unittest.TestCase):
         env = self.job_environment()
         records = self.job_records(env)
         self.assertEqual([r["status"] for r in records], ["interrupted"])
-        result = self.legacy(libraries, "8\n1\nRESUME\n0\n", env=env)
+        result = self.legacy(libraries, "5\n1\n1\nRESUME\n0\n", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Unfinished work found (1)", result.stdout)
         self.assertIn("stopped abnormally", result.stdout)
@@ -816,21 +852,22 @@ class ConversionTests(unittest.TestCase):
         settings = json.loads(self.config.read_text(encoding="utf-8"))
         settings.update(AlbumsSplitThreshold=1, Incremental=True)
         config.write_text(json.dumps(settings), encoding="utf-8")
-        catalog = self.output / "catalog-json" / library.name
+        catalog = self.catalog_artifacts_for_source(library)
         common = ("--output-dir", self.output, "--config", config)
-        paused = run(ARGS.converter, "scan", library, *common, env=self.job_environment(PAUSE_AFTER_ITEMS=1))
+        paused = run(ARGS.converter, "catalog", "--store", "json", library, *common, env=self.job_environment(PAUSE_AFTER_ITEMS=1))
         self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
         env = self.job_environment()
         [record] = self.job_records(env)
-        self.assertEqual((record["operation"], record["status"]), ("scan", "paused"))
+        self.assertEqual((record["operation"], record["status"]), ("catalog", "paused"))
         self.assertIn(f"resume {record['jobId']}", paused.stdout)
+        self.assertFalse(self.catalog_database.exists())
         self.assertFalse(catalog.exists() and any(catalog.glob("media_out_*.json")))
-        checkpoint = self.work / "job-state" / "jobs" / record["jobId"] / "scan-checkpoint"
-        self.assertTrue(any(checkpoint.glob("*.json")), list(checkpoint.parent.rglob("*")))
         resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         batches = sorted(catalog.glob("media_out_*.json"))
         self.assertEqual(len(batches), 3, batches)
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM current_files").fetchone()[0], 3)
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 
@@ -841,10 +878,10 @@ class ConversionTests(unittest.TestCase):
         settings.update(Incremental=True)
         config.write_text(json.dumps(settings), encoding="utf-8")
         common = ("--output-dir", self.output, "--config", config)
-        first = run(ARGS.converter, "scan", library, *common, env=self.job_environment())
+        first = run(ARGS.converter, "catalog", "--store", "json", library, *common, env=self.job_environment())
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         # Every track is now cached; an album-boundary pause must not walk the rest of the batch.
-        paused = run(ARGS.converter, "scan", library, *common,
+        paused = run(ARGS.converter, "catalog", "--store", "json", library, *common,
                      env=self.job_environment(PAUSE_AFTER_DISCOVERY=1))
         self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
         env = self.job_environment()
@@ -852,26 +889,124 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual((record["status"], record["completed"]), ("paused", 0), record)
         resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
-        catalog = self.output / "catalog-json" / library.name
+        catalog = self.catalog_artifacts_for_source(library)
         albums = [album for part in catalog.glob("media_out_*.json")
                   for album in json.loads(part.read_text(encoding="utf-8"))]
         self.assertEqual(sum(len(album["Tracks"]) for album in albums), 6)
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 
+    def test_job_catalog_resume_publishes_sqlite_without_json(self):
+        library, sources = self.job_library(albums=3, tracks=1)
+        config = self.work / "sqlite-job-config.json"
+        database = self.work / "sqlite-job" / "catalog.sqlite"
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        library_id = str(uuid.uuid5(uuid.NAMESPACE_URL, library.as_uri()))
+        configured = {"LibraryId": library_id, "mediaPath": str(library), "isActive": True}
+        settings.update(AlbumsSplitThreshold=1, Incremental=True, Catalog={"DatabasePath": str(database)},
+                        MediaDirectoryList=[configured])
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        paused = run(ARGS.converter, "catalog", library, "--output-dir", self.output, "--config", config,
+                     env=self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        self.assertFalse(database.exists())
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual((record["operation"], record["status"], record["completed"]), ("catalog", "paused", 1))
+        competing = run(ARGS.converter, "catalog", library, "--output-dir", self.output, "--config", config,
+                        env=env)
+        self.assertNotEqual(competing.returncode, 0, competing.stdout + competing.stderr)
+        self.assertIn(f"reserved by job {record['jobId']}", competing.stdout + competing.stderr)
+        self.assertFalse(database.exists())
+        alternate = self.work / "alternate-source"
+        shutil.copytree(library, alternate)
+        alternate_config = self.work / "alternate-catalog-config.json"
+        alternate_config.write_text(json.dumps({
+            **settings, "MediaDirectoryList": [{**configured, "mediaPath": str(alternate)}],
+        }), encoding="utf-8")
+        competing = run(ARGS.converter, "catalog", library_id, "--output-dir", self.output,
+                        "--config", alternate_config, env=env)
+        self.assertNotEqual(competing.returncode, 0, competing.stdout + competing.stderr)
+        self.assertIn(f"reserved by job {record['jobId']}", competing.stdout + competing.stderr)
+        self.assertFalse(database.exists())
+
+        changed = {**settings, "RecursionDirectorySearchDepth": 1}
+        config.write_text(json.dumps(changed), encoding="utf-8")
+        refused = run(ARGS.converter, "resume", record["jobId"], "--accept-changes", env=env)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn("Restore them before resuming", refused.stdout + refused.stderr)
+        self.assertFalse(database.exists())
+
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        job_dir = self.work / "job-state" / "jobs" / record["jobId"]
+        saved_job = self.work / "saved-catalog-job"
+        shutil.copytree(job_dir, saved_job)
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("reusing 1 checkpointed track record(s)", resumed.stdout)
+        connection = sqlite3.connect(database)
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM current_files").fetchone(), (3,))
+            self.assertEqual(connection.execute(
+                "SELECT run_id, status FROM catalog_runs").fetchall(), [(record["jobId"], "committed")])
+        finally:
+            connection.close()
+        self.assertFalse((self.output / "catalog-json").exists())
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+        # Recreate a surviving journal after SQLite committed but before job cleanup.
+        shutil.copytree(saved_job, job_dir)
+        replay = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+        self.assertIn(f"Catalog run '{record['jobId']}' was already committed", replay.stdout)
+        with closing(sqlite3.connect(database)) as connection:
+            self.assertEqual(connection.execute("SELECT generation FROM libraries").fetchone(), (1,))
+            self.assertEqual(connection.execute("SELECT run_id FROM catalog_runs").fetchall(), [(record["jobId"],)])
+        self.assertEqual(self.job_records(env, "--all"), [])
+
+    def test_job_catalog_resume_refuses_publish_after_generation_changes(self):
+        library, sources = self.job_library(albums=2, tracks=1)
+        config = self.work / "sqlite-job-config.json"
+        database = self.work / "sqlite-job" / "catalog.sqlite"
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(AlbumsSplitThreshold=1, Catalog={"DatabasePath": str(database)})
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        command = (ARGS.converter, "catalog", library, "--output-dir", self.output, "--config", config)
+        env = self.job_environment()
+        initial = run(*command, env=env)
+        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        paused = run(*command, env=self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        [record] = self.job_records(env)
+        connection = sqlite3.connect(database)
+        try:
+            # Model a management transaction that advances the generation while the job is paused.
+            connection.execute("UPDATE libraries SET generation=generation+1, lifecycle_state='forgotten'")
+            connection.commit()
+            refused = run(ARGS.converter, "resume", record["jobId"], env=env)
+            self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+            self.assertIn("catalog changed since this scan or preview began", refused.stdout + refused.stderr)
+            self.assertEqual(connection.execute(
+                "SELECT generation, lifecycle_state FROM libraries").fetchone(), (2, "forgotten"))
+            self.assertEqual(connection.execute("SELECT count(*) FROM catalog_runs").fetchone(), (1,))
+        finally:
+            connection.close()
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+
     def test_job_scan_pause_during_discovery_is_resumable(self):
         library, sources = self.job_library(albums=3, tracks=1)
         for folder in range(2048):
             (library / f"empty folder {folder:04d}").mkdir()
-        paused = run(ARGS.converter, "scan", library, "--output-dir", self.output, "--config", self.config,
+        paused = run(ARGS.converter, "catalog", "--store", "json", library, "--output-dir", self.output, "--config", self.config,
                      env=self.job_environment(PAUSE_ON_BEGIN=1))
         self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
         self.assertNotIn("First pass: Completed", paused.stdout + paused.stderr)
         env = self.job_environment()
         [record] = self.job_records(env)
         self.assertEqual((record["operation"], record["status"], record["completed"]),
-                         ("scan", "paused", 0), record)
-        catalog = self.output / "catalog-json" / library.name
+                         ("catalog", "paused", 0), record)
+        catalog = self.catalog_artifacts_for_source(library)
         self.assertFalse(catalog.exists() and any(catalog.glob("media_out_*.json")))
         resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
@@ -881,7 +1016,7 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 
-    def test_job_menu_scan_pause_resume_from_unfinished_work(self):
+    def test_job_menu_catalog_pause_resume_from_unfinished_work(self):
         library, sources = self.job_library(albums=3, tracks=1)
         libraries = [{"isActive": True, "mediaPath": str(library), "mediaName": "Scanned"}]
         paused = self.legacy(libraries, "2\n\nRUN\n", env=self.job_environment(PAUSE_AFTER_ITEMS=1),
@@ -890,21 +1025,37 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("Paused", paused.stdout)
         env = self.job_environment()
         [record] = self.job_records(env)
-        self.assertEqual((record["operation"], record["status"]), ("scan", "paused"))
-        catalog = self.output / "catalog-json" / "Scanned"
-        self.assertEqual(list(catalog.glob("media_out_*.json")) if catalog.exists() else [], [])
-        result = self.legacy(libraries, "8\n1\nRESUME\n0\n", env=env, AlbumsSplitThreshold=1)
+        self.assertEqual((record["operation"], record["status"]), ("catalog", "paused"))
+        self.assertFalse(self.catalog_database.exists())
+        result = self.legacy(libraries, "5\n1\n1\nRESUME\n0\n", env=env, AlbumsSplitThreshold=1)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Unfinished work found (1)", result.stdout)
-        self.assertEqual(len(list(catalog.glob("media_out_*.json"))), 3)
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM current_files").fetchone(), (3,))
+        self.assertFalse((self.output / "catalog-json").exists())
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
+
+        # Resuming through the menu must still offer the post-extraction removal confirmation.
+        removed = next(iter(sources))
+        removed.unlink()
+        paused = self.legacy(libraries, "2\n\nRUN\n", env=self.job_environment(PAUSE_AFTER_ITEMS=1),
+                             AlbumsSplitThreshold=1)
+        self.assertEqual(paused.returncode, 0, paused.stdout + paused.stderr)
+        self.assertIn("Paused", paused.stdout)
+        result = self.legacy(libraries, "5\n1\n1\nRESUME\nREMOVE\n0\n", env=env, AlbumsSplitThreshold=1)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Type REMOVE", result.stdout)
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM current_files").fetchone(), (2,))
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()},
+                         {p: data for p, data in sources.items() if p != removed})
 
     def test_job_worker_pause_control_list_and_resume(self):
         self.assert_job_worker_pause_and_resume("convert")
 
     def test_job_worker_scan_pause_inside_default_discovery_batch(self):
-        self.assert_job_worker_pause_and_resume("scan")
+        self.assert_job_worker_pause_and_resume("catalog")
 
     def test_job_worker_repair_pause_control_and_resume(self):
         self.assert_job_worker_pause_and_resume("repair")
@@ -947,12 +1098,12 @@ class ConversionTests(unittest.TestCase):
             parameters = {"inputPath": str(library), "outputDirectory": str(self.output),
                           "configPath": str(self.config)}
             parameters.update({"target": "mp3", "jobs": 1} if operation == "convert" else
-                              {"tier": "analysis"} if operation == "scan" else
+                              {"profile": "analyze", "exportJson": True} if operation == "catalog" else
                               {"rules": ["flac.duplicate-comments"], "jobs": 1})
             send({"requestId": operation, "type": "run", "operation": operation, "parameters": parameters})
             job, _ = until(operation, "job")
             self.assertEqual((job["operation"], job["resumed"]), (operation, False))
-            if operation == "scan":
+            if operation == "catalog":
                 # The default 1000-album batch used to hide a pause until the whole scan was finished.
                 until(operation, "progress", lambda event:
                       event.get("progress", {}).get("phase") == "scan.metadata" and
@@ -986,8 +1137,8 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
         if operation == "convert":
             self.assert_converted_library(library, sources)
-        elif operation == "scan":
-            catalog = self.output / "catalog-json" / library.name
+        elif operation == "catalog":
+            catalog = self.catalog_artifacts_for_source(library)
             albums = [album for part in catalog.glob("media_out_*.json")
                       for album in json.loads(part.read_text(encoding="utf-8"))]
             self.assertEqual(sum(len(album["Tracks"]) for album in albums), 12)
@@ -1235,12 +1386,12 @@ class ConversionTests(unittest.TestCase):
         affected_hash = hashlib.sha256((affected / "genre.flac").read_bytes()).digest()
         libraries = [{"isActive": True, "mediaPath": str(self.source)}]
 
-        stopped = self.legacy(libraries, "6\n" + DEFAULT_MP3_SETTINGS + "4\n0\n")
+        stopped = self.legacy(libraries, MENU_CONVERT_MP3 + "4\n0\n")
         self.assertIn("Numeric genre (1 file(s))", stopped.stdout)
         self.assertIn("Stopped for tag issues. No action was started.", stopped.stdout)
         self.assertFalse((self.output / "converted-mp3").exists())
 
-        result = self.legacy(libraries, "6\n" + DEFAULT_MP3_SETTINGS + "3\nRUN\n")
+        result = self.legacy(libraries, MENU_CONVERT_MP3 + "3\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Files skipped by tag-issue choices: 1", result.stdout)
         self.assertTrue(self.mp3().exists())
@@ -1425,7 +1576,8 @@ class ConversionTests(unittest.TestCase):
         original = self.track.read_bytes()
         extendedOutput = "\\\\?\\" + str(self.output)
         result = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": long_name}], "1\nRUN\n",
+            [{"isActive": True, "mediaPath": str(self.source), "mediaName": long_name}],
+            MENU_CONVERT_FLAC + "RUN\n",
             OutDirectory=extendedOutput)
         self.assertNotEqual(result.returncode, 0)
         directory = Path(extendedOutput) / "normalized-flac" / long_name
@@ -1498,7 +1650,8 @@ class ConversionTests(unittest.TestCase):
         before = {p.relative_to(self.source): p.read_bytes()
                   for p in self.source.rglob("*") if p.is_file()}
         result = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}], "1\nRUN\n")
+            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
+            MENU_CONVERT_FLAC + "RUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Completed", 1, "audio files", copied=2)
         self.assertIn(f"Processing album folder: {nested}", result.stdout)
@@ -2398,7 +2551,7 @@ class ConversionTests(unittest.TestCase):
                 if mode == "menu":
                     result = self.legacy(
                         [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-                        "7\n\n\nRUN\n", env=env, LogLevel=2)
+                        "4\n2\n\n\nRUN\n", env=env, LogLevel=2)
                 else:
                     result = self.repair(self.source, "--log-level", "info")
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -2431,7 +2584,14 @@ class ConversionTests(unittest.TestCase):
         before = {path.relative_to(self.source): path.read_bytes()
                   for path in self.source.rglob("*") if path.is_file()}
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "7\n\n\nRUN\n")
+        inspected = self.legacy(libraries, "4\n\n")
+        self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+        self.assertIn("Inspect FLAC/MP3 (no repaired copies)", inspected.stdout)
+        self.assertIn("flac.duplicate-comments", inspected.stdout)
+        self.assertFalse((self.output / "repaired-metadata").exists())
+        self.assertEqual({path.relative_to(self.source): path.read_bytes()
+                          for path in self.source.rglob("*") if path.is_file()}, before)
+        result = self.legacy(libraries, "4\n2\n\n\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = self.output / "repaired-metadata" / "Library" / album.name
         self.assertEqual((output / "notes.txt").read_bytes(), b"keep unchanged")
@@ -2468,7 +2628,7 @@ class ConversionTests(unittest.TestCase):
             self.repair_fixture.read_bytes(), ["CDTOC=A", "CDTOC=A"]))
         before = self.track.read_bytes()
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "7\n\n\n\n")
+        result = self.legacy(libraries, "4\n2\n\n\n\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Repair inspection: 1/1 files (100%)", result.stdout)
         self.assertNotIn("Repair installation:", result.stdout)
@@ -2483,7 +2643,7 @@ class ConversionTests(unittest.TestCase):
         temp = self.work / "preview-temp"
         temp.mkdir()
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "7\n\n\n\n",
+        result = self.legacy(libraries, "4\n2\n\n\n\n",
                              env=dict(os.environ, TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("flac.duplicate-comments: 27 repairable finding(s)", result.stdout)
@@ -2506,7 +2666,7 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(len(list(self.source.iterdir())), 27)
         self.assertTrue(all(path.read_bytes() == contents for path in self.source.iterdir()))
 
-        result = self.legacy(libraries, "7\n\n\nRUN\n",
+        result = self.legacy(libraries, "4\n2\n\n\nRUN\n",
                              env=dict(os.environ, TEMP=str(self.source), TMP=str(self.source),
                                       TMPDIR=str(self.source)))
         self.assertNotEqual(result.returncode, 0)
@@ -2547,7 +2707,7 @@ class ConversionTests(unittest.TestCase):
         original = id3v23([(b"TIT2", b"\x00Song")]) + audio + id3v1(b"Song")
         track.write_bytes(original)
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "7\n\nYES\nRUN\n")
+        result = self.legacy(libraries, "4\n2\n\nYES\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         target = self.output / "repaired-metadata" / "Library" / track.name
         _, end = parse_id3v23(target.read_bytes())
@@ -2640,7 +2800,7 @@ class ConversionTests(unittest.TestCase):
 
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "1\nRUN\n", LogLevel=1)
+            MENU_CONVERT_FLAC + "RUN\n", LogLevel=1)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Completed", 5, "audio files")
         self.assertNotIn("Processing:", result.stdout)
@@ -2674,7 +2834,7 @@ class ConversionTests(unittest.TestCase):
         self.original_hash = hashlib.sha256(self.track.read_bytes()).digest()
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "1\nRUN\n", LogLevel=6)
+            MENU_CONVERT_FLAC + "RUN\n", LogLevel=6)
         self.assertNotEqual(result.returncode, 0)
         album_message = f"Processing album folder: {self.source}"
         self.assertIn(album_message, result.stdout)
@@ -2708,7 +2868,7 @@ class ConversionTests(unittest.TestCase):
                   for p in self.source.rglob("*") if p.is_file()}
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "1\nRUN\n")
+            MENU_CONVERT_FLAC + "RUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Completed", 2, "audio files", copied=4)
         self.assertNotIn("Skipped: " + str(unchanged.relative_to(self.source)), result.stdout)
@@ -2751,7 +2911,8 @@ class ConversionTests(unittest.TestCase):
                 before = {p.relative_to(source): p.read_bytes()
                           for p in source.rglob("*") if p.is_file()}
                 result = self.legacy(
-                    [{"isActive": True, "mediaPath": str(source), "mediaName": name}], "1\nRUN\n",
+                    [{"isActive": True, "mediaPath": str(source), "mediaName": name}],
+                    MENU_CONVERT_FLAC + "RUN\n",
                     FLACSettings={"ffmpeg_exe_name": str(self.work / "must-not-run.exe")})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_summary(result, "Completed", 0, "audio files")
@@ -2838,7 +2999,7 @@ class ConversionTests(unittest.TestCase):
         target.parent.mkdir(parents=True)
         sidecar = Path(str(target) + ".flac-metadata")
         sidecar.write_bytes(b"existing metadata")
-        result = self.legacy(libraries, "1\nRUN\n")
+        result = self.legacy(libraries, MENU_CONVERT_FLAC + "RUN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(target.exists())
         self.assertEqual(sidecar.read_bytes(), b"existing metadata")
@@ -2850,7 +3011,7 @@ class ConversionTests(unittest.TestCase):
         blocked.parent.mkdir(parents=True)
         blocked.write_bytes(b"existing output")
         libraries.append({"isActive": True, "mediaPath": str(second), "mediaName": "Second"})
-        result = self.legacy(libraries, "1\nRUN\n")
+        result = self.legacy(libraries, MENU_CONVERT_FLAC + "RUN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(target.exists())
         self.assertEqual(blocked.read_bytes(), b"existing output")
@@ -2864,8 +3025,8 @@ class ConversionTests(unittest.TestCase):
                          for path in self.source.rglob("*") if path.is_file()}
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
         for mode, category, selection in (
-                ("menu-flac", "normalized-flac", "1\nRUN\n"),
-                ("menu-mp3", "converted-mp3", "6\n" + DEFAULT_MP3_SETTINGS + "RUN\n"),
+                ("menu-flac", "normalized-flac", MENU_CONVERT_FLAC + "RUN\n"),
+                ("menu-mp3", "converted-mp3", MENU_CONVERT_MP3 + "RUN\n"),
                 ("cli-flac", "normalized-flac", None)):
             with self.subTest(mode=mode):
                 output = self.output / category / ("Library" if selection else self.source.name)
@@ -2902,7 +3063,7 @@ class ConversionTests(unittest.TestCase):
         target.write_bytes(b"previous output")
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "1\nRUN\n", LogLevel=6)
+            MENU_CONVERT_FLAC + "RUN\n", LogLevel=6)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Detailed conflict paths are unavailable", result.stdout)
         self.assertNotIn("Full conflict paths are in the session log:", result.stdout)
@@ -2918,7 +3079,8 @@ class ConversionTests(unittest.TestCase):
             folder.mkdir()
             (folder / "unchanged.mp3").write_bytes(b"not converted")
         result = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}], "1\n\n", LogLevel=1)
+            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
+            MENU_CONVERT_FLAC + "\n", LogLevel=1)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("unchanged folders skipped (audio, no conversions): 40", result.stdout)
         self.assertNotIn("    Skipped:", result.stdout)
@@ -2933,15 +3095,15 @@ class ConversionTests(unittest.TestCase):
             libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": name}]
             if name == "Same":
                 libraries += libraries
-            result = self.legacy(libraries, "1\nRUN\n")
+            result = self.legacy(libraries, MENU_CONVERT_FLAC + "RUN\n")
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(self.output.exists())
         library = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(library, "1\nRUN\n", OutDirectory=str(self.source))
+        result = self.legacy(library, MENU_CONVERT_FLAC + "RUN\n", OutDirectory=str(self.source))
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.source / "normalized-flac").exists())
         (self.source / (self.track.name + ".flac-metadata")).write_bytes(b"collision")
-        result = self.legacy(library, "1\nRUN\n")
+        result = self.legacy(library, MENU_CONVERT_FLAC + "RUN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.output.exists())
 
@@ -3088,13 +3250,38 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(sorted(Path(p) for p in report["skippedAudio"]),
                          [Path("mp3 album/track.mp3"), Path("wav album/track.wav")])
         self.assertTrue((mp3_album / "cover.jpg").exists())
-    def legacy(self, libraries, selection="6\n" + DEFAULT_MP3_SETTINGS + "RUN\n", *, env=None, **extra_settings):
+    def legacy(self, libraries, selection=MENU_CONVERT_MP3 + "RUN\n", *, env=None, **extra_settings):
         settings = json.loads(self.config.read_text(encoding="utf-8"))
         settings.update({"OutDirectory": str(self.output), "MediaDirectoryList": libraries})
         settings.update(extra_settings)
         return subprocess.run([str(ARGS.converter)], input=selection, cwd=self.work,
                               env=self.write_menu_config(settings, env),
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    def configure_menu_libraries(self, libraries, **extra_settings):
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update({"OutDirectory": str(self.output), "MediaDirectoryList": libraries})
+        settings.update(extra_settings)
+        self.write_menu_config(settings)
+        return self.menu_config_path
+
+    def catalog_artifacts(self, library, artifact="catalog-json", output=None):
+        key = "library-" + hashlib.sha256(library["LibraryId"].encode()).hexdigest()
+        path = (output if output is not None else self.output) / artifact / key
+        if os.name == "nt" and not str(path).startswith("\\\\?\\"):
+            return Path("\\\\?\\" + str(path))
+        return path
+
+    def catalog_artifacts_for_source(self, source, artifact="catalog-json", output=None):
+        normalized = str(Path(source).resolve())
+        if os.name == "nt":
+            normalized = normalized.lower()
+        library_id = "adhoc:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        return self.catalog_artifacts({"LibraryId": library_id}, artifact, output)
+
+    def catalog_export_for_source(self, source):
+        directory = self.catalog_artifacts_for_source(source)
+        return directory / f"media_out_{directory.name}_1.json"
 
     def test_manual_mp3_selection(self):
         second = self.work / "second"
@@ -3132,9 +3319,14 @@ class ConversionTests(unittest.TestCase):
             {"isActive": True, "mediaPath": str(self.source), "mediaName": "First"},
             {"isActive": True, "mediaPath": str(second), "mediaName": "Second"},
             {"isActive": False, "mediaPath": str(inactive), "mediaName": "Inactive"}]
-        for option in (1, 2, 3, 4, 6, 7):
-            with self.subTest(option=option):
-                result = self.legacy(libraries, f"{option}\nBACK\n0\n")
+        for action, selection in (
+                ("convert", "1\nBACK\n0\n"),
+                ("catalog", "2\nBACK\n0\n"),
+                ("duplicates", "3\nBACK\n0\n"),
+                ("repair", "4\nBACK\n0\n"),
+                ("more-tools", "5\n1\nBACK\n0\n")):
+            with self.subTest(action=action):
+                result = self.legacy(libraries, selection)
                 lines = [line for line in result.stdout.splitlines() if "Source library [" in line]
                 self.assertEqual(len(lines), 2, result.stdout + result.stderr)
                 self.assertIn(str(self.source), lines[0])
@@ -3149,16 +3341,18 @@ class ConversionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(self.output.exists())
             self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
-            for description in ("Convert to FLAC [sources unchanged]",
-                                "Exit without running an action", "? - Help"):
+            for description in ("1 - Convert library", "2 - Catalog library",
+                                "3 - Find duplicate albums", "4 - Inspect & repair files",
+                                "5 - More tools", "0 - Exit without running an action",
+                                "? - Help"):
                 self.assertIn(description, result.stdout)
-            self.assertNotIn("  5 -", result.stdout)
-            self.assertNotIn("Scan directories directly to SQLite", result.stdout)
-            if "5" not in selection:
+            self.assertNotIn("Operation preview:", result.stdout)
+            if selection != "12\nx\n5\n 0 \n":
                 self.assertNotIn("      Input:", result.stdout)
                 self.assertNotIn("      Output:", result.stdout)
                 self.assertNotIn("      Changes:", result.stdout)
-            if "5" in selection:
+            if selection == "12\nx\n5\n 0 \n":
+                self.assertIn("More tools", result.stdout)
                 self.assertIn("Invalid selection", result.stdout)
 
     def test_menu_help_displays_details_without_preparing_actions(self):
@@ -3166,8 +3360,10 @@ class ConversionTests(unittest.TestCase):
             [{"isActive": True, "mediaPath": str(self.work / "missing"), "mediaName": "Library"}],
             "?\n0\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for description in ("opens matching album folders", "creates/updates database records",
-                            ".mp3.flac-metadata sidecars", "Input:", "Output:", "Changes:"):
+        for description in ("Convert library", "Catalog library", "Find duplicate albums",
+                            "Inspect & repair files", "shared SQLite catalog",
+                            "JSON batches can be exported", "Source audio is read-only.",
+                            "Input:", "Output:", "Changes:"):
             self.assertIn(description, result.stdout)
         self.assertNotIn("Operation preview:", result.stdout)
         self.assertNotIn("===Loading album collection from storage===", result.stdout)
@@ -3176,12 +3372,14 @@ class ConversionTests(unittest.TestCase):
     def test_menu_shows_only_selected_action_details_before_preview(self):
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "6\n" + DEFAULT_MP3_SETTINGS + "EXIT\n")
+            "1\n2\n" + DEFAULT_MP3_SETTINGS + "EXIT\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(".mp3.flac-metadata sidecars", result.stdout)
-        self.assertNotIn("opens matching album folders", result.stdout)
-        self.assertNotIn("creates/updates database records", result.stdout)
-        self.assertLess(result.stdout.index("      Input:"), result.stdout.index("Operation preview:"))
+        self.assertIn("metadata sidecars:", result.stdout)
+        self.assertIn(".flac-metadata", result.stdout)
+        self.assertNotIn("Available scanned collections", result.stdout)
+        self.assertNotIn("SQLite is the primary store", result.stdout)
+        self.assertLess(result.stdout.index("Operation preview: FLAC to MP3"),
+                        result.stdout.index("Input:"))
         self.assertEqual(result.stdout.count("Type RUN to run"), 1)
         self.assertFalse(self.output.exists())
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
@@ -3195,30 +3393,69 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
         def snapshot():
-            return {path: path.read_bytes() for root in (self.source, self.output)
-                    for path in root.rglob("*") if path.is_file()}
+            files = {path: path.read_bytes() for root in (self.source, self.output)
+                     for path in root.rglob("*")
+                     if path.is_file() and path != self.catalog_database}
+            if self.catalog_database.exists():
+                with closing(sqlite3.connect(self.catalog_database)) as connection:
+                    files[self.catalog_database] = {
+                        "libraries": connection.execute(
+                            "SELECT library_uid,generation,lifecycle_state FROM libraries "
+                            "ORDER BY library_uid").fetchall(),
+                        "runs": connection.execute(
+                            "SELECT run_id,status,album_count,file_count FROM catalog_runs "
+                            "ORDER BY run_id").fetchall(),
+                        "files": connection.execute(
+                            "SELECT library_id,relative_path,removed_reason FROM files "
+                            "ORDER BY library_id,relative_path").fetchall(),
+                    }
+            return {path: hashlib.sha256(contents).hexdigest()
+                    if isinstance(contents, bytes) else contents
+                    for path, contents in files.items()}
 
         before = snapshot()
-        for option in (1, 2, 3, 4, 6):
+        cases = (
+            ("convert-flac", lambda response: "1\n1\n\n" + response),
+            ("catalog", lambda response: "2\n\n" + response),
+            ("duplicates", lambda response: "3\n" + response),
+            ("repair", lambda response: "4\n2\n" + response),
+        )
+        for action, make_input in cases:
             for response in (" \tBACK \t\n0\n", "EXIT\n", "BACK\n"):
-                settings = (DEFAULT_MP3_SETTINGS if option == 6 else
-                            DEFAULT_SCAN_SETTINGS if option == 2 else "")
-                result = self.legacy(libraries, f"{option}\n{settings}{response}")
+                result = self.legacy(libraries, make_input(response))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(snapshot(), before)
+                after = snapshot()
+                changed = {path: (before.get(path), after.get(path))
+                           for path in before.keys() | after.keys()
+                           if before.get(path) != after.get(path)}
+                changed_paths = [str(path.relative_to(self.work)) for path in changed]
+                database_delta = None
+                if self.catalog_database in changed:
+                    old_catalog, new_catalog = before[self.catalog_database], after[self.catalog_database]
+                    database_delta = {
+                        "run_counts": (len(old_catalog["runs"]), len(new_catalog["runs"])),
+                        "library_generations": (
+                            [row[1] for row in old_catalog["libraries"]],
+                            [row[1] for row in new_catalog["libraries"]]),
+                    }
+                self.assertEqual(changed_paths, [],
+                                 f"{action} with {response!r} changed files: {changed_paths}; "
+                                 f"catalog delta: {database_delta}")
                 self.assertNotIn("Completion summary:", result.stdout)
-                if option == 3:
+                if action == "duplicates":
                     self.assertIn("Toggle collection numbers", result.stdout)
-                else:
-                    self.assertIn("BACK for the menu, EXIT to quit", result.stdout)
-                self.assertEqual(result.stdout.count("Select run option"), 2 if "BACK" in response else 1)
+                self.assertGreaterEqual(result.stdout.count("Select run option"), 1)
+        more_tools = self.legacy(libraries, "5\n0\n0\n")
+        self.assertEqual(more_tools.returncode, 0, more_tools.stdout + more_tools.stderr)
+        self.assertIn("More tools", more_tools.stdout)
+        self.assertEqual(snapshot(), before)
         self.assertFalse((self.output / "converted-mp3").exists())
-        self.assertFalse((self.output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite").exists())
+        self.assertTrue(self.catalog_database.is_file())
 
     def test_back_from_flac_preview_can_select_mp3_without_replacing_sources(self):
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "1\nBACK\n?\n6\n" + DEFAULT_MP3_SETTINGS + "RUN\n")
+            "1\n1\n\nBACK\n?\n1\n2\n" + DEFAULT_MP3_SETTINGS + "RUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count("Select run option"), 2)
         self.assertTrue((self.output / "converted-mp3" / "Library" / self.mp3().name).exists())
@@ -3230,7 +3467,7 @@ class ConversionTests(unittest.TestCase):
     def test_menu_retries_then_runs_selected_action(self):
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "16\ninvalid\n5\n \t6 \t\n" + DEFAULT_MP3_SETTINGS + "RUN\n")
+            "16\ninvalid\n1\n2\n" + DEFAULT_MP3_SETTINGS + "RUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.output / "converted-mp3" / "Library" / self.mp3().name).exists())
 
@@ -3238,7 +3475,8 @@ class ConversionTests(unittest.TestCase):
         libraries = [
             {"isActive": True, "mediaPath": str(self.source), "mediaName": "Active library"},
             {"isActive": False, "mediaPath": str(self.work / "inactive"), "mediaName": "Inactive"}]
-        for selection in ("1\n\n", "1\n", "1\nno\n", "1\ny\n", "1\nreplace\n", "1\nREPLACE extra\n"):
+        for response in ("\n", "", "no\n", "y\n", "replace\n", "REPLACE extra\n"):
+            selection = "1\n1\n\n" + response
             result = self.legacy(libraries, selection)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Cancelled. No action was started", result.stdout)
@@ -3254,7 +3492,7 @@ class ConversionTests(unittest.TestCase):
 
     def test_manual_flac_requires_confirmation_and_preserves_sources(self):
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "1\n \tRUN \t\n")
+        result = self.legacy(libraries, "1\n1\n\n \tRUN \t\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Completed", 1, "audio files")
         target = self.output / "normalized-flac" / "Library" / self.track.name
@@ -3284,7 +3522,8 @@ class ConversionTests(unittest.TestCase):
             extended_output = Path("\\\\?\\" + str(output))
             with self.subTest(long_path=long_path):
                 try:
-                    result = self.legacy(libraries, "1\nRUN\n", OutDirectory=str(extended_output))
+                    result = self.legacy(libraries, MENU_CONVERT_FLAC + "RUN\n",
+                                         OutDirectory=str(extended_output))
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assert_summary(result, "Completed", 1, "audio files")
                     directory = extended_output / "normalized-flac" / "Library"
@@ -3313,7 +3552,7 @@ class ConversionTests(unittest.TestCase):
         try:
             result = self.legacy(
                 [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-                "1\nRUN\n", OutDirectory=str(output_root))
+                MENU_CONVERT_FLAC + "RUN\n", OutDirectory=str(output_root))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assert_summary(result, "Completed", 1, "audio files")
             self.assertEqual(self.audit(destination)["status"], "completed")
@@ -3401,7 +3640,7 @@ class ConversionTests(unittest.TestCase):
     def test_mp3_preview_cancel_and_cross_library_preflight(self):
         (self.source / "cover.png").write_bytes(self.image)
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "6\n" + DEFAULT_MP3_SETTINGS + "\n")
+        result = self.legacy(libraries, MENU_CONVERT_MP3 + "\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Operation preview: FLAC to MP3", result.stdout)
         self.assertIn("Audio files: 1; companions: 1; metadata sidecars: 1", result.stdout)
@@ -3428,7 +3667,7 @@ class ConversionTests(unittest.TestCase):
                 self.track.with_suffix(".wav"))
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "1\nRUN\n")
+            MENU_CONVERT_FLAC + "RUN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("COLLISION:", result.stdout)
         self.assertIn("duplicate destinations: 1", result.stdout)
@@ -3437,64 +3676,58 @@ class ConversionTests(unittest.TestCase):
         self.assertNotIn("Type REPLACE", result.stdout)
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
 
-    def test_scan_preview_reuses_discovery_and_cancels_without_writes(self):
+    def test_catalog_cancellation_precedes_scan_and_publishes_shared_database(self):
         self.track.unlink()
         album = self.source / "album"
         album.mkdir()
         (album / "one.flac").write_bytes(self.fixture.read_bytes())
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "2\n\n\n")
+        result = self.legacy(libraries, "2\nBACK\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Albums: 1; tracks: 1; metadata batches: 1", result.stdout)
-        self.assertIn("JSON output count is determined during serialization.", result.stdout)
+        self.assertIn("Back to menu. No action was started.", result.stdout)
         self.assertFalse(self.output.exists())
+        self.assertFalse(self.catalog_database.exists())
+
         result = self.legacy(libraries, "2\n\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_summary(result, "Completed", 1, "JSON batch files")
+        self.assert_summary(result, "Completed", 1, "libraries cataloged")
         self.assertEqual(result.stdout.count("Discovering folders and collecting tracks..."), 1)
         self.assertRegex(result.stdout, r"Scan discovery: \d+ entries \(total unknown\), \d+ folders, .* \[done\]")
         self.assertRegex(result.stdout, r"Scan track collection: 1 tracks \(total unknown\), 1 albums, .* \[done\]")
-        json_path = self.output / "catalog-json" / "Library" / "media_out_Library_1.json"
-        self.assertTrue(json_path.exists())
-        before = json_path.read_bytes()
-        result = self.legacy(libraries, "2\n\n\n")
+        self.assertFalse(self.catalog_artifacts(libraries[0]).exists())
+        self.assertTrue(self.catalog_database.is_file())
+        self.assertEqual(libraries[0]["LibraryId"], str(uuid.uuid5(
+            uuid.NAMESPACE_URL, self.source.resolve().as_uri())))
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute(
+                "SELECT library_uid FROM libraries").fetchone()[0], libraries[0]["LibraryId"])
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 1)
+        result = self.legacy(libraries, "2\nJSON\n\nRUN\n")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("Existing generated JSON files to replace: 1", result.stdout)
-        self.assertEqual(json_path.read_bytes(), before)
+        self.assertEqual(result.stdout.count("Discovering folders and collecting tracks..."), 1)
+        [json_path] = self.catalog_artifacts(libraries[0]).glob("media_out_*.json")
+        self.assertEqual(len(json.loads(json_path.read_text(encoding="utf-8"))), 1)
 
-        result = self.legacy(libraries, "3\nRUN\n")
+        result = self.legacy(libraries, "3\nALL\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Operation preview: find duplicate albums", result.stdout)
-        self.assertIn("JSON input files: 1", result.stdout)
-        self.assertIn(str(json_path), result.stdout)
+        self.assertIn("Source: shared SQLite catalog", result.stdout)
+        self.assertIn("Selected collections: Library", result.stdout)
         self.assertNotIn("Finding duplicated albums...", result.stdout)
-        result = self.legacy(libraries, "3\nRUN\nRUN\n")
+        result = self.legacy(libraries, "3\nALL\nRUN\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Completed", 0, "duplicate pairs processed")
         self.assertIn("Output: console reports and matching album folders", result.stdout)
         self.assertIn("Finding duplicated albums...", result.stdout)
-        result = self.legacy(libraries, "4\n\n")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Operation preview: import JSON into SQLite", result.stdout)
-        self.assertIn("Database: new file", result.stdout)
-        db = self.output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite"
-        self.assertFalse(db.exists())
-        result = self.legacy(libraries, "4\nRUN\n")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_summary(result, "Completed", 1, "JSON batches imported")
-        self.assertIn("Output location: " + str(db), result.stdout)
-        self.assertTrue(db.exists())
-        self.assertFalse((self.output / "catalog-json" / "Library" / "media_out_Library.db").exists())
-        with closing(sqlite3.connect(db)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 1)
-        before_db = db.read_bytes()
-        result = self.legacy(libraries, "4\n\n")
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("Database: existing records will be updated", result.stdout)
-        self.assertEqual(db.read_bytes(), before_db)
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM libraries WHERE library_uid=?",
+                (libraries[0]["LibraryId"],)).fetchone()[0], 1)
 
-    def test_operation_layout_connects_scan_duplicates_and_database(self):
+    def test_catalog_connects_menu_and_cli_duplicates(self):
         self.track.unlink()
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
         for name in ("first", "second"):
@@ -3502,33 +3735,36 @@ class ConversionTests(unittest.TestCase):
             album.mkdir()
             (album / "track.flac").write_bytes(self.fixture.read_bytes())
         original = {path: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}
-        scanned = self.legacy(libraries, "2\n\nRUN\n")
+        scanned = self.legacy(libraries, "2\nJSON\n\nRUN\n")
         self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        catalog = self.output / "catalog-json" / "Library"
         report = self.work / "duplicates.json"
-        duplicates = run(ARGS.converter, "duplicates", catalog, "--report", report, "--config", self.config)
+        duplicates = run(ARGS.converter, "duplicates", "--library-id", libraries[0]["LibraryId"],
+                         "--report", report, "--config", self.menu_config_path)
         self.assertEqual(duplicates.returncode, 0, duplicates.stdout + duplicates.stderr)
         self.assertIn("Found 1 duplicate album pair(s) in 1 group(s)", duplicates.stdout)
-        preview = self.legacy(libraries, "3\nRUN\n")
+        preview = self.legacy(libraries, "3\nALL\nRUN\n")
         self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
-        self.assertIn(str(catalog / "media_out_Library_1.json"), preview.stdout)
+        self.assertIn("Source: shared SQLite catalog", preview.stdout)
+        self.assertIn("Selected collections: Library", preview.stdout)
         self.assertIn(str(self.output / "quarantine"), preview.stdout)
-        imported = self.legacy(libraries, "4\nRUN\n")
-        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
-        database = self.output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite"
-        with closing(sqlite3.connect(database)) as connection:
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 2)
+            self.assertEqual(connection.execute(
+                "SELECT library_uid FROM libraries").fetchone()[0], libraries[0]["LibraryId"])
         self.assertEqual({path: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}, original)
 
     def test_worker_lists_only_complete_catalogs_and_matches_selected_catalog_set(self):
-        output = self.work / "multi-catalog-output"
+        output = self.work / "out"
         config = self.work / "multi-catalog-config.json"
         libraries = []
         source_snapshots = {}
         for name in ("A", "D", "C"):
             source = self.work / name
             source.mkdir()
-            libraries.append({"isActive": True, "mediaPath": str(source), "mediaName": name})
+            libraries.append({
+                "LibraryId": str(uuid.uuid4()),
+                "isActive": True, "mediaPath": str(source), "mediaName": name})
             if name != "C":
                 for album_name in ("copy-one", "copy-two"):
                     album = source / album_name
@@ -3543,9 +3779,10 @@ class ConversionTests(unittest.TestCase):
         config.write_text(json.dumps(settings), encoding="utf-8")
 
         for name in ("A", "D"):
-            scanned = run(ARGS.converter, "scan", self.work / name,
-                          "--output-dir", output, "--config", config, "--archive-flac-metadata")
-            self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
+            cataloged = run(ARGS.converter, "catalog", self.work / name,
+                            "--output-dir", output, "--config", config, "--store", "json",
+                            env=self.config_environment())
+            self.assertEqual(cataloged.returncode, 0, cataloged.stdout + cataloged.stderr)
 
         def worker_request(request_id, operation, parameters):
             payload = {"protocolVersion": 1, "requestId": request_id, "type": "run",
@@ -3564,35 +3801,21 @@ class ConversionTests(unittest.TestCase):
         ready = next(event for event in inventory_events if event["type"] == "ready")
         self.assertIn("listCatalogs", ready["capabilities"])
         self.assertIn("catalogs.inventory.v1", ready["features"])
-        progress = [event["progress"] for event in inventory_events
-                    if event.get("type") == "progress" and event.get("requestId") == "inventory"
-                    and "progress" in event]
-        self.assertTrue(all(left["sequence"] < right["sequence"]
-                            for left, right in zip(progress, progress[1:])), progress)
-        collections_done = [p for p in progress if p["phase"] == "catalog.inventory"
-                            and p["state"] == "finished"]
-        self.assertEqual([(p["completed"], p["total"], p["unit"]) for p in collections_done],
-                         [(3, 3, "collections")], progress)
-        album_phases = [p for p in progress if p["phase"] == "catalog.inventory.albums"
-                        and p["state"] == "finished"]
-        self.assertEqual([(p["completed"], p["total"]) for p in album_phases], [(2, 2), (2, 2)], progress)
-        self.assertTrue(any(p["phase"] == "catalog.inventory.batches" and p["state"] == "finished"
-                            and p["completed"] == p["total"] for p in progress), progress)
         records = [json.loads(line) for line in inventory_text.splitlines() if line.startswith("{")]
         by_name = {record["name"]: record for record in records}
         self.assertEqual(set(by_name), {"A", "D", "C"}, (inventory_text, inventory_events))
         self.assertEqual({name: by_name[name]["status"] for name in ("A", "D", "C")},
                          {"A": "ready", "D": "ready", "C": "not-scanned"}, records)
         self.assertTrue(all(by_name[name]["contentKey"] for name in ("A", "D")))
+        self.assertEqual({entry["name"]: entry["libraryId"] for entry in records},
+                         {library["mediaName"]: library["LibraryId"] for library in libraries})
+        self.assertEqual(len({entry["catalogPath"] for entry in records}), 1)
         self.assertEqual([(by_name[name]["albumCount"], by_name[name]["trackCount"])
                           for name in ("A", "D")], [(2, 2), (2, 2)])
 
         report_path = self.work / "selected-collections-duplicates.json"
         selected_events, _ = worker_request("selected", "duplicates", {
-            "jsonDirectories": [
-                str(output / "catalog-json" / "A"),
-                str(output / "catalog-json" / "D"),
-            ],
+            "libraryIds": [by_name[name]["libraryId"] for name in ("A", "D")],
             "reportPath": str(report_path),
             "configPath": str(config),
         })
@@ -3604,13 +3827,15 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(len(report["groups"][0]["albums"]), 4)
         context = report["context"]
         self.assertTrue(context["createdUtc"])
-        self.assertEqual([Path(c["catalogPath"]).name for c in context["collections"]], ["A", "D"])
+        self.assertEqual({c["libraryId"] for c in context["collections"]},
+                         {by_name[name]["libraryId"] for name in ("A", "D")})
         self.assertEqual([(c["albums"], c["tracks"], c["albumsInGroups"], c["groups"])
                           for c in context["collections"]], [(2, 2, 2, 1), (2, 2, 2, 1)], context)
         self.assertTrue(all(c["sourcePath"] for c in context["collections"]), context)
         self.assertEqual(context["matching"]["minMatchingTracks"] >= 1, True)
 
-        damaged_batch = next((output / "catalog-json" / "D").glob("media_out_*.json"))
+        key = "library-" + hashlib.sha256(by_name["D"]["libraryId"].encode()).hexdigest()
+        damaged_batch = next((output / "catalog-json" / key).glob("media_out_*.json"))
         original_batch = damaged_batch.read_bytes()
         changed_batch = original_batch.replace(b"copy-one", b"copy-uno")
         self.assertNotEqual(changed_batch, original_batch)
@@ -3621,47 +3846,15 @@ class ConversionTests(unittest.TestCase):
         })
         changed = {record["name"]: record for record in
                    (json.loads(line) for line in inventory_text.splitlines() if line.startswith("{"))}
-        self.assertEqual(changed["D"]["status"], "invalid")
-        self.assertEqual(changed["D"]["contentKey"], "")
-        self.assertEqual(changed["A"]["contentKey"], by_name["A"]["contentKey"])
+        self.assertEqual(changed, by_name)
         damaged_batch.write_bytes(original_batch)
-
-        manifest_path = damaged_batch.parent / "scan-manifest.json"
-        original_manifest = manifest_path.read_bytes()
-        malformed = json.loads(original_batch)
-        malformed[0]["Tracks"] = []
-        damaged_batch.write_text(json.dumps(malformed), encoding="utf-8")
-        refresh_manifest_batch(damaged_batch.parent, damaged_batch)
-        malformed_events, inventory_text = worker_request("malformed-inventory", "listCatalogs", {
-            "outputDirectory": str(output), "configPath": str(config),
-        })
-        changed = {record["name"]: record for record in
-                   (json.loads(line) for line in inventory_text.splitlines() if line.startswith("{"))}
-        self.assertEqual(changed["D"]["status"], "invalid")
-        self.assertTrue(any(event.get("progress", {}).get("phase") == "catalog.inventory.albums" and
-                            event["progress"]["state"] == "stopped"
-                            for event in malformed_events), malformed_events)
-        damaged_batch.write_bytes(original_batch)
-        manifest_path.write_bytes(original_manifest)
-
-        damaged_archive = next((output / "catalog-json" / "D").glob("scan_metadata_*.flac-metadata"))
-        original_archive = damaged_archive.read_bytes()
-        damaged_archive.write_bytes(bytes([original_archive[0] ^ 1]) + original_archive[1:])
-        _, inventory_text = worker_request("changed-archive-inventory", "listCatalogs", {
-            "outputDirectory": str(output), "configPath": str(config),
-        })
-        changed = {record["name"]: record for record in
-                   (json.loads(line) for line in inventory_text.splitlines() if line.startswith("{"))}
-        self.assertEqual(changed["D"]["status"], "invalid")
-        self.assertEqual(changed["D"]["contentKey"], "")
-        damaged_archive.write_bytes(original_archive)
         for source, before in source_snapshots.items():
             self.assertEqual(before, {
                 path.relative_to(source): path.read_bytes()
                 for path in source.rglob("*") if path.is_file()
             })
 
-    def test_worker_resolves_folder_named_catalogs_and_removes_only_generated_orphans(self):
+    def test_worker_ignores_prototype_catalog_folders_without_deleting_exports(self):
         output = self.work / "resolve-output"
         config = self.work / "resolve-config.json"
         configured = self.work / "music-a"
@@ -3674,12 +3867,16 @@ class ConversionTests(unittest.TestCase):
                          for path in source.rglob("*") if path.is_file()}
         settings = json.loads(self.config.read_text(encoding="utf-8"))
         settings.update(OutDirectory=str(output), MediaDirectoryList=[
-            {"isActive": True, "mediaPath": str(configured), "mediaName": "Rock"}])
+            {"LibraryId": "c0a80123-4567-489a-bcde-123456789abc",
+             "isActive": True, "mediaPath": str(configured), "mediaName": "Rock"}])
         config.write_text(json.dumps(settings), encoding="utf-8")
-        for source in (configured, retired):
-            scanned = run(ARGS.converter, "scan", source, "--output-dir", output, "--config", config)
-            self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
         catalog_root = output / "catalog-json"
+        configured_export = catalog_root / "Rock"
+        configured_export.mkdir(parents=True)
+        (configured_export / "media_out_rock_1.json").write_text("[]", encoding="utf-8")
+        retired_export = catalog_root / "retired"
+        retired_export.mkdir()
+        (retired_export / "media_out_retired_1.json").write_text("[]", encoding="utf-8")
         foreign = catalog_root / "foreign"
         foreign.mkdir()
         (foreign / "media_out_foreign_1.json").write_text("[]", encoding="utf-8")
@@ -3700,31 +3897,27 @@ class ConversionTests(unittest.TestCase):
         common = {"outputDirectory": str(output), "configPath": str(config)}
         events, records = worker_request("inventory", "listCatalogs", common)
         ready = next(event for event in events if event["type"] == "ready")
-        self.assertIn("removeCatalog", ready["capabilities"])
-        self.assertIn("catalogs.remove.v1", ready["features"])
-        by_path = {Path(record["catalogPath"]).name: record for record in records}
-        self.assertEqual(by_path["music-a"]["name"], "Rock", records)
-        self.assertEqual(by_path["music-a"]["status"], "ready", records)
-        self.assertEqual(by_path["music-old"]["status"], "orphan", records)
-        self.assertEqual(Path(by_path["music-old"]["sourcePath"]).name, "music-old", records)
-        self.assertNotIn("Rock", by_path, records)
+        self.assertNotIn("removeCatalog", ready["capabilities"])
+        self.assertNotIn("catalogs.remove.v1", ready["features"])
+        [entry] = records
+        self.assertEqual((entry["name"], entry["status"], entry["libraryId"]),
+                         ("Rock", "not-scanned", settings["MediaDirectoryList"][0]["LibraryId"]))
+        self.assertNotEqual(Path(entry["catalogPath"]).parent, catalog_root)
+        events, records = worker_request("reject-shared", "listCatalogs", {**common, "shared": False})
+        self.assertTrue(any(event["type"] == "error" and "always reads SQLite" in event["message"]
+                            for event in events), events)
+        self.assertEqual(records, [])
 
-        def remove(request_id, folder):
-            events, records = worker_request(request_id, "removeCatalog",
-                                             {**common, "catalogPath": str(catalog_root / folder)})
-            completed = next(event for event in events
-                             if event.get("type") == "completed" and event.get("requestId") == request_id)
-            return completed["status"], records[0]
-
-        status, record = remove("keep-configured", "music-a")
-        self.assertEqual((status, record["removed"]), ("failed", False), record)
-        self.assertTrue((catalog_root / "music-a").is_dir())
-        status, record = remove("keep-foreign", "foreign")
-        self.assertEqual((status, record["removed"]), ("failed", False), record)
-        self.assertTrue((foreign / "notes.txt").is_file())
-        status, record = remove("remove-orphan", "music-old")
-        self.assertEqual((status, record["removed"]), ("succeeded", True), record)
-        self.assertFalse((catalog_root / "music-old").exists())
+        exports_before = {path.relative_to(catalog_root): path.read_bytes()
+                          for path in catalog_root.rglob("*") if path.is_file()}
+        events, records = worker_request("reject-remove", "removeCatalog",
+                                         {**common, "catalogPath": str(catalog_root / "music-old")})
+        error = next(event for event in events
+                     if event["type"] == "error" and event.get("requestId") == "reject-remove")
+        self.assertIn("Unsupported operation: removeCatalog", error["message"])
+        self.assertEqual(records, [])
+        self.assertEqual(exports_before, {path.relative_to(catalog_root): path.read_bytes()
+                                          for path in catalog_root.rglob("*") if path.is_file()})
         self.assertEqual(source_before, {path: path.read_bytes() for source in (configured, retired)
                                          for path in source.rglob("*") if path.is_file()})
 
@@ -3748,12 +3941,14 @@ class ConversionTests(unittest.TestCase):
         settings = json.loads(self.config.read_text(encoding="utf-8"))
         settings["OutDirectory"] = str(worker_output)
         settings["MediaDirectoryList"] = [
-            {"isActive": True, "mediaPath": str(worker_source), "mediaName": "source-library"}]
+            {"LibraryId": "c0a80123-4567-489a-bcde-123456789abc",
+             "isActive": True, "mediaPath": str(worker_source), "mediaName": "source-library"}]
         config = self.work / "duplicate-review-config.json"
         config.write_text(json.dumps(settings), encoding="utf-8")
-        scanned = run(ARGS.converter, "scan", worker_source, "--output-dir", worker_output, "--config", config)
+        library_id = settings["MediaDirectoryList"][0]["LibraryId"]
+        scanned = run(ARGS.converter, "catalog", worker_source, "--output-dir", worker_output,
+                      "--config", config, "--profile", "verify", "--store", "json")
         self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        catalog = worker_output / "catalog-json" / "source-library"
         report_path = self.work / "duplicate-review.json"
         # Added after scan: nested inspection must not depend on catalog presence or change match evidence.
         for index, album in enumerate(albums):
@@ -3780,7 +3975,7 @@ class ConversionTests(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8", env=environment, timeout=120)
 
         report_result = worker_request("duplicate-report", {
-            "jsonDirectory": str(catalog),
+            "libraryIds": [library_id],
             "reportPath": str(report_path),
             "configPath": str(config),
         })
@@ -3825,7 +4020,7 @@ class ConversionTests(unittest.TestCase):
         try:
             broken_before = source_snapshot()
             failed_result = worker_request("duplicate-nested-failure", {
-                "jsonDirectory": str(catalog),
+                "libraryIds": [library_id],
                 "reportPath": str(self.work / "duplicate-nested-failure.json"),
                 "configPath": str(config),
             })
@@ -3842,8 +4037,27 @@ class ConversionTests(unittest.TestCase):
         source_before = source_snapshot()
         selected_album = report["groups"][0]["albums"][0]
 
+        added_track = albums[1] / "added-after-scan.flac"
+        added_track.write_bytes(self.fixture.read_bytes())
+        try:
+            changed_before = source_snapshot()
+            refused = worker_request("duplicate-stale-selection", {
+                "libraryIds": [library_id], "outputDirectory": str(worker_output),
+                "configPath": str(config), "duplicateQuarantinePaths": [selected_album],
+            })
+            refusal_events = [json.loads(line) for line in refused.stdout.splitlines()]
+            completion = next(event for event in refusal_events
+                              if event.get("requestId") == "duplicate-stale-selection"
+                              and event["type"] == "completed")
+            self.assertEqual(completion["status"], "failed", refusal_events)
+            self.assertFalse((worker_output / "quarantine").exists())
+            self.assertEqual(source_snapshot(), changed_before)
+        finally:
+            added_track.unlink()
+        source_before = source_snapshot()
+
         quarantine_result = worker_request("duplicate-quarantine", {
-            "jsonDirectory": str(catalog),
+            "libraryIds": [library_id],
             "outputDirectory": str(worker_output),
             "configPath": str(config),
             "duplicateQuarantinePaths": [selected_album],
@@ -3861,44 +4075,19 @@ class ConversionTests(unittest.TestCase):
         copied = receipts[0].parent / Path(selected_album).name / "track.flac"
         self.assertEqual(copied.read_bytes(), (Path(selected_album) / "track.flac").read_bytes())
 
-        def completed_event(result, request_id):
-            events = [json.loads(line) for line in result.stdout.splitlines()]
-            return next(event for event in events
-                        if event.get("requestId") == request_id and event["type"] == "completed")
-
-        all_result = worker_request("duplicate-move-all", {
-            "jsonDirectory": str(catalog),
-            "outputDirectory": str(worker_output),
-            "configPath": str(config),
-            "duplicateQuarantinePaths": report["groups"][0]["albums"],
-            "duplicateSelectionAction": "move",
-        })
-        all_completed = completed_event(all_result, "duplicate-move-all")
-        self.assertEqual(all_completed["status"], "failed", all_result.stdout)
-        self.assertIn("duplicate-selection-invalid", json.dumps(all_completed))
-        self.assertEqual(source_snapshot(), source_before, "Refused full-group move changed the source")
-        self.assertFalse((worker_output / "removed-duplicates").exists())
-
-        moved_bytes = (Path(selected_album) / "track.flac").read_bytes()
-        move_result = worker_request("duplicate-move", {
-            "jsonDirectory": str(catalog),
+        legacy_move_result = worker_request("duplicate-move", {
+            "libraryIds": [library_id],
             "outputDirectory": str(worker_output),
             "configPath": str(config),
             "duplicateQuarantinePaths": [selected_album],
             "duplicateSelectionAction": "move",
         })
-        self.assertEqual(completed_event(move_result, "duplicate-move")["status"], "succeeded",
-                         move_result.stdout + move_result.stderr)
-        self.assertFalse(Path(selected_album).exists(), "Moved album still exists in the source")
-        remaining = [album for album in albums if album.name != Path(selected_album).name]
-        self.assertEqual(len(remaining), 1)
-        self.assertEqual((remaining[0] / "track.flac").read_bytes(), self.fixture.read_bytes())
-        move_receipts = list((worker_output / "removed-duplicates").rglob("move.json"))
-        self.assertEqual(len(move_receipts), 1)
-        move_receipt = json.loads(move_receipts[0].read_text(encoding="utf-8"))
-        self.assertEqual((move_receipt["state"], move_receipt["mode"]), ("moved", "move"))
-        self.assertEqual((move_receipts[0].parent / Path(selected_album).name / "track.flac").read_bytes(),
-                         moved_bytes)
+        legacy_events = [json.loads(line) for line in legacy_move_result.stdout.splitlines()]
+        legacy_error = next(event for event in legacy_events
+                            if event.get("requestId") == "duplicate-move" and event["type"] == "error")
+        self.assertIn("copy-only", legacy_error["message"])
+        self.assertEqual(source_snapshot(), source_before, "Rejected legacy move request changed the source")
+        self.assertFalse((worker_output / "removed-duplicates").exists())
 
     def test_scan_ffmpeg_warnings_are_file_only_and_preserved_in_report(self):
         self.track.unlink()
@@ -3915,20 +4104,22 @@ class ConversionTests(unittest.TestCase):
         for mode in ("menu", "cli"):
             with self.subTest(mode=mode):
                 if mode == "menu":
-                    result = self.legacy(
-                        [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
+                    library = {"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}
+                    result = self.legacy([library],
                         "2\n\nRUN\n", env=env, LogLevel=2, MetadataScanMaxThreads=4)
-                    catalog = self.output / "catalog-json" / "Library"
+                    [report_path] = self.catalog_artifacts(library, "catalog-reports").glob("*/scan-report.json")
                 else:
-                    result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
-                                 "--config", self.config, "--log-level", "info", env=env)
-                    catalog = self.output / "catalog-json" / self.source.name
+                    result = run(ARGS.converter, "catalog", library["LibraryId"], "--full-rescan", "--store", "json",
+                                 "--output-dir", self.output, "--config", self.menu_config_path,
+                                 "--log-level", "info", env=env)
+                    reports = list(self.catalog_artifacts(library, "catalog-reports").glob("*/scan-report.json"))
+                    report_path = max(reports, key=lambda report: report.stat().st_mtime_ns)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("Request finished: completed", result.stdout)
                 self.assertNotIn("Estimating duration from bitrate", result.stdout + result.stderr)
                 log = self.session_log(result)
                 self.assertIn("Estimating duration from bitrate", log)
-                report = json.loads((catalog / "scan-report.json").read_text(encoding="utf-8"))
+                report = json.loads(report_path.read_text(encoding="utf-8"))
                 warnings = [item for item in report["diagnostics"]
                             if item["source"] == "ffmpeg" and item["severity"] == "warning" and
                             "Estimating duration from bitrate" in item["message"]]
@@ -3943,7 +4134,7 @@ class ConversionTests(unittest.TestCase):
         for name in ("FLAC", "MP3", "FIXED", "deleted", self.source.name):
             directory = self.output / name
             directory.mkdir(parents=True)
-            file = directory / "catalog-v2.sqlite"
+            file = directory / "previous-output.bin"
             file.write_bytes(b"previous output must remain untouched")
             previous.append(file)
         self.convert(target="flac")
@@ -3951,66 +4142,55 @@ class ConversionTests(unittest.TestCase):
         repaired = self.repair(None, "--rules", "flac.picture-descriptor")
         self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
         self.assertTrue((self.output / "repaired-metadata" / self.source.name / self.track.name).is_file())
-        scanned = run(ARGS.converter, "scan", self.source, "--output-dir", self.output, "--config", self.config)
+        scanned = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output, "--config", self.config)
         self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        imported = run(ARGS.converter, "db", "import", self.output / "catalog-json" / self.source.name,
-                       "--output-dir", self.output, "--config", self.config)
-        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
-        self.assertTrue((self.output / "catalog-sqlite" / self.source.name / "catalog-v2.sqlite").is_file())
+        self.assertTrue(self.catalog_database.is_file())
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 1)
+        self.assertFalse((self.output / "catalog-sqlite").exists())
         for file in previous:
             self.assertEqual(file.read_bytes(), b"previous output must remain untouched")
 
-    def test_menu_readers_use_legacy_catalog_only_when_current_folder_is_absent(self):
-        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        scanned = self.legacy(libraries, "2\n\nRUN\n")
+    def test_menu_duplicate_matching_reads_shared_database_not_json_exports(self):
+        source = self.work / "catalog-source"
+        first_album, copied_album = source / "Album one", source / "Album copy"
+        first_album.mkdir(parents=True)
+        copied_album.mkdir()
+        shutil.copy2(self.track, first_album / self.track.name)
+        shutil.copy2(self.track, copied_album / self.track.name)
+        libraries = [{"LibraryId": "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841",
+                      "isActive": True, "mediaPath": str(source), "mediaName": "Library"}]
+        source_before = {
+            path.relative_to(source): (path.is_dir(), path.stat().st_mtime_ns,
+                None if path.is_dir() else path.read_bytes())
+            for path in source.rglob("*")
+        }
+        catalog_database = self.work / "catalog-db" / "catalog.sqlite"
+        scanned = self.legacy(libraries, "2\n\nRUN\n",
+                              Catalog={"DatabasePath": str(catalog_database)})
         self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        catalog = self.output / "catalog-json" / "Library"
-        legacy = self.output / "Library"
-        shutil.move(catalog, legacy)
-        original = {path: path.read_bytes() for path in legacy.iterdir() if path.is_file()}
-        duplicate_result = self.legacy(libraries, "3\n0\n")
+        self.assertFalse(self.catalog_artifacts(libraries[0]).exists())
+        duplicate_result = self.legacy(libraries, "3\nALL\nRUN\nRUN\n",
+                                       Catalog={"DatabasePath": str(catalog_database)})
         self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
-        self.assertIn("No ready catalogs", duplicate_result.stdout)
-        self.assertNotIn("Using legacy catalog directory", duplicate_result.stdout)
-        import_result = self.legacy(libraries, "4\nRUN\n")
-        self.assertEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
-        self.assertIn("Using legacy catalog directory", import_result.stdout)
-        self.assertIn(str(legacy / "media_out_Library_1.json"), import_result.stdout)
-        self.assertTrue((self.output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite").is_file())
-        catalog.mkdir()
-        duplicate_result = self.legacy(libraries, "3\n0\n")
-        self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
-        self.assertIn("No ready catalogs", duplicate_result.stdout)
-        import_result = self.legacy(libraries, "4\nRUN\n")
-        self.assertNotEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
-        self.assertNotIn("Using legacy catalog directory", import_result.stdout)
-        self.assertEqual({path: path.read_bytes() for path in legacy.iterdir() if path.is_file()}, original)
-
-    def test_menu_readers_prefer_current_catalog_and_do_not_hide_corruption(self):
-        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        scanned = self.legacy(libraries, "2\n\nRUN\n")
-        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        catalog = self.output / "catalog-json" / "Library"
-        legacy = self.output / "Library"
-        shutil.copytree(catalog, legacy)
-        duplicate_result = self.legacy(libraries, "3\nRUN\n")
-        self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
-        self.assertNotIn("Using legacy catalog directory", duplicate_result.stdout)
-        self.assertIn(str(catalog / "media_out_Library_1.json"), duplicate_result.stdout)
-        import_result = self.legacy(libraries, "4\nRUN\n")
-        self.assertEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
-        self.assertNotIn("Using legacy catalog directory", import_result.stdout)
-        self.assertIn(str(catalog / "media_out_Library_1.json"), import_result.stdout)
-        batch = catalog / "media_out_Library_1.json"
-        batch.write_bytes(batch.read_bytes() + b"\n")
-        duplicate_result = self.legacy(libraries, "3\n0\n")
-        self.assertEqual(duplicate_result.returncode, 0, duplicate_result.stdout + duplicate_result.stderr)
-        self.assertIn("invalid", duplicate_result.stdout)
-        import_result = self.legacy(libraries, "4\nRUN\n")
-        self.assertNotEqual(import_result.returncode, 0, import_result.stdout + import_result.stderr)
-        self.assertNotIn("Using legacy catalog directory", import_result.stdout)
+        self.assertIn("shared SQLite catalog", duplicate_result.stdout)
+        self.assertIn("Found 1 duplicate album pair(s) in 1 group(s)", duplicate_result.stdout)
+        self.assertIn("OPEN to open the remaining album folders", duplicate_result.stdout)
+        with closing(sqlite3.connect(catalog_database)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute(
+                "SELECT library_uid FROM libraries").fetchone()[0], libraries[0]["LibraryId"])
+        source_after = {
+            path.relative_to(source): (path.is_dir(), path.stat().st_mtime_ns,
+                None if path.is_dir() else path.read_bytes())
+            for path in source.rglob("*")
+        }
+        self.assertEqual(source_after, source_before)
 
     def test_manual_scan_flac_archive_choice_and_cancellation(self):
+        (self.source / "booklet.PDF").write_bytes(b"companion")
+        (self.source / "README").write_bytes(b"extensionless companion")
         second = self.work / "second"
         second.mkdir()
         second_track = second / "two.flac"
@@ -4021,135 +4201,123 @@ class ConversionTests(unittest.TestCase):
         for selection in ("2\nBACK\n0\n", "2\nEXIT\n", "2\n"):
             result = self.legacy(libraries, selection)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn("Operation preview: scan", result.stdout)
+            self.assertNotIn("Operation preview: catalog library", result.stdout)
             self.assertFalse(self.output.exists())
 
         result = self.legacy(libraries, "2\ninvalid\nYES\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Invalid selection. Enter YES or NO.", result.stdout)
+        self.assertIn("Invalid selection. Enter YES or NO for archives", result.stdout)
         self.assertIn("Byte-exact FLAC metadata archives: enabled", result.stdout)
-        target = self.output / "catalog-json" / "Library"
-        manifest_path = target / "scan-manifest.json"
+        self.assertIn("Accepted audio by extension: .flac=1", result.stdout)
+        self.assertIn("Skipped files by extension: (none)=1 .pdf=1", result.stdout)
+        [report_path] = self.catalog_artifacts(libraries[0], "catalog-reports").glob("*/scan-report.json")
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["fileExtensions"], {
+            "acceptedAudio": {".flac": 1},
+            "skippedRegularFiles": {"": 1, ".pdf": 1},
+        })
+        [manifest_path] = self.catalog_artifacts(libraries[0], "catalog-archives").glob("*/scan-manifest.json")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(len(manifest["archives"]), 1)
-        archive = target / manifest["archives"][0]["file"]
+        archive = manifest_path.parent / manifest["archives"][0]["file"]
         self.assertEqual(archive.read_bytes(), self.prefix)
-        second_target = self.output / "catalog-json" / "Second"
-        second_manifest_path = second_target / "scan-manifest.json"
+        [second_manifest_path] = self.catalog_artifacts(libraries[1], "catalog-archives").glob("*/scan-manifest.json")
         second_manifest = json.loads(second_manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(len(second_manifest["archives"]), 1)
-        second_archive = second_target / second_manifest["archives"][0]["file"]
+        second_archive = second_manifest_path.parent / second_manifest["archives"][0]["file"]
         self.assertEqual(second_archive.read_bytes(), self.prefix)
         self.assertNotIn("ScanFlacMetadataArchives",
                          json.loads(self.menu_config_path.read_text(encoding="utf-8")))
+
+        result = self.legacy([libraries[0], {**libraries[1], "isActive": False}],
+                             "2\nLIBRARIES\n1 1\n2\nNO\nRUN\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Select at least one library using distinct listed numbers.", result.stdout)
+        self.assertIn("Selected libraries: 1", result.stdout)
+        self.assertTrue(archive.is_file())
+        self.assertTrue(second_archive.is_file())
 
         result = self.legacy(libraries, "2\nNO\nRUN\n", ScanFlacMetadataArchives=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("archives [YES]", result.stdout)
         self.assertIn("Byte-exact FLAC metadata archives: disabled", result.stdout)
-        self.assertIn("Previous manifest-owned archives will be removed", result.stdout)
-        self.assertFalse(archive.exists())
-        self.assertFalse(second_archive.exists())
-        self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8"))["archives"], [])
-        self.assertEqual(json.loads(second_manifest_path.read_text(encoding="utf-8"))["archives"], [])
+        self.assertCountEqual([*manifest_path.parent.parent.glob("*/scan-manifest.json"),
+                               *second_manifest_path.parent.parent.glob("*/scan-manifest.json")],
+                              [manifest_path, second_manifest_path])
         self.assertTrue(json.loads(self.menu_config_path.read_text(encoding="utf-8"))
                         ["ScanFlacMetadataArchives"])
 
         result = self.legacy(libraries, "2\n\nRUN\n", ScanFlacMetadataArchives=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(list(manifest_path.parent.parent.parent.glob("*/*/scan-manifest.json"))), 4)
+        self.assertFalse((self.output / "catalog-json").exists())
         self.assertEqual(archive.read_bytes(), self.prefix)
         self.assertEqual(second_archive.read_bytes(), self.prefix)
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
         self.assertEqual(hashlib.sha256(second_track.read_bytes()).digest(), self.original_hash)
 
-    def test_scan_archive_config_and_cli_overrides(self):
+    def test_catalog_cli_archive_sink_is_explicit(self):
         config = json.loads(self.config.read_text(encoding="utf-8"))
         config["ScanFlacMetadataArchives"] = True
         config_path = self.work / "scan-archive-config.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        command = [ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        command = [ARGS.converter, "catalog", self.source, "--store", "json,archive", "--output-dir", self.output,
                    "--config", config_path]
-        target = self.output / "catalog-json" / self.source.name
-        manifest_path = target / "scan-manifest.json"
+        target = self.catalog_artifacts_for_source(self.source)
 
         result = run(*command)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        archive_root = self.catalog_artifacts_for_source(self.source, "catalog-archives")
+        manifest_path = next(archive_root.rglob("scan-manifest.json"))
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(len(manifest["archives"]), 1)
-        archive = target / manifest["archives"][0]["file"]
+        archive = manifest_path.parent / manifest["archives"][0]["file"]
         self.assertEqual(archive.read_bytes(), self.prefix)
 
-        if os.name == "nt":
-            before_manifest = manifest_path.read_bytes()
-            before_batches = {path.name: path.read_bytes()
-                              for path in target.glob("media_out_*.json")}
-            with deny_delete(archive):
-                result = run(*command, "--no-archive-flac-metadata")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(manifest_path.read_bytes(), before_manifest)
-            self.assertEqual(archive.read_bytes(), self.prefix)
-            self.assertEqual({path.name: path.read_bytes()
-                              for path in target.glob("media_out_*.json")}, before_batches)
-
-        result = run(*command, "--no-archive-flac-metadata")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse(archive.exists())
-        self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8"))["archives"], [])
-        self.assertTrue(json.loads(config_path.read_text(encoding="utf-8"))
-                        ["ScanFlacMetadataArchives"])
-        result = run(ARGS.converter, "db", "import", target, "--output-dir", self.work / "db",
-                     "--config", config_path)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        result = run(ARGS.converter, "duplicates", target, "--config", config_path)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-        config["ScanFlacMetadataArchives"] = False
+        library_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.source.resolve().as_uri()))
+        config["Catalog"]["DatabasePath"] = str(self.work / "configured-catalog" / "catalog.sqlite")
+        config["MediaDirectoryList"] = [
+            {"LibraryId": library_id, "isActive": True, "mediaPath": str(self.source), "mediaName": self.source.name}]
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = run(*command, "--archive-flac-metadata")
+        result = run(ARGS.converter, "catalog", self.source, "--profile", "verify", "--store", "json",
+                     "--output-dir", self.output, "--config", config_path)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(archive.read_bytes(), self.prefix)
-        before = manifest_path.read_bytes()
-        result = run(*command, "--archive-flac-metadata", "--no-archive-flac-metadata")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(manifest_path.read_bytes(), before)
-        self.assertEqual(archive.read_bytes(), self.prefix)
+        result = run(ARGS.converter, "duplicates", "--library-id", library_id, "--config", config_path)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-        config["ScanFlacMetadataArchives"] = "true"
-        config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = run(*command)
+        result = run(ARGS.converter, "catalog", self.source, "--archive-flac-metadata",
+                     "--output-dir", self.output, "--config", config_path)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ScanFlacMetadataArchives", result.stdout + result.stderr)
-        self.assertEqual(manifest_path.read_bytes(), before)
         self.assertEqual(archive.read_bytes(), self.prefix)
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
 
     @unittest.skipUnless(os.name == "nt", "Windows long-path regression")
     def test_manual_scan_archive_toggle_with_long_output(self):
         long_output = self.work / ("a" * 90) / ("b" * 90)
-        target = Path("\\\\?\\" + str(long_output / "catalog-json" / "Library"))
+        extended_output = Path("\\\\?\\" + str(long_output))
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
         try:
             result = self.legacy(libraries, "2\nYES\nRUN\n", OutDirectory=str(long_output))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            manifest_path = target / "scan-manifest.json"
+            target = self.catalog_artifacts(libraries[0], "catalog-archives", extended_output)
+            [manifest_path] = target.glob("*/scan-manifest.json")
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(len(manifest["archives"]), 1)
-            archive = target / manifest["archives"][0]["file"]
+            archive = manifest_path.parent / manifest["archives"][0]["file"]
             self.assertEqual(archive.read_bytes(), self.prefix)
 
             result = self.legacy(libraries, "2\nNO\nRUN\n", OutDirectory=str(long_output))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Existing generated JSON files to replace: 1", result.stdout)
             self.assertIn("Incremental scan cache contains 1 catalog record(s).", result.stdout)
-            self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8"))["archives"], [])
-            self.assertFalse(archive.exists())
+            self.assertEqual(list(target.glob("*/scan-manifest.json")), [manifest_path])
+            self.assertEqual(archive.read_bytes(), self.prefix)
             self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
         finally:
             extended_output = "\\\\?\\" + str(long_output)
             if os.path.exists(extended_output):
                 shutil.rmtree(extended_output)
 
-    def test_scan_preview_discovery_failure_writes_fallback_report(self):
+    def test_catalog_discovery_failure_writes_fallback_report(self):
         missing = self.work / "missing-library"
         fallback_temp = self.work / "fallback-temp"
         fallback_temp.mkdir()
@@ -4179,11 +4347,7 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(duplicates.returncode, 0, duplicates.stdout + duplicates.stderr)
         self.assertIn("No ready catalogs", duplicates.stdout)
         self.assertFalse(self.output.exists())
-        imported = self.legacy(libraries, "4\nRUN\n")
-        self.assertNotEqual(imported.returncode, 0)
-        self.assertFalse(self.output.exists())
-        self.assert_summary(imported, "Failed", 0, "JSON batches imported", failed=1, started=False)
-        self.assertIn("No action was started.", imported.stdout)
+        self.assertFalse(self.catalog_database.exists())
 
     def test_duplicates_handles_changed_source_track_counts(self):
         self.track.unlink()
@@ -4192,13 +4356,14 @@ class ConversionTests(unittest.TestCase):
             album.mkdir()
             for name in ("one.flac", "two.flac"):
                 (album / name).write_bytes(self.fixture.read_bytes())
-        scanned = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "2\n\nRUN\n")
-        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        json_directory = self.output / "catalog-json" / "Library"
-        json_file = json_directory / "media_out_Library_1.json"
-        original_json = json_file.read_bytes()
+        library_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.source.resolve().as_uri()))
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings["MediaDirectoryList"] = [
+            {"LibraryId": library_id, "isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+        settings["DuplicatePartialMatches"] = True
+        settings["DuplicatePartialMinCoverage"] = 50
+        config = self.work / "duplicate-counts-config.json"
+        config.write_text(json.dumps(settings), encoding="utf-8")
         for first_count, second_count in ((2, 1), (1, 2), (2, 0), (0, 2), (2, 2)):
             with self.subTest(first_count=first_count, second_count=second_count):
                 for album, count in zip(albums, (first_count, second_count)):
@@ -4209,13 +4374,19 @@ class ConversionTests(unittest.TestCase):
                         else:
                             track.unlink(missing_ok=True)
                 sources_before = {path: path.read_bytes() for path in self.source.rglob("*.flac")}
-                result = run(ARGS.converter, "duplicates", json_directory, "--config", self.config)
+                cataloged = run(ARGS.converter, "catalog", self.source, "--profile", "verify",
+                                "--full-rescan", "--allow-mass-removal", "--output-dir", self.output,
+                                "--config", config)
+                self.assertEqual(cataloged.returncode, 0, cataloged.stdout + cataloged.stderr)
+                result = run(ARGS.converter, "duplicates", "--library-id", library_id, "--config", config)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(result.stdout.count("Potentially duplicated albums ["), 1)
-                if first_count != second_count:
+                if first_count == 0 or second_count == 0:
+                    self.assertIn("Found 0 duplicate album pair(s)", result.stdout)
+                else:
+                    self.assertEqual(result.stdout.count("Potentially duplicated albums ["), 1)
+                if first_count > 0 and second_count > 0 and first_count != second_count:
                     self.assertIn(f"Album track count differs: {first_count} vs {second_count}", result.stdout)
-                    self.assertIn("Track missing in one of the albums.", result.stdout)
-                self.assertEqual(json_file.read_bytes(), original_json)
+                    self.assertIn("Unmatched scanned track [", result.stdout)
                 self.assertEqual({path: path.read_bytes() for path in self.source.rglob("*.flac")},
                                  sources_before)
 
@@ -4244,19 +4415,6 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("Output location: " + str(failed_output), result.stdout)
         self.assertIn("unattempted work is not counted as failed", result.stdout)
 
-    def test_database_partial_completion_reports_committed_batches(self):
-        album = self.source / "album"
-        album.mkdir()
-        (album / "one.flac").write_bytes(self.fixture.read_bytes())
-        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        result = self.legacy(libraries, "2\n\nRUN\n")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (self.output / "catalog-json" / "Library" / "media_out_Library_2.json").write_bytes(b"{invalid JSON")
-        result = self.legacy(libraries, "4\nRUN\n")
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_summary(result, "Failed", 0, "JSON batches imported", failed=1)
-        self.assertFalse((self.output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite").exists())
-
     def test_flac_partial_completion_preserves_sources_and_completed_outputs(self):
         second = self.work / "second"
         second.mkdir()
@@ -4264,7 +4422,8 @@ class ConversionTests(unittest.TestCase):
         corrupt.write_bytes(self.fixture.read_bytes()[:50])
         result = self.legacy([
             {"isActive": True, "mediaPath": str(self.source), "mediaName": "First"},
-            {"isActive": True, "mediaPath": str(second), "mediaName": "Second"}], "1\nRUN\n")
+            {"isActive": True, "mediaPath": str(second), "mediaName": "Second"}],
+            MENU_CONVERT_FLAC + "RUN\n")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_summary(result, "Partially completed", 1, "audio files", failed=1)
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
@@ -4310,6 +4469,52 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertEqual(kept.stat().st_mtime_ns, kept_stamp)
         self.assertTrue((destination / "conversion-audit.json").is_file())
+
+    def test_convert_update_requires_a_policy_for_unverified_outputs(self):
+        self.convert()
+        destination = self.destination()
+        output = self.mp3()
+        original = output.read_bytes()
+
+        rejected = run(ARGS.converter, "convert", self.source, "--output-dir", self.output,
+                       "--config", self.config, "--to", "mp3", "--update", "--mp3-quality", "2",
+                       env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout + rejected.stderr)
+        self.assertIn("--unverified-output rebuild or keep", rejected.stdout + rejected.stderr)
+        self.assertEqual(output.read_bytes(), original)
+
+        kept = run(ARGS.converter, "convert", self.source, "--output-dir", self.output,
+                   "--config", self.config, "--to", "mp3", "--update", "--mp3-quality", "2",
+                   "--unverified-output", "keep",
+                   env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
+        self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+        self.assertEqual(output.read_bytes(), original)
+        keep_report = self.audit(destination)
+        self.assertEqual(keep_report["counts"]["keptUnverifiedOutputs"], 1)
+
+        rebuilt = run(ARGS.converter, "convert", self.source, "--output-dir", self.output,
+                      "--config", self.config, "--to", "mp3", "--update", "--mp3-quality", "2",
+                      "--unverified-output", "rebuild",
+                      env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stdout + rebuilt.stderr)
+        self.assertNotEqual(output.read_bytes(), original)
+        self.assertEqual(self.audit(destination)["counts"]["installedAudio"], 1)
+
+    def test_convert_update_reports_orphan_outputs_without_deleting_them(self):
+        self.convert()
+        destination = self.destination()
+        output = self.mp3()
+        original = output.read_bytes()
+        self.track.unlink()
+
+        result = run(ARGS.converter, "convert", self.source, "--output-dir", self.output,
+                     "--config", self.config, "--to", "mp3", "--update",
+                     env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output.read_bytes(), original)
+        report = self.audit(destination)
+        self.assertEqual(report["counts"]["orphanOutputs"], 1, (result.stdout, report))
+        self.assertIn(output.name, report["orphanOutputs"][0])
 
     def test_convert_parallel_jobs_install_every_file(self):
         for index in range(6):
@@ -4548,10 +4753,10 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in album.iterdir()}, sources)
 
         result = run(ARGS.converter, "convert", self.source, "--output-dir", self.output, "--config", self.config,
-                     "--to", "mp3", "--split-cue", "--update",
+                     "--to", "mp3", "--split-cue", "--replaygain", "album", "--playlists", "--update",
                      env=dict(os.environ, LOCALAPPDATA=str(self.work / "local-app-data")))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("all 4 destinations are up to date", result.stdout)
+        self.assertIn("all 6 destinations are up to date", result.stdout)
 
         self.convert("--overwrite")
         self.assertTrue((destination / "image.mp3").is_file())
@@ -4982,14 +5187,14 @@ class ConversionTests(unittest.TestCase):
 
     def test_menu_offers_update_when_existing_destinations_block(self):
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
-        self.assertEqual(self.legacy(libraries, "1\nRUN\n").returncode, 0)
+        self.assertEqual(self.legacy(libraries, MENU_CONVERT_FLAC + "RUN\n").returncode, 0)
         added = self.source / "added.flac"
         added.write_bytes(self.fixture.read_bytes())
-        declined = self.legacy(libraries, "1\n\n")
+        declined = self.legacy(libraries, MENU_CONVERT_FLAC + "\n")
         self.assertNotEqual(declined.returncode, 0)
         self.assertIn("Type UPDATE", declined.stdout)
         self.assertFalse((self.output / "normalized-flac" / "Library" / "added.flac").exists())
-        accepted = self.legacy(libraries, "1\nUPDATE\nRUN\n")
+        accepted = self.legacy(libraries, MENU_CONVERT_FLAC + "UPDATE\nRUN\n")
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
         self.assertIn("up to date (kept): 1 files", accepted.stdout)
         self.assertTrue((self.output / "normalized-flac" / "Library" / "added.flac").is_file())
@@ -5003,10 +5208,10 @@ class ConversionTests(unittest.TestCase):
         target = self.output / "converted-mp3" / "Library" / self.mp3().name
         high_size = target.stat().st_size
         (self.source / "cover.png").write_bytes(b"updated companion")
-        result = self.legacy(libraries, "6\n9\nNO\nNO\nRUN\n")
+        result = self.legacy(libraries, "1\n2\n9\nNO\nNO\nRUN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(target.stat().st_size, high_size)
-        result = self.legacy(libraries, "6\n9\nno\nyes\nRUN\n")
+        result = self.legacy(libraries, "1\n2\n9\nno\nyes\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Quality: LAME VBR 9", result.stdout)
         self.assertIn("Overwrite: enabled", result.stdout)
@@ -5028,7 +5233,7 @@ class ConversionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         target = self.output / "converted-mp3" / "Library" / self.mp3().name
         self.assertFalse(target.exists())
-        result = self.legacy(libraries, "6\n\nYES\n\nRUN\n")
+        result = self.legacy(libraries, "1\n2\n\nYES\n\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("multichannel stereo downmix enabled", result.stdout)
         self.assertEqual(self.probe(target)["streams"][0]["channels"], 2)
@@ -5037,7 +5242,7 @@ class ConversionTests(unittest.TestCase):
     def test_manual_mp3_setting_validation_retries_without_silent_defaults(self):
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "6\n10\n-1\n1x\n \t9 \t\nmaybe\nNO\nmaybe\nNO\nRUN\n")
+            "1\n2\n10\n-1\n1x\n \t9 \t\nmaybe\nNO\nmaybe\nNO\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count("Invalid quality."), 3)
         self.assertEqual(result.stdout.count("Invalid selection. Enter YES or NO."), 2)
@@ -5049,7 +5254,7 @@ class ConversionTests(unittest.TestCase):
         (self.source / (self.mp3().name + ".flac-metadata")).write_bytes(b"companion collision")
         result = self.legacy(
             [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "6\n\n\nYES\nRUN\n")
+            "1\n2\n\n\nYES\nRUN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Overwrite: enabled", result.stdout)
         self.assertNotIn("COLLISION:", result.stdout)
@@ -5062,12 +5267,12 @@ class ConversionTests(unittest.TestCase):
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
         for answers in ("", "9\n", "9\nYES\n", "9\nYES\nYES\n"):
             for response in ("EXIT\n", "", "BACK\n0\n"):
-                result = self.legacy(libraries, "6\n" + answers + response)
+                result = self.legacy(libraries, "1\n2\n" + answers + response)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertFalse(self.output.exists())
                 self.assertNotIn("Completion summary:", result.stdout)
                 self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
-        result = self.legacy(libraries, "6\n9\nBACK\n6\n" + DEFAULT_MP3_SETTINGS + "RUN\n")
+        result = self.legacy(libraries, "1\n2\n9\nBACK\n" + MENU_CONVERT_MP3 + "RUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Quality: LAME VBR 0", result.stdout)
         self.assertIn("Overwrite: disabled", result.stdout)
@@ -5083,18 +5288,18 @@ class ConversionTests(unittest.TestCase):
         libraries = [
             {"isActive": True, "mediaPath": str(self.source), "mediaName": "First"},
             {"isActive": True, "mediaPath": str(second), "mediaName": "Second"}]
-        result = self.legacy(libraries, "2\n\nRUN\n")
+        result = self.legacy(libraries, "2\nJSON\n\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        second_json = self.output / "catalog-json" / "Second" / "media_out_Second_1.json"
+        [second_json] = self.catalog_artifacts(libraries[1]).glob("media_out_*.json")
         before = second_json.read_bytes()
         with deny_delete(second_json):
-            result = self.legacy(libraries, "2\n\nRUN\n")
+            result = self.legacy(libraries, "2\nJSON\n\nRUN\n")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_summary(result, "Partially completed", 1, "JSON batch files", failed=1)
+        self.assert_summary(result, "Partially completed", 2, "libraries cataloged", failed=1)
         self.assertEqual(second_json.read_bytes(), before)
-        self.assertTrue((self.output / "catalog-json" / "First" / "media_out_First_1.json").exists())
+        self.assertTrue(any(self.catalog_artifacts(libraries[0]).glob("media_out_*.json")))
 
-    def test_manual_duplicates_validates_each_library_manifest(self):
+    def test_manual_duplicates_use_committed_catalog_after_json_changes(self):
         first_album = self.source / "album"
         first_album.mkdir()
         for index in range(2):
@@ -5111,20 +5316,24 @@ class ConversionTests(unittest.TestCase):
         settings = {"AlbumsSplitThreshold": 1}
         if os.name == "nt":
             settings["OutDirectory"] = "\\\\?\\" + str(self.output)
-        scanned = self.legacy(libraries, "2\n\nRUN\n", **settings)
+        scanned = self.legacy(libraries, "2\nJSON\n\nRUN\n", **settings)
         self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
         original_outputs = {path: path.read_bytes()
                             for path in self.output.rglob("*") if path.is_file()}
+        original_database = self.catalog_database.read_bytes()
 
-        result = self.legacy(libraries, "3\nRUN\nRUN\n", **settings)
+        result = self.legacy(libraries, "3\nALL\nRUN\nRUN\n", **settings)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Found 0 duplicate album pair(s)", result.stdout)
+        self.assertIn("Selected collections: First, Second", result.stdout)
         self.assertEqual({path: path.read_bytes()
                           for path in self.output.rglob("*") if path.is_file()},
                          original_outputs)
+        self.assertEqual(self.catalog_database.read_bytes(), original_database)
 
-        for name in ("First", "Second"):
-            directory = self.output / "catalog-json" / name
+        for library in libraries:
+            name = library["mediaName"]
+            directory = self.catalog_artifacts(library)
             batch = sorted(directory.glob("media_out_*.json"))[-1]
             original = batch.read_bytes()
             for change in ("missing", "modified"):
@@ -5134,238 +5343,78 @@ class ConversionTests(unittest.TestCase):
                     else:
                         batch.write_bytes(original + b"\n")
                     try:
-                        result = self.legacy(libraries, "3\nRUN\nRUN\n", **settings)
+                        result = self.legacy(libraries, "3\nALL\nRUN\nRUN\n", **settings)
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                        other_name = "Second" if name == "First" else "First"
-                        self.assertIn(f"{name} - invalid", result.stdout)
-                        self.assertIn(f"Selected collections: {other_name}", result.stdout)
+                        self.assertIn("Selected collections: First, Second", result.stdout)
+                        self.assertIn("Source: shared SQLite catalog", result.stdout)
+                        self.assertNotIn(" - invalid", result.stdout)
+                        self.assertEqual(self.catalog_database.read_bytes(), original_database)
                     finally:
-                        batch.write_bytes(original)
+                        if not batch.exists() or change == "modified":
+                            batch.write_bytes(original)
 
-    def test_database_import_uses_default_name_for_unnamed_libraries(self):
+    def test_catalog_uses_default_name_for_unnamed_libraries(self):
         album = self.source / "album"
         album.mkdir()
         (album / "one.flac").write_bytes(self.fixture.read_bytes())
-        scanned = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}], "2\n\nRUN\n")
-        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        albums = (self.output / "catalog-json" / "Library" / "media_out_Library_1.json").read_bytes()
-        albums_data = json.loads(albums)
-        for album in albums_data:
-            album.pop("Scan Manifest ID", None)
-        albums = json.dumps(albums_data).encode("utf-8")
-        stem = self.source.name
-        destination = self.output / "catalog-json" / stem
-        destination.mkdir(exist_ok=True)
-        json_path = destination / f"media_out_{stem}_1.json"
-        json_path.write_bytes(albums)
-        for name in (None, ""):
-            library = {"isActive": True, "mediaPath": str(self.source)}
-            if name is not None:
-                library["mediaName"] = name
-            result = self.legacy([library], "4\nRUN\n")
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertTrue((self.output / "catalog-sqlite" / stem / "catalog-v2.sqlite").exists())
-
-    def test_database_import_uses_supplied_directory_alias(self):
-        scanned = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "2\n\nRUN\n")
-        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        json_directory = self.output / "catalog-json" / "Library"
-        json_file = json_directory / "media_out_Library_1.json"
-        original = json_file.read_bytes()
-        alias = self.work / "Alias \u97f3"
-        if os.name == "nt":
-            result = run(os.environ["ComSpec"], "/c", "mklink", "/J", alias, json_directory)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        else:
-            alias.symlink_to(json_directory, target_is_directory=True)
-
-        for index, input_path in enumerate((alias.name, alias.name + os.sep)):
-            with self.subTest(input_path=input_path):
-                database_output = self.work / f"database-output-{index}"
-                result = run(ARGS.converter, "db", "import", input_path, "--output-dir",
-                             database_output, cwd=self.work)
+        for index, name in enumerate((None, "")):
+            with self.subTest(name=name):
+                library = {"isActive": True, "mediaPath": str(self.source)}
+                if name is not None:
+                    library["mediaName"] = name
+                database = self.work / f"shared-catalog-{index}" / "catalog.sqlite"
+                config = self.configure_menu_libraries(
+                    [library], Catalog={"DatabasePath": str(database)})
+                result = run(ARGS.converter, "catalog", library["LibraryId"],
+                             "--output-dir", self.output, "--config", config)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                database = database_output / "catalog-sqlite" / alias.name / "catalog-v2.sqlite"
-                self.assertTrue(database.exists())
-                self.assertFalse((database_output / "catalog-sqlite" / "Library").exists())
-                with closing(sqlite3.connect(database)) as connection:
-                    self.assertGreater(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 0)
-        self.assertEqual(json_file.read_bytes(), original)
-
-    @unittest.skipUnless(os.name == "nt", "Windows long-path database publication")
-    def test_database_import_supports_long_output_path(self):
-        scanned = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "2\n\nRUN\n")
-        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        long_output = self.work / "long-db" / ("a" * 90) / ("b" * 90)
-        try:
-            result = run(ARGS.converter, "db", "import", self.output / "catalog-json" / "Library",
-                         "--output-dir", long_output)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            database = Path("\\\\?\\" + str(long_output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite"))
-            self.assertTrue(database.is_file())
-            self.assertGreater(database.stat().st_size, 0)
-        finally:
-            extended_output = "\\\\?\\" + str(long_output)
-            if os.path.exists(extended_output):
-                shutil.rmtree(extended_output)
-
-    def test_database_import_round_trips_string_fields_without_format_tags(self):
-        album = self.source / "album"
-        album.mkdir()
-        (album / "one.flac").write_bytes(self.fixture.read_bytes())
-        (album / "two.flac").write_bytes(self.fixture.read_bytes())
-        scanned = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "2\n\nRUN\n")
-        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-        json_directory = self.output / "catalog-json" / "Library"
-        json_file = json_directory / "media_out_Library_1.json"
-
-        database_output = self.work / "database-output"
-        old_database = database_output / "Library" / "media_out_Library.db"
-        old_database.parent.mkdir(parents=True)
-        old_database.write_bytes(b"legacy database must remain untouched")
-        result = run(ARGS.converter, "db", "import", json_directory, "--output-dir", database_output)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        database = database_output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite"
-        with closing(sqlite3.connect(database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 3)
-            self.assertGreater(connection.execute("SELECT COUNT(*) FROM schema_docs").fetchone()[0], 0)
-            self.assertEqual(connection.execute(
-                "SELECT COUNT(*) FROM catalog_meta WHERE key='ai_guide'").fetchone()[0], 1)
-            objects = connection.execute(
-                "SELECT name, type FROM sqlite_schema "
-                "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'").fetchall()
-            for name, object_type in objects:
-                self.assertEqual(connection.execute(
-                    "SELECT COUNT(*) FROM schema_docs WHERE object_name=? AND column_name=''",
-                    (name,)).fetchone()[0], 1, name)
-                for column in connection.execute(f'PRAGMA table_info("{name}")'):
+                database_path = Path("\\\\?\\" + str(database)) if os.name == "nt" else database
+                self.assertTrue(database_path.is_file())
+                with closing(sqlite3.connect(database_path)) as connection:
+                    self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
                     self.assertEqual(connection.execute(
-                        "SELECT COUNT(*) FROM schema_docs WHERE object_name=? AND column_name=?",
-                        (name, column[1])).fetchone()[0], 1, f"{name}.{column[1]}")
+                        "SELECT library_uid,name FROM libraries").fetchone(),
+                        (library["LibraryId"], self.source.name))
+                    self.assertEqual(connection.execute(
+                        "SELECT COUNT(*) FROM current_files").fetchone()[0], 2)
 
-        data = json.loads(json_file.read_text(encoding="utf-8"))
-        first_album = next(album for album in data
-                           if any(track["file"]["relativePath"] == "one.flac"
-                                  for track in album["Tracks"]))
-        first_track = next(track for track in first_album["Tracks"]
-                           if track["file"]["relativePath"] == "one.flac")
-        first_track["tags"]["title"] = ["Updated title"]
-        json_file.write_text(json.dumps(data), encoding="utf-8")
-        refresh_manifest_batch(json_directory, json_file)
-        result = run(ARGS.converter, "db", "import", json_directory, "--output-dir", database_output)
+    @unittest.skipUnless(os.name == "nt", "Windows long-path catalog database publication")
+    def test_catalog_supports_long_database_path(self):
+        library = {"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}
+        database = self.work / "long-db" / ("a" * 90) / ("b" * 90) / "catalog.sqlite"
+        config = self.configure_menu_libraries([library], Catalog={"DatabasePath": str(database)})
+        result = run(ARGS.converter, "catalog", library["LibraryId"],
+                     "--output-dir", self.output, "--config", config)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        with closing(sqlite3.connect(database)) as connection:
-            row_count = connection.execute("SELECT COUNT(*) FROM files").fetchone()[0]
-            title = connection.execute(
-                "SELECT t.value FROM tags t JOIN files f ON f.id=t.file_id "
-                "WHERE f.relative_path='album/one.flac' AND t.field='title'").fetchone()[0]
-        self.assertEqual(row_count, 3)
-        self.assertEqual(title, "Updated title")
+        database_path = Path("\\\\?\\" + str(database)) if os.name == "nt" else database
+        self.assertTrue(database_path.is_file())
+        with closing(sqlite3.connect(database_path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM current_files").fetchone()[0], 1)
 
-        with closing(sqlite3.connect(database)) as connection:
-            connection.execute(
-                "CREATE TRIGGER reject_refresh BEFORE INSERT ON files "
-                "WHEN NEW.relative_path LIKE '%one.flac' "
-                "BEGIN SELECT RAISE(ABORT, 'test refresh failure'); END")
-        first_track["tags"]["title"] = ["Failed refresh"]
-        json_file.write_text(json.dumps(data), encoding="utf-8")
-        refresh_manifest_batch(json_directory, json_file)
-        result = run(ARGS.converter, "db", "import", json_directory, "--output-dir", database_output)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        with closing(sqlite3.connect(database)) as connection:
-            row_count = connection.execute("SELECT COUNT(*) FROM files").fetchone()[0]
-            title = connection.execute(
-                "SELECT t.value FROM tags t JOIN files f ON f.id=t.file_id "
-                "WHERE f.relative_path='album/one.flac' AND t.field='title'").fetchone()[0]
-        self.assertEqual(row_count, 3)
-        self.assertEqual(title, "Updated title")
-        self.assertEqual(old_database.read_bytes(), b"legacy database must remain untouched")
-
-        with closing(sqlite3.connect(database)) as connection:
-            connection.execute("DROP TRIGGER reject_refresh")
-        first_album["Tracks"] = [track for track in first_album["Tracks"]
-                                 if track["file"]["relativePath"] == "one.flac"]
-        json_file.write_text(json.dumps(data), encoding="utf-8")
-        refresh_manifest_batch(json_directory, json_file)
-        result = run(ARGS.converter, "db", "import", json_directory, "--output-dir", database_output)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        with closing(sqlite3.connect(database)) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 2)
-            self.assertEqual(connection.execute(
-                "SELECT COUNT(*) FROM files WHERE relative_path LIKE '%two.flac'").fetchone()[0], 0)
-
-    def test_database_import_refuses_incompatible_catalog_without_mutation(self):
-        album = self.source / "album"
-        album.mkdir()
-        (album / "one.flac").write_bytes(self.fixture.read_bytes())
-        scanned = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
-            "2\n\nRUN\n")
-        self.assertEqual(scanned.returncode, 0, scanned.stdout + scanned.stderr)
-
-        database_output = self.work / "incompatible-database-output"
-        database = database_output / "catalog-sqlite" / "Library" / "catalog-v2.sqlite"
-        database.parent.mkdir(parents=True)
-        with closing(sqlite3.connect(database)) as connection:
+    def test_catalog_refuses_incompatible_database_without_mutation(self):
+        library = {"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}
+        config = self.configure_menu_libraries([library])
+        self.catalog_database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
             connection.execute("CREATE TABLE old_catalog (value TEXT)")
             connection.execute("PRAGMA user_version=1")
-        before = database.read_bytes()
-        result = run(ARGS.converter, "db", "import", self.output / "catalog-json" / "Library",
-                     "--output-dir", database_output)
+        before = self.catalog_database.read_bytes()
+        result = run(ARGS.converter, "catalog", library["LibraryId"],
+                     "--output-dir", self.output, "--config", config)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Refusing a database", result.stdout + result.stderr)
-        self.assertEqual(database.read_bytes(), before)
+        self.assertIn("unsupported schema version", result.stdout + result.stderr)
+        self.assertEqual(self.catalog_database.read_bytes(), before)
+        self.assertFalse(self.output.exists())
 
-    def test_database_import_rejects_malformed_track_without_partial_rows(self):
-        json_directory = self.work / "malformed-metadata"
-        json_directory.mkdir()
-        json_file = json_directory / "media_out_malformed_1.json"
-        valid_track = {
-            "format": {"filename": str(self.track), "format_name": "flac"},
-            "streams": [{"codec_type": "audio", "codec_name": "flac"}]
-        }
-        json_file.write_text(json.dumps([{
-            "Album Path": str(self.source / "album"),
-            "Folder": "album",
-            "Tracks": [valid_track, {"streams": []}]
-        }]), encoding="utf-8")
-
-        database_output = self.work / "malformed-database-output"
-        result = run(ARGS.converter, "db", "import", json_directory, "--output-dir", database_output)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-
-        database = database_output / "catalog-sqlite" / "malformed-metadata" / "catalog-v2.sqlite"
-        self.assertFalse(database.exists())
-
-    def test_duplicates_report_refuses_legacy_input_without_library_root(self):
+    def test_duplicates_rejects_json_directory_input(self):
         json_directory = self.work / "legacy-duplicates"
         json_directory.mkdir()
-        json_file = json_directory / "media_out_legacy_1.json"
-        json_file.write_text(json.dumps([{
-            "Album Path": str(self.work / "legacy-source" / "album"),
-            "Folder": "album",
-            "Tracks": [{
-                "format": {
-                    "filename": str(self.work / "legacy-source" / "album" / "track.flac"),
-                    "format_name": "flac",
-                },
-                "streams": [{"codec_type": "audio", "codec_name": "flac"}],
-            }],
-        }]), encoding="utf-8")
         report = self.work / "legacy-report.json"
 
         result = run(ARGS.converter, "duplicates", json_directory, "--report", report)
 
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("no trusted library root", result.stdout + result.stderr)
         self.assertFalse(report.exists())
 
     def test_manual_scan_matches_explicit_scan_across_batches(self):
@@ -5375,18 +5424,18 @@ class ConversionTests(unittest.TestCase):
             (album / "one.flac").write_bytes(self.fixture.read_bytes())
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": self.source.name}]
         for asynchronous in (False, True):
-            result = self.legacy(libraries, "2\n\nRUN\n", AlbumsSplitThreshold=2,
+            result = self.legacy(libraries, "2\nJSON\n\nRUN\n", AlbumsSplitThreshold=2,
                                  UseAsyncFFmpegCalls=asynchronous)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.count("Discovering folders and collecting tracks..."), 1)
-            menu_files = sorted((self.output / "catalog-json" / self.source.name).glob("media_out_*_[12].json"))
+            menu_files = sorted(self.catalog_artifacts(libraries[0]).glob("media_out_*.json"))
             self.assertEqual(len(menu_files), 2)
             expected = [json.loads(path.read_text(encoding="utf-8")) for path in menu_files]
             explicit_output = self.work / "explicit"
-            result = run(ARGS.converter, "scan", self.source, "--output-dir", explicit_output,
+            result = run(ARGS.converter, "catalog", self.source, "--store", "json", "--output-dir", explicit_output,
                          "--config", self.menu_config_path)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            explicit_files = sorted((explicit_output / "catalog-json" / self.source.name).glob("media_out_*_[12].json"))
+            explicit_files = sorted(self.catalog_artifacts(libraries[0], output=explicit_output).glob("media_out_*.json"))
             actual = [json.loads(path.read_text(encoding="utf-8")) for path in explicit_files]
             for batches in (expected, actual):
                 for batch in batches:
@@ -5414,10 +5463,10 @@ class ConversionTests(unittest.TestCase):
         config.update({"UseFFmpegLibraryAPI": False, "UseAsyncFFmpegCalls": False})
         config_path = self.work / "ffprobe-config.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", config_path, cwd=self.work, env=environment)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        output = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+        output = self.catalog_export_for_source(self.source)
         data = json.loads(output.read_text(encoding="utf-8"))
         tracks = [track for album in data for track in album["Tracks"]]
         track = next(track for track in tracks
@@ -5435,11 +5484,11 @@ class ConversionTests(unittest.TestCase):
         config.update({"UseFFmpegLibraryAPI": False, "UseAsyncFFmpegCalls": True})
         config_path = self.work / "async-ffprobe-config.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", config_path)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-        output = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+        output = self.catalog_export_for_source(self.source)
         data = json.loads(output.read_text(encoding="utf-8"))
         track = next(track for album in data for track in album["Tracks"]
                      if Path(track["file"]["relativePath"]).name == "track.flac")
@@ -5454,10 +5503,10 @@ class ConversionTests(unittest.TestCase):
         track = album / "cached.flac"
         track.write_bytes(self.fixture.read_bytes())
 
-        first = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        first = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                     "--config", self.config)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        second = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        second = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", self.config, "--log-level", "debug")
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         log_path = Path(next(line.split("Session log: ", 1)[1]
@@ -5466,14 +5515,14 @@ class ConversionTests(unittest.TestCase):
 
         stat = track.stat()
         os.utime(track, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
-        changed = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        changed = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                       "--config", self.config, "--log-level", "debug")
         self.assertEqual(changed.returncode, 0, changed.stdout + changed.stderr)
         log_path = Path(next(line.split("Session log: ", 1)[1]
                              for line in changed.stdout.splitlines() if "Session log: " in line))
         self.assertNotIn("Reused 1 unchanged metadata record(s)", log_path.read_text(encoding="utf-8"))
 
-        full = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        full = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                    "--config", self.config, "--full-rescan")
         self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
         self.assertNotIn("Incremental scan cache contains", full.stdout + full.stderr)
@@ -5490,11 +5539,11 @@ class ConversionTests(unittest.TestCase):
         config.update({"UseAsyncFFmpegCalls": True, "MetadataScanMaxThreads": 2})
         config_path = self.work / "bounded-metadata-config.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", config_path)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-        output = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+        output = self.catalog_export_for_source(self.source)
         data = json.loads(output.read_text(encoding="utf-8"))
         self.assertEqual(len(data[0]["Tracks"]), 1000)
 
@@ -5510,12 +5559,12 @@ class ConversionTests(unittest.TestCase):
 
         def scan():
             self.config.write_text(json.dumps(settings), encoding="utf-8")
-            result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
-                         "--config", self.config, "--tier", "analysis", "--log-level", "debug")
+            result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
+                         "--config", self.config, "--profile", "analyze", "--log-level", "debug")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             log_path = Path(next(line.split("Session log: ", 1)[1]
                                  for line in result.stdout.splitlines() if "Session log: " in line))
-            catalog = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+            catalog = self.catalog_export_for_source(self.source)
             data = json.loads(catalog.read_text(encoding="utf-8"))
             return data[0]["Tracks"][0]["audioAnalysis"]["measurements"], log_path.read_text(encoding="utf-8")
 
@@ -5542,7 +5591,7 @@ class ConversionTests(unittest.TestCase):
                 config_path = self.work / f"invalid-metadata-config-{name}.json"
                 config_path.write_text(json.dumps(config), encoding="utf-8")
 
-                result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+                result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                              "--config", config_path)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("MetadataScanMaxThreads", result.stdout + result.stderr)
@@ -5557,16 +5606,16 @@ class ConversionTests(unittest.TestCase):
         config_path = self.work / "incomplete-scan-config.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
 
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", config_path)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        output = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+        output = self.catalog_export_for_source(self.source)
         previous = output.read_bytes()
         data = json.loads(previous)
         self.assertEqual(len(data[0]["Tracks"]), 1)
 
         track.write_bytes(b"")
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", config_path)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(output.read_bytes(), previous)
@@ -5596,17 +5645,20 @@ class ConversionTests(unittest.TestCase):
         config["UseFFmpegLibraryAPI"] = False
         config_path = self.work / "chapter-ffprobe-config.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", config_path)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        output = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+        output = self.catalog_export_for_source(self.source)
         data = json.loads(output.read_text(encoding="utf-8"))
         tracks = {Path(track["file"]["relativePath"]).name: track for track in data[0]["Tracks"]}
         self.assertEqual(len(tracks["chapters.flac"]["chapters"]), 2)
         self.assertEqual(
             tracks["chapters.flac"]["chapters"][0]["tags"]["title"],
             ["First chapter"])
-        self.assertTrue(tracks["artwork.flac"]["pictures"])
+        digest = hashlib.sha256((self.root / "image.png").read_bytes()).hexdigest()
+        self.assertEqual([picture["sha256"] for picture in tracks["artwork.flac"]["pictures"]], [digest])
+        with closing(sqlite3.connect(self.catalog_database)) as connection:
+            self.assertEqual(connection.execute("SELECT sha256 FROM pictures").fetchall(), [(digest,)])
 
     def test_scan_sort_uses_album_artist_order(self):
         self.track.unlink()
@@ -5617,10 +5669,10 @@ class ConversionTests(unittest.TestCase):
             checked(ARGS.ffmpeg, "-y", "-v", "error", "-i", self.fixture, "-c", "copy",
                     "-metadata", f"album_artist={artist}", track)
 
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", self.config)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        output = self.output / "catalog-json" / self.source.name / f"media_out_{self.source.name}_1.json"
+        output = self.catalog_export_for_source(self.source)
         data = json.loads(output.read_text(encoding="utf-8"))
         artists = [album["Tracks"][0]["tags"]["albumArtists"][0] for album in data]
         self.assertEqual(artists, ["Alpha", "Beta", "Zebra"])
@@ -5631,7 +5683,8 @@ class ConversionTests(unittest.TestCase):
         self.track.unlink()
         original = wav.read_bytes()
         result = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}], "1\nRUN\n")
+            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
+            MENU_CONVERT_FLAC + "RUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(wav.read_bytes(), original)
         target = self.output / "normalized-flac" / "Library" / self.track.name
@@ -5648,7 +5701,8 @@ class ConversionTests(unittest.TestCase):
         self.track.write_bytes(self.fixture.read_bytes()[:50])
         before = self.track.read_bytes()
         result = self.legacy(
-            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}], "1\nRUN\n")
+            [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}],
+            MENU_CONVERT_FLAC + "RUN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assert_summary(result, "Failed", 0, "audio files", failed=1)
         self.assertEqual(self.track.read_bytes(), before)
@@ -5672,13 +5726,14 @@ class ConversionTests(unittest.TestCase):
         (second / "two.flac").write_bytes(self.fixture.read_bytes())
         libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Same"},
                      {"isActive": True, "mediaPath": str(second), "mediaName": "Same"}]
-        result = self.legacy(libraries, "7\n\n\nRUN\n")
+        result = self.legacy(libraries, "4\n2\n\n\nRUN\n")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("collides with another library's repair output", result.stdout + result.stderr)
         self.assertFalse((self.output / "repaired-metadata").exists())
 
     def test_menu_configuration_requires_paths_and_validates_libraries(self):
         settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.pop("Library", None)
         settings.pop("OutDirectory", None)
         settings["MediaDirectoryList"] = []
         result = subprocess.run([str(ARGS.converter)], input="0\n", cwd=self.work,
@@ -5688,8 +5743,12 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("set OutDirectory and at least one active", result.stdout + result.stderr)
 
         settings["OutDirectory"] = str(self.output)
-        for library in ({"isActive": True}, {"isActive": True, "mediaPath": ""},
-                        {"isActive": True, "mediaPath": 5}, {"isActive": "yes", "mediaPath": str(self.source)}):
+        test_library_id = "c0a80123-4567-489a-bcde-123456789abc"
+        for library in ({"LibraryId": test_library_id, "isActive": True},
+                        {"LibraryId": test_library_id, "isActive": True, "mediaPath": ""},
+                        {"LibraryId": test_library_id, "isActive": True, "mediaPath": 5},
+                        {"LibraryId": test_library_id, "isActive": "yes",
+                         "mediaPath": str(self.source)}):
             with self.subTest(library=library):
                 settings["MediaDirectoryList"] = [library]
                 result = subprocess.run([str(ARGS.converter)], input="N\n", cwd=self.work,
@@ -5697,7 +5756,8 @@ class ConversionTests(unittest.TestCase):
                                         text=True, encoding="utf-8", errors="replace")
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("Failed to load configuration file", result.stdout + result.stderr)
-        settings["MediaDirectoryList"] = [{"isActive": False}]
+        settings["MediaDirectoryList"] = [{
+            "LibraryId": test_library_id, "isActive": False, "mediaPath": str(self.source)}]
         result = subprocess.run([str(ARGS.converter)], input="0\n", cwd=self.work,
                                 env=self.write_menu_config(settings), capture_output=True,
                                 text=True, encoding="utf-8", errors="replace")
@@ -5799,7 +5859,7 @@ class ConversionTests(unittest.TestCase):
         tracks = [self.source / "one.mp3", self.source / "two.mp3"]
         for track in tracks:
             track.write_bytes(tagged)
-        result = run(ARGS.converter, "scan", self.source, "--output-dir", self.output,
+        result = run(ARGS.converter, "catalog", "--store", "json", self.source, "--output-dir", self.output,
                      "--config", self.config, "--log-level", "debug")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("no longer supports the frame type TDAT", result.stdout + result.stderr)

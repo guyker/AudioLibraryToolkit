@@ -1,4 +1,5 @@
 #include "MediaRecordJson.h"
+#include "CatalogExtractionSelection.h"
 
 #include <fstream>
 #include <iostream>
@@ -32,6 +33,7 @@ int main(int argc, char** argv)
             1, "1/1000", 0, 0.0, 1250, 1.25, { { "title", { "Opening" } } }
         });
         record.scanTier = "analysis";
+        record.extractionGroups = { "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8" };
         record.integrity.status = "ok";
         record.integrity.decodedSamples = 96000;
         record.integrity.fileSha256 = std::string(64, 'a');
@@ -102,10 +104,28 @@ int main(int argc, char** argv)
             parsed->diagnostics.front().message == "No chapters were found.",
             "Media diagnostics did not round-trip");
         require(parsed->scanTier == "analysis" &&
+            parsed->extractionGroups.size() == 8 &&
             parsed->integrity.decodedSamples == 96000 &&
             parsed->signal.measurements.at("channel0.rmsDbfs") == -20.0 &&
             parsed->findings.size() == 1,
             "Integrity and signal analysis fields did not round-trip");
+
+        CatalogExtractionSelection selection;
+        require(CatalogExtractionSelection::FromProfile("analysis", { { "signal", false } },
+                selection, error) && !selection.signal && selection.integrity,
+            "Signal can be disabled while preserving its required integrity group");
+        require(selection.Covers(*parsed),
+            "A record with additional extraction groups should satisfy a smaller request");
+        require(!CatalogExtractionSelection::FromProfile("analysis",
+                { { "integrity", false } }, selection, error),
+            "Signal must not be selectable without integrity");
+
+        rapidjson::Document incomplete;
+        incomplete.CopyFrom(document, incomplete.GetAllocator());
+        incomplete["extractionGroups"].GetArray().Erase(
+            incomplete["extractionGroups"].Begin() + 4);
+        require(!ParseMediaRecord(incomplete, &error),
+            "Records without mandatory structure coverage must be rejected");
 
         document["schemaVersion"].SetInt(3);
         require(!ParseMediaRecord(document, &error),

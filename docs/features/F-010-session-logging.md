@@ -27,8 +27,8 @@ The same phase mechanism now covers scan metadata/decode, duplicate indexing/can
 quarantine inventory/copy verification and SQLite staged records/checkpoint/publication. Worker mode receives live
 typed snapshots and terminal stage states (F-012), even when buffered CLI output is unavailable until completion.
 Processed-track/record counts are distinct from installed outputs and authoritative operation success.
-Before any menu action prepares work, it logs all active source library paths. CLI commands log the input folder,
-explicitly labeled as catalog JSON for duplicates/database import. Conversion and scan library transitions and
+Before any menu action prepares work, it logs all active source library paths. CLI commands log the input folder or
+selected catalog identity. Conversion and catalog library transitions and
 repair preparation identify the current source folder, including before long preprocessing begins. Every invocation
 prints the absolute configuration path and notes that it can be opened and edited, including help and version requests.
 
@@ -60,7 +60,7 @@ and reports the failure.
 ## Entry points
 - CLI commands → `app/AudioLibraryToolkitMain.cpp#RunWithArguments` → `app/RunLogging.cpp#RunLogging::Start` / `RunLogging::Finish`
 - Menu option 1 → `conversion/FolderConvert.cpp#FolderConvert::ExecuteConversion`
-- Menu option 2 → `app/AudioLibraryToolkitMain.cpp#ScanFolderAndCreateJSON`, `metadata/TagLibReader.cpp#TagLibReader::Read`
+- Menu option 2 → `app/AudioLibraryToolkitMain.cpp#CatalogConfiguredLibraries`, `metadata/TagLibReader.cpp#TagLibReader::Read`
 - FFmpeg warnings → `platform/FFmpeg.cpp#FFmpeg::scoped_ffmpeg_log_callback` → `app/RunLogging.cpp#RunLogging::RecordWarning`
 - Detailed log override → `app/CommandLine.cpp#add_config_option`, `app/AudioLibraryToolkitMain.cpp#RunWithArgumentsImpl`
 

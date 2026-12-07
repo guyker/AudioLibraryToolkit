@@ -17,6 +17,9 @@
 #include <sstream>
 #include <vector>
 #include <set>
+#include <array>
+#include <iomanip>
+#include <random>
 #include <system_error>
 #include <iterator>
 #include <regex>
@@ -96,6 +99,20 @@ std::optional<std::smatch> singleMatch(const std::string& text, const std::regex
     std::smatch match = *it;
     if (++it != std::sregex_iterator()) return std::nullopt;
     return match;
+}
+
+bool isGuid(std::string_view value)
+{
+    if (value.size() != 36) return false;
+    for (std::size_t index = 0; index < value.size(); ++index) {
+        if (index == 8 || index == 13 || index == 18 || index == 23) {
+            if (value[index] != '-') return false;
+        }
+        else if (!std::isxdigit(static_cast<unsigned char>(value[index]))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Reads a template that must parse like a configuration and leave the required paths empty for setup.
@@ -1171,6 +1188,22 @@ bool saveConfigText(const fs::path& path, const std::string& content,
     return true;
 }
 
+std::string createGuid()
+{
+    std::array<unsigned char, 16> bytes{};
+    std::random_device entropy;
+    for (auto& byte : bytes) byte = static_cast<unsigned char>(entropy());
+    bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0F) | 0x40);
+    bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3F) | 0x80);
+    std::ostringstream result;
+    result << std::hex << std::setfill('0');
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        if (index == 4 || index == 6 || index == 8 || index == 10) result << '-';
+        result << std::setw(2) << static_cast<unsigned int>(bytes[index]);
+    }
+    return result.str();
+}
+
 // Fills the setup answers into the template so its comments and layout are preserved.
 std::optional<std::string> fillConfigTemplate(const std::string& templateText,
     const std::string& outputPath, const std::string& inputPath)
@@ -1187,6 +1220,9 @@ std::optional<std::string> fillConfigTemplate(const std::string& templateText,
     listWriter.Bool(true);
     listWriter.Key("mediaPath");
     listWriter.String(inputPath.c_str(), static_cast<rapidjson::SizeType>(inputPath.size()));
+    const auto libraryId = createGuid();
+    listWriter.Key("LibraryId");
+    listWriter.String(libraryId.c_str(), static_cast<rapidjson::SizeType>(libraryId.size()));
     listWriter.EndObject();
     listWriter.EndArray();
 
@@ -1334,7 +1370,7 @@ bool AppSettingsJson::CreateInitialConfiguration(const fs::path& configPath,
             readPath("Input library directory: ", true, inputPath);
         if (completed) {
             settings.OutDirectory = outputPath;
-            settings.MediaDirectoryList.push_back({ true, inputPath, std::nullopt });
+            settings.MediaDirectoryList.push_back({ true, inputPath, std::nullopt, createGuid() });
         }
     }
 
@@ -1402,6 +1438,28 @@ std::shared_ptr<AppSettingsJson> AppSettingsJson::LoadForCommandLine(
     else {
         configPath = userConfigPath(errorMessage);
         if (configPath.empty()) {
+            return nullptr;
+        }
+        const auto prototypeConfigPath = configPath.parent_path().parent_path() /
+            DefaultConfigFileName;
+        std::error_code prototypeError;
+        const bool prototypeExists = fs::exists(pathForInspection(prototypeConfigPath), prototypeError);
+        if (prototypeError) {
+            errorMessage = "Cannot inspect prototype configuration file '" +
+                CommonUtils::path_to_utf8(prototypeConfigPath) + "': " + prototypeError.message();
+            return nullptr;
+        }
+        if (prototypeExists &&
+            fs::is_regular_file(pathForInspection(prototypeConfigPath), prototypeError) &&
+            !prototypeError) {
+            std::cerr << "Notice: an unversioned prototype configuration was found at '"
+                << CommonUtils::path_to_utf8(prototypeConfigPath)
+                << "'. It is not read, changed, or migrated. The current configuration is '"
+                << CommonUtils::path_to_utf8(configPath) << "'.\n";
+        }
+        else if (prototypeError) {
+            errorMessage = "Cannot inspect prototype configuration file '" +
+                CommonUtils::path_to_utf8(prototypeConfigPath) + "': " + prototypeError.message();
             return nullptr;
         }
         std::error_code ec;
@@ -1799,6 +1857,8 @@ std::string AppSettingsJson::toJsonString() const {
         rapidjson::Value mediaObj(rapidjson::kObjectType);
         mediaObj.AddMember("isActive", media.isActive, allocator);
         mediaObj.AddMember("mediaPath", rapidjson::Value(media.mediaPath.c_str(), allocator), allocator);
+        mediaObj.AddMember("LibraryId",
+            rapidjson::Value(media.libraryId.c_str(), allocator), allocator);
 		if (media.mediaName.has_value()) {
 			std::string mediaName = media.mediaName.value();
 			mediaObj.AddMember("mediaName", rapidjson::Value(mediaName.c_str(), allocator), allocator);
@@ -1836,6 +1896,12 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("Incremental", Incremental, allocator);
     doc.AddMember("ScanFlacMetadataArchives", ScanFlacMetadataArchives, allocator);
     doc.AddMember("ScanTier", rapidjson::Value(ScanTier.c_str(), allocator), allocator);
+    rapidjson::Value catalog(rapidjson::kObjectType);
+    catalog.AddMember("DatabasePath",
+        rapidjson::Value(CatalogDatabasePath.c_str(), allocator), allocator);
+    catalog.AddMember("StorageKind",
+        rapidjson::Value(CatalogStorageKind.c_str(), allocator), allocator);
+    doc.AddMember("Catalog", catalog, allocator);
     doc.AddMember("TagIssueResolution", rapidjson::Value(TagIssueResolution.c_str(), allocator), allocator);
     doc.AddMember("ParallelJobs", ParallelJobs, allocator);
     doc.AddMember("ContinueOnError", ContinueOnError, allocator);
@@ -1929,6 +1995,29 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
         return false;
     }
     if (!flattenConfiguration(doc)) return false;
+    if (doc.HasMember("Catalog")) {
+        const auto& catalog = doc["Catalog"];
+        if (!catalog.IsObject()) {
+            spdlog::error("Catalog must be an object.");
+            return false;
+        }
+        if (catalog.HasMember("DatabasePath")) {
+            if (!catalog["DatabasePath"].IsString()) {
+                spdlog::error("Catalog.DatabasePath must be a string.");
+                return false;
+            }
+            CatalogDatabasePath = catalog["DatabasePath"].GetString();
+        }
+        if (catalog.HasMember("StorageKind")) {
+            if (!catalog["StorageKind"].IsString() ||
+                (std::string_view(catalog["StorageKind"].GetString()) != "auto" &&
+                    std::string_view(catalog["StorageKind"].GetString()) != "network")) {
+                spdlog::error("Catalog.StorageKind must be auto or network.");
+                return false;
+            }
+            CatalogStorageKind = catalog["StorageKind"].GetString();
+        }
+    }
     if (doc.HasMember("RepairCategories")) {
         RepairCategoryOptions::Overrides overrides;
         std::string error;
@@ -2161,6 +2250,7 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
 
     if (doc.HasMember("MediaDirectoryList") && doc["MediaDirectoryList"].IsArray()) {
         MediaDirectoryList.clear();
+        std::set<std::string> libraryIds;
         for (const auto& mediaObj : doc["MediaDirectoryList"].GetArray()) {
             if (!mediaObj.IsObject()) {
                 spdlog::error("MediaDirectoryList entries must be objects.");
@@ -2180,6 +2270,19 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
                     return false;
                 }
                 media.mediaPath = mediaObj["mediaPath"].GetString();
+            }
+            if (!mediaObj.HasMember("LibraryId") || !mediaObj["LibraryId"].IsString()) {
+                spdlog::error("MediaDirectoryList entries require a LibraryId GUID.");
+                return false;
+            }
+            media.libraryId = mediaObj["LibraryId"].GetString();
+            if (!isGuid(media.libraryId)) {
+                spdlog::error("MediaDirectoryList LibraryId must be a GUID.");
+                return false;
+            }
+            if (!libraryIds.insert(media.libraryId).second) {
+                spdlog::error("MediaDirectoryList LibraryId values must be unique.");
+                return false;
             }
             if (media.isActive && (media.mediaPath.empty() ||
                 std::ranges::all_of(media.mediaPath, [](unsigned char ch) { return std::isspace(ch) != 0; }))) {

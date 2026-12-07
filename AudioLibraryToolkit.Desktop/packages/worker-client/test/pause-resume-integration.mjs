@@ -56,7 +56,7 @@ try {
     }
   };
   for (const [operation, scope] of [
-    ["convert", "item"], ["scan", "item"], ["convert", "album"], ["scan", "album"],
+    ["convert", "item"], ["catalog", "item"], ["convert", "album"], ["catalog", "album"],
   ]) {
     let sent = false;
     const events = [];
@@ -64,7 +64,7 @@ try {
       operation,
       parameters: { inputPath, configPath, outputDirectory: path.join(root, `${operation}-${scope}`),
         ...(operation === "convert"
-        ? { target: "mp3", jobs: 1 } : { tier: "analysis" }) },
+        ? { target: "mp3", jobs: 1 } : { profile: "analyze", exportJson: true }) },
     }, (event, control) => {
       events.push(event);
       const pausePoint = event.type === "progress" && event.progress?.completed > 0 &&
@@ -81,7 +81,7 @@ try {
     const [job] = parseUnfinishedWork(listed.stdout);
     assert.equal(job.jobId, paused.jobId);
     assert.equal(job.status, "paused");
-    if (operation === "scan") {
+    if (operation === "catalog") {
       const journal = await readFile(path.join(root, "state", "jobs", job.jobId, "journal.jsonl"), "utf8");
       const saved = journal.trim().split("\n").map((line) => JSON.parse(line.slice(line.indexOf(" ") + 1)))
         .filter((entry) => entry.e === "scanned");
@@ -96,7 +96,7 @@ try {
     }
     const resumed = await run({ operation: "resume", parameters: { jobId: job.jobId } });
     assert.equal(resumed.status, "succeeded", `${operation}: ${resumed.stderr}\n${resumed.stdout}`);
-    if (operation === "scan") {
+    if (operation === "catalog") {
       const catalog = path.join(root, `${operation}-${scope}`, "catalog-json", "library");
       const parts = (await readdir(catalog)).filter((file) => /^media_out_.*\.json$/.test(file));
       const albums = (await Promise.all(parts.map(async (file) =>

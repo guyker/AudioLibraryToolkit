@@ -30,6 +30,7 @@
 
 #include "AlbumCollection.h"
 #include "CatalogDatabase.h"
+#include "CatalogExtractionSelection.h"
 #include "BoundedTaskRunner.h"
 #include "MediaTrack.h"
 #include "FolderConvert.h"
@@ -388,9 +389,17 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
             discovery.AdvanceSecondary();
             continue;
         }
-        if (!entry.is_regular_file() || !MediaTrack::IsFileAcceptedAudioFile(entry.path())) {
-            continue;
+        if (!entry.is_regular_file()) continue;
+        const bool accepted = MediaTrack::IsFileAcceptedAudioFile(entry.path());
+        if (counts) {
+            auto extension = CommonUtils::path_to_utf8(entry.path().extension());
+            std::ranges::transform(extension, extension.begin(), [](unsigned char ch) {
+                return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch);
+            });
+            auto& inventory = accepted ? counts->audioByExtension : counts->skippedByExtension;
+            ++inventory[extension];
         }
+        if (!accepted) continue;
 
         auto& trackList = albumMap[entry.path().parent_path()];
         if (trackList.empty()) {
@@ -645,6 +654,12 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
         return CommonUtils::path_to_utf8(progressRoot.empty() ? path : path.lexically_relative(progressRoot));
     };
     const auto settings = AppSettingsJson::AppSetting();
+    CatalogExtractionSelection extractionSelection;
+    std::string selectionError;
+    if (!CatalogExtractionSelection::FromProfile(settings->ScanTier,
+            settings->CatalogGroupOverrides, extractionSelection, selectionError)) {
+        throw std::invalid_argument(selectionError);
+    }
     const int requestedTier = scanTierRank(settings->ScanTier);
     const unsigned int hardwareConcurrency = std::thread::hardware_concurrency();
     const size_t automaticMetadataLimit = hardwareConcurrency == 0 ? 4 : hardwareConcurrency;
@@ -714,8 +729,9 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     ? std::map<std::string, MediaRecord>::const_iterator{}
                     : cachedRecords->find(cacheKey);
                 if (cachedRecords != nullptr && cached != cachedRecords->end() &&
-                    cached->second.metadataInventoryVersion >= 1 &&
+                    cached->second.metadataInventoryVersion >= 3 &&
                     cached->second.relativePath == CommonUtils::path_to_utf8(track.trackPath) &&
+                    extractionSelection.Covers(cached->second) &&
                     scanTierRank(cached->second.scanTier) >= requestedTier &&
                     (settings->ScanTier != "analysis" ||
                         (cached->second.signal.measurements.contains("silenceThresholdDbfs") &&
@@ -758,7 +774,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     bAsync ? "Reading metadata (latest active file)" : "Reading metadata",
                     std::nullopt, std::nullopt, std::nullopt });
                 auto result = TagLibReader::Read(target.path,
-                    CommonUtils::path_to_utf8(target.track->trackPath));
+                    CommonUtils::path_to_utf8(target.track->trackPath), extractionSelection);
                 target.track->catalogRecord = std::move(result.record);
                 target.track->LastErroString = std::move(result.error);
                 target.track->diagnostics = std::move(result.diagnostics);
@@ -851,7 +867,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                 }
             }
         }
-        validateAlbumTags(trackList);
+        if (extractionSelection.findings) validateAlbumTags(trackList);
     }
     
     auto subProgressInfoPtr = std::make_shared<CommonUtils::ProgressBarInfo>("Processing...", albumCount, albumListPtr->size(), "Completed.", 20);
@@ -1606,12 +1622,12 @@ void AlbumCollection::SortAlbums(std::shared_ptr<std::vector<MediaAlbum>> albumL
 
 
 bool AlbumCollection::ExportToDatabase(std::shared_ptr<DirectoryContentEntryList> albums,
-    std::filesystem::path databasePath,
-    const std::optional<std::filesystem::path>& libraryRoot)
+    const CatalogLibraryOptions& library,
+    const std::filesystem::path& databasePath, bool allowMassRemoval)
 {
     if (!albums) {
         spdlog::error("Cannot import a null album collection into SQLite.");
         return false;
     }
-    return CatalogDatabase::Import(*albums, databasePath, libraryRoot);
+    return CatalogDatabase::Import(*albums, library, databasePath, allowMassRemoval);
 }

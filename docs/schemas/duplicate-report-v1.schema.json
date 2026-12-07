@@ -15,14 +15,14 @@
         "createdUtc": { "type": "string", "description": "UTC time the search started loading catalogs (ISO 8601)." },
         "collections": {
           "type": "array",
-          "description": "One entry per catalog JSON directory compared in this search.",
+          "description": "One entry per committed SQLite library compared in this search.",
           "items": {
             "type": "object",
-            "required": ["catalogPath", "sourcePath", "jsonFiles", "albums", "tracks", "albumsInGroups", "groups"],
+            "required": ["catalogPath", "libraryId", "sourcePath", "albums", "tracks", "albumsInGroups", "groups"],
             "properties": {
-              "catalogPath": { "type": "string", "minLength": 1 },
-              "sourcePath": { "type": ["string", "null"], "description": "Scanned source library root, null when unknown." },
-              "jsonFiles": { "type": "integer", "minimum": 0 },
+              "catalogPath": { "type": "string", "minLength": 1, "description": "Shared SQLite catalog database path." },
+              "libraryId": { "type": "string", "minLength": 1 },
+              "sourcePath": { "type": "string", "minLength": 1, "description": "Source library root recorded by the catalog." },
               "albums": { "type": "integer", "minimum": 0, "description": "Distinct album folders loaded from this catalog." },
               "tracks": { "type": "integer", "minimum": 0 },
               "albumsInGroups": { "type": "integer", "minimum": 0, "description": "Albums from this catalog that appear in a duplicate group." },

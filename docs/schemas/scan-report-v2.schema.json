@@ -22,6 +22,10 @@
       "type": "string",
       "minLength": 1
     },
+    "sqliteCommitted": {
+      "type": "boolean",
+      "description": "For SQLite-first catalog runs, whether the extracted snapshot was committed even if an export failed."
+    },
     "status": {
       "enum": ["completed", "failed"]
     },
@@ -79,6 +83,16 @@
       },
       "additionalProperties": false
     },
+    "fileExtensions": {
+      "description": "Counts of discovered regular files by lowercase extension (empty key for no extension); folders outside the scan depth are not traversed.",
+      "type": "object",
+      "required": ["acceptedAudio", "skippedRegularFiles"],
+      "properties": {
+        "acceptedAudio": { "$ref": "#/definitions/extensionCounts" },
+        "skippedRegularFiles": { "$ref": "#/definitions/extensionCounts" }
+      },
+      "additionalProperties": false
+    },
     "durationMs": {
       "type": "integer",
       "minimum": 0
@@ -92,6 +106,10 @@
   },
   "additionalProperties": false,
   "definitions": {
+    "extensionCounts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
     "diagnostic": {
       "type": "object",
       "required": [

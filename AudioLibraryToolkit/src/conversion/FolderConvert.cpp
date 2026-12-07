@@ -1,3 +1,7 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "FolderConvert.h"
 #include "MediaConversionTask.h"
 #include "FFmpegRuntime.h"
@@ -7,6 +11,8 @@
 #include "PlatformUtils.h"
 #include "PreservationAudit.h"
 #include "DirectoryProgressEstimate.h"
+#include "JobJournal.h"
+#include "AppSettings.h"
 
 #include <iostream>
 #include <algorithm>
@@ -21,9 +27,6 @@
 #include "rapidjson/document.h"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #ifdef _WIN32
 #include <process.h>
 #include <windows.h>
@@ -35,6 +38,7 @@
 #include "CommonUtils.h"
 #include "JsonUtils.h"
 #include "FFmpeg.h"
+#include "FFmpegBuild.h"
 #include "MediaInformation.h"
 #include "MediaTrack.h"
 #include "RunLogging.h"
@@ -73,6 +77,35 @@ bool isUpToDate(const fs::path& source, const fs::path& target, bool requireSame
         if (ec) return false;
         const auto targetSize = fs::file_size(target, ec);
         if (ec || sourceSize != targetSize) return false;
+    }
+    return true;
+}
+
+bool captureSnapshot(const fs::path& path, ConversionFileSnapshot& snapshot)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec) return false;
+    const auto size = fs::file_size(path, ec);
+    if (ec) return false;
+    const auto modified = fs::last_write_time(path, ec);
+    if (ec) return false;
+    snapshot = { static_cast<std::uint64_t>(size), Jobs::FileTimeValue(modified) };
+    return true;
+}
+
+bool matchesSnapshot(const fs::path& path, const ConversionFileSnapshot& expected)
+{
+    ConversionFileSnapshot actual;
+    return captureSnapshot(path, actual) &&
+        actual.sizeBytes == expected.sizeBytes &&
+        actual.modifiedTicks == expected.modifiedTicks;
+}
+
+bool isSafeRelativeFilePath(const fs::path& path)
+{
+    if (path.empty() || path == "." || path.is_absolute() || path.has_root_path()) return false;
+    for (const auto& component : path) {
+        if (component == "..") return false;
     }
     return true;
 }
@@ -221,7 +254,248 @@ struct FileAudit {
     std::string status{ "not-attempted" };
     std::string errorType;
     PreservationAudit::Result resources;
+    std::optional<ConversionFileSnapshot> sourceSnapshot{};
+    std::optional<ConversionFileSnapshot> outputSnapshot{};
 };
+
+struct PreviousConversionFile {
+    fs::path source;
+    fs::path output;
+    std::string kind;
+    std::string status;
+    ConversionFileSnapshot sourceSnapshot;
+    ConversionFileSnapshot outputSnapshot;
+    std::optional<fs::path> associatedSource;
+    std::optional<ConversionFileSnapshot> associatedSourceSnapshot;
+};
+
+struct PreviousConversionManifest {
+    bool trusted{ false };
+    std::string profileFingerprint;
+    std::map<fs::path, PreviousConversionFile, CaseInsensitivePathLess> files;
+};
+
+enum class PreviousOutputState { Current, Stale, Unverified, ProfileMismatch };
+
+PreviousConversionManifest readPreviousConversionManifest(const fs::path& path,
+    const FolderConversionPlan& plan)
+{
+    PreviousConversionManifest manifest;
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream.is_open()) return manifest;
+    const std::string contents{ std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>() };
+    if (stream.bad()) return manifest;
+
+    rapidjson::Document document;
+    document.Parse(contents.data(), contents.size());
+    if (document.HasParseError() || !document.IsObject() ||
+        !document.HasMember("schemaVersion") || !document["schemaVersion"].IsInt() ||
+        document["schemaVersion"].GetInt() != 2 ||
+        !document.HasMember("source") || !document["source"].IsString() ||
+        std::string_view(document["source"].GetString(), document["source"].GetStringLength()) !=
+            CommonUtils::path_to_utf8(plan.input) ||
+        !document.HasMember("output") || !document["output"].IsString() ||
+        std::string_view(document["output"].GetString(), document["output"].GetStringLength()) !=
+            CommonUtils::path_to_utf8(plan.output) ||
+        !document.HasMember("target") || !document["target"].IsString() ||
+        std::string_view(document["target"].GetString(), document["target"].GetStringLength()) !=
+            AudioTargetName(plan.options.target) ||
+        !document.HasMember("profileFingerprint") || !document["profileFingerprint"].IsString() ||
+        !document.HasMember("status") || !document["status"].IsString() ||
+        !document.HasMember("files") || !document["files"].IsArray()) {
+        spdlog::warn("Existing conversion audit is not a trusted update manifest: '{}'.",
+            CommonUtils::path_to_utf8(path));
+        return manifest;
+    }
+    const std::string_view status(document["status"].GetString(), document["status"].GetStringLength());
+    if (status != "completed" && status != "completed-with-errors") {
+        spdlog::warn("Existing conversion audit is not a completed update manifest: '{}'.",
+            CommonUtils::path_to_utf8(path));
+        return manifest;
+    }
+    manifest.profileFingerprint.assign(document["profileFingerprint"].GetString(),
+        document["profileFingerprint"].GetStringLength());
+    if (manifest.profileFingerprint.empty()) return {};
+
+    for (const auto& item : document["files"].GetArray()) {
+        if (!item.IsObject() || !item.HasMember("kind") || !item["kind"].IsString() ||
+            !item.HasMember("status") || !item["status"].IsString()) continue;
+        const std::string_view kind(item["kind"].GetString(), item["kind"].GetStringLength());
+        const std::string_view fileStatus(item["status"].GetString(), item["status"].GetStringLength());
+        if ((kind != "audio" && kind != "companion") ||
+            (fileStatus != "installed" && fileStatus != "up-to-date")) continue;
+        if (!item.HasMember("source") || !item["source"].IsString() ||
+            !item.HasMember("output") || !item["output"].IsString() ||
+            !item.HasMember("sourceSizeBytes") || !item["sourceSizeBytes"].IsUint64() ||
+            !item.HasMember("sourceModifiedTicks") || !item["sourceModifiedTicks"].IsInt64() ||
+            !item.HasMember("outputSizeBytes") || !item["outputSizeBytes"].IsUint64() ||
+            !item.HasMember("outputModifiedTicks") || !item["outputModifiedTicks"].IsInt64()) continue;
+        const auto source = CommonUtils::path_from_utf8(item["source"].GetString());
+        const auto output = CommonUtils::path_from_utf8(item["output"].GetString());
+        if (!isSafeRelativeFilePath(source) || !isSafeRelativeFilePath(output)) continue;
+        PreviousConversionFile previous{
+            source.lexically_normal(),
+            output.lexically_normal(),
+            std::string(kind),
+            std::string(fileStatus),
+            { item["sourceSizeBytes"].GetUint64(), item["sourceModifiedTicks"].GetInt64() },
+            { item["outputSizeBytes"].GetUint64(), item["outputModifiedTicks"].GetInt64() },
+            std::nullopt,
+            std::nullopt
+        };
+        const bool hasAssociatedSource = item.HasMember("associatedSource") &&
+            item["associatedSource"].IsString();
+        const bool hasAssociatedSize = item.HasMember("associatedSourceSizeBytes") &&
+            item["associatedSourceSizeBytes"].IsUint64();
+        const bool hasAssociatedModified = item.HasMember("associatedSourceModifiedTicks") &&
+            item["associatedSourceModifiedTicks"].IsInt64();
+        if (hasAssociatedSource || hasAssociatedSize || hasAssociatedModified) {
+            if (!hasAssociatedSource || !hasAssociatedSize || !hasAssociatedModified) continue;
+            auto associated = CommonUtils::path_from_utf8(item["associatedSource"].GetString());
+            if (!isSafeRelativeFilePath(associated)) continue;
+            previous.associatedSource = associated.lexically_normal();
+            previous.associatedSourceSnapshot = ConversionFileSnapshot{
+                item["associatedSourceSizeBytes"].GetUint64(),
+                item["associatedSourceModifiedTicks"].GetInt64()
+            };
+        }
+        if (!manifest.files.emplace(previous.output, std::move(previous)).second) {
+            spdlog::warn("Existing conversion audit has duplicate output entries and cannot be trusted: '{}'.",
+                CommonUtils::path_to_utf8(path));
+            return {};
+        }
+    }
+    manifest.trusted = true;
+    return manifest;
+}
+
+PreviousOutputState classifyPreviousOutput(const PreviousConversionManifest& manifest,
+    const FolderConversionPlan& plan, const fs::path& source, const fs::path& target,
+    std::string_view kind, const ConversionFileSnapshot& sourceSnapshot,
+    const std::optional<std::pair<fs::path, ConversionFileSnapshot>>& associatedSource)
+{
+    if (!manifest.trusted) return PreviousOutputState::Unverified;
+    const auto relativeTarget = target.lexically_relative(plan.output).lexically_normal();
+    const auto found = manifest.files.find(relativeTarget);
+    if (found == manifest.files.end()) return PreviousOutputState::Unverified;
+    const auto relativeSource = source.lexically_relative(plan.input).lexically_normal();
+    if (found->second.kind != kind || found->second.source != relativeSource) {
+        return PreviousOutputState::Unverified;
+    }
+    if (kind == "audio" && manifest.profileFingerprint != plan.profileFingerprint) {
+        return PreviousOutputState::ProfileMismatch;
+    }
+    if (associatedSource) {
+        const auto relativeAssociated =
+            associatedSource->first.lexically_relative(plan.input).lexically_normal();
+        if (!found->second.associatedSource || !found->second.associatedSourceSnapshot ||
+            *found->second.associatedSource != relativeAssociated) {
+            return PreviousOutputState::Unverified;
+        }
+        if (found->second.associatedSourceSnapshot->sizeBytes != associatedSource->second.sizeBytes ||
+            found->second.associatedSourceSnapshot->modifiedTicks != associatedSource->second.modifiedTicks ||
+            !matchesSnapshot(plan.input / relativeAssociated, *found->second.associatedSourceSnapshot)) {
+            return PreviousOutputState::Stale;
+        }
+    }
+    else if (found->second.associatedSource) {
+        return PreviousOutputState::Stale;
+    }
+    if (found->second.sourceSnapshot.sizeBytes != sourceSnapshot.sizeBytes ||
+        found->second.sourceSnapshot.modifiedTicks != sourceSnapshot.modifiedTicks ||
+        !matchesSnapshot(target, found->second.outputSnapshot)) {
+        return PreviousOutputState::Stale;
+    }
+    return PreviousOutputState::Current;
+}
+
+std::string conversionProfileFingerprint(const FolderConversionPlan& plan)
+{
+    const auto settings = AppSettingsJson::AppSetting();
+    if (!settings) return {};
+    rapidjson::Document configuration;
+    const auto settingsText = settings->toJsonString();
+    configuration.Parse(settingsText.c_str(), settingsText.size());
+    if (configuration.HasParseError() || !configuration.IsObject()) return {};
+    fs::path encoder;
+    if (FFmpegRuntime::IsBundledSelection(plan.options.ffmpeg.Executable)) {
+        encoder = PlatformUtils::ExecutableDirectory();
+#ifdef _WIN32
+        encoder /= "ffmpeg.exe";
+#else
+        encoder /= "ffmpeg";
+#endif
+    }
+    else {
+        encoder = CommonUtils::path_from_utf8(
+            PlatformUtils::WideToUTF8(std::wstring(plan.options.ffmpeg.Executable)));
+    }
+    ConversionFileSnapshot encoderSnapshot;
+    const bool encoderPresent = !encoder.empty() && captureSnapshot(encoder, encoderSnapshot);
+
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    const auto text = [&](const char* key, std::string_view value) {
+        writer.Key(key);
+        writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
+    };
+    writer.StartObject();
+    writer.Key("profileSchema"); writer.Int(2);
+    text("toolkitVersion", "1.0");
+    text("target", AudioTargetKey(plan.options.target));
+    writer.Key("mp3Quality"); writer.Int(plan.options.mp3Quality);
+    writer.Key("bitrateKbps"); writer.Int(plan.options.bitrate);
+    writer.Key("downmixToStereo"); writer.Bool(plan.options.downmixToStereo);
+    text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
+        plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
+    text("lossySources", LossySourcePolicyName(plan.lossySources));
+    text("replayGain", ReplayGainModeName(plan.replayGain));
+    writer.Key("splitCueSheets"); writer.Bool(plan.splitCueSheets);
+    writer.Key("embedCueSheets"); writer.Bool(plan.embedCueSheets);
+    writer.Key("maxArtworkSize"); writer.Int(plan.options.ffmpeg.Mp3.MaxArtworkSize);
+    writer.Key("tagIssues"); writer.StartObject();
+    for (const auto kind : Mp3TagIssues::AllKinds) {
+        const auto action = plan.options.tagIssues.Get(kind);
+        if (action == Mp3TagIssues::Action::Unresolved) continue;
+        text(Mp3TagIssues::Key(kind), Mp3TagIssues::ActionLabel(kind, action));
+    }
+    writer.EndObject();
+    if (plan.options.flacOverrides) {
+        rapidjson::Document overrides;
+        overrides.Parse(plan.options.flacOverrides->c_str(), plan.options.flacOverrides->size());
+        if (overrides.HasParseError() || !overrides.IsObject()) return {};
+        writer.Key("flacOverrides");
+        overrides.Accept(writer);
+    }
+    writer.Key("encoder"); writer.StartObject();
+    text("selection", PlatformUtils::WideToUTF8(std::wstring(plan.options.ffmpeg.Executable)));
+    text("expectedBuild", AFC_FFMPEG_BUILD);
+    text("path", encoder.empty() ? std::string_view{} : CommonUtils::path_to_utf8(encoder));
+    writer.Key("present"); writer.Bool(encoderPresent);
+    if (encoderPresent) {
+        writer.Key("sizeBytes"); writer.Uint64(encoderSnapshot.sizeBytes);
+        writer.Key("modifiedTicks"); writer.Int64(encoderSnapshot.modifiedTicks);
+    }
+    writer.EndObject();
+    writer.Key("configuration"); writer.StartObject();
+    const auto findSetting = [&](const char* key) -> const rapidjson::Value* {
+        if (configuration.HasMember(key)) return &configuration[key];
+        for (auto member = configuration.MemberBegin(); member != configuration.MemberEnd(); ++member) {
+            if (member->value.IsObject() && member->value.HasMember(key)) return &member->value[key];
+        }
+        return nullptr;
+    };
+    for (const auto* key : { "FFmpeg", "MetadataSidecars", "TagIssueResolution", "Playlists",
+             "SplitCueSheets", "LossySources", "ReplayGain", "Presets" }) {
+        if (const auto* value = findSetting(key)) {
+            writer.Key(key);
+            value->Accept(writer);
+        }
+    }
+    writer.EndObject();
+    writer.EndObject();
+    return Jobs::Fingerprint(std::string(buffer.GetString(), buffer.GetSize()));
+}
 
 // Pseudo error type for an audit written when a job pauses: status "paused", no error.
 constexpr std::string_view pausedAuditType = "PAUSED";
@@ -230,6 +504,10 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     const fs::path& displayOutput, const std::vector<FileAudit>& files,
     const std::string& errorType)
 {
+    if (plan.profileFingerprint.empty()) {
+        spdlog::error("Cannot write conversion audit without a resolved profile fingerprint.");
+        return false;
+    }
     rapidjson::StringBuffer buffer;
     rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
     const auto text = [&](const char* key, const std::string& value) {
@@ -249,10 +527,11 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         }
     }
     writer.StartObject();
-    writer.Key("schemaVersion"); writer.Int(1);
+    writer.Key("schemaVersion"); writer.Int(2);
     text("source", CommonUtils::path_to_utf8(plan.input));
     text("output", CommonUtils::path_to_utf8(displayOutput));
     text("target", AudioTargetName(plan.options.target));
+    text("profileFingerprint", plan.profileFingerprint);
     text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
         plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
     text("status", errorType == pausedAuditType ? "paused" :
@@ -273,6 +552,10 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         }
     }
     writer.Key("updateMode"); writer.Bool(plan.update);
+    if (plan.update && plan.options.updateUnverifiedOutputPolicy != UpdateUnverifiedOutputPolicy::Unspecified) {
+        text("unverifiedOutputPolicy",
+            UpdateUnverifiedOutputPolicyName(plan.options.updateUnverifiedOutputPolicy));
+    }
     writer.Key("continueOnError"); writer.Bool(plan.continueOnError);
     writer.Key("parallelJobs"); writer.Uint64(plan.workers);
     writer.Key("playlists"); writer.Bool(plan.playlists);
@@ -310,6 +593,13 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     writer.Key("failed"); writer.Uint64(failed);
     writer.Key("upToDateAudio"); writer.Uint64(plan.upToDateAudio.size());
     writer.Key("upToDateCompanions"); writer.Uint64(plan.upToDateCompanions.size());
+    writer.Key("unverifiedOutputs"); writer.Uint64(plan.unverifiedOutputs.size());
+    writer.Key("keptUnverifiedOutputs"); writer.Uint64(std::count_if(
+        plan.auditOnlyFiles.begin(), plan.auditOnlyFiles.end(), [](const ConversionAuditFile& file) {
+            return file.status == "kept-unverified";
+        }));
+    writer.Key("profileMismatches"); writer.Uint64(plan.profileMismatches.size());
+    writer.Key("orphanOutputs"); writer.Uint64(plan.orphanOutputs.size());
     writer.Key("plannedPlaylists"); writer.Uint64(plan.playlistFiles.size());
     writer.Key("installedPlaylists"); writer.Uint64(installedPlaylists);
     writer.Key("upToDatePlaylists"); writer.Uint64(plan.upToDatePlaylists.size());
@@ -365,6 +655,24 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         }
     }
     writer.EndArray();
+    writer.Key("unverifiedOutputs"); writer.StartArray();
+    for (const auto& target : plan.unverifiedOutputs) {
+        const auto relative = CommonUtils::path_to_utf8(target);
+        writer.String(relative.data(), static_cast<rapidjson::SizeType>(relative.size()));
+    }
+    writer.EndArray();
+    writer.Key("profileMismatches"); writer.StartArray();
+    for (const auto& target : plan.profileMismatches) {
+        const auto relative = CommonUtils::path_to_utf8(target);
+        writer.String(relative.data(), static_cast<rapidjson::SizeType>(relative.size()));
+    }
+    writer.EndArray();
+    writer.Key("orphanOutputs"); writer.StartArray();
+    for (const auto& output : plan.orphanOutputs) {
+        const auto relative = CommonUtils::path_to_utf8(output);
+        writer.String(relative.data(), static_cast<rapidjson::SizeType>(relative.size()));
+    }
+    writer.EndArray();
     writer.Key("files"); writer.StartArray();
     for (const auto& entry : files) {
         writer.StartObject();
@@ -395,6 +703,49 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
             writer.EndObject();
         }
         writer.EndArray();
+        if ((std::string_view(entry.kind) == "audio" || std::string_view(entry.kind) == "companion") &&
+            (entry.status == "installed" || entry.status == "up-to-date")) {
+            if (!entry.sourceSnapshot || !entry.outputSnapshot) {
+                spdlog::error("Cannot record trusted conversion state for '{}'.",
+                    CommonUtils::path_to_utf8(entry.file->target));
+                return false;
+            }
+            writer.Key("sourceSizeBytes"); writer.Uint64(entry.sourceSnapshot->sizeBytes);
+            writer.Key("sourceModifiedTicks"); writer.Int64(entry.sourceSnapshot->modifiedTicks);
+            writer.Key("outputSizeBytes"); writer.Uint64(entry.outputSnapshot->sizeBytes);
+            writer.Key("outputModifiedTicks"); writer.Int64(entry.outputSnapshot->modifiedTicks);
+            if (!entry.file->associatedSource.empty() && entry.file->associatedSourceSnapshot) {
+                text("associatedSource", CommonUtils::path_to_utf8(
+                    entry.file->associatedSource.lexically_relative(plan.input)));
+                writer.Key("associatedSourceSizeBytes");
+                writer.Uint64(entry.file->associatedSourceSnapshot->sizeBytes);
+                writer.Key("associatedSourceModifiedTicks");
+                writer.Int64(entry.file->associatedSourceSnapshot->modifiedTicks);
+            }
+        }
+        writer.EndObject();
+    }
+    for (const auto& entry : plan.auditOnlyFiles) {
+        writer.StartObject();
+        text("source", CommonUtils::path_to_utf8(entry.file.source.lexically_relative(plan.input)));
+        text("output", CommonUtils::path_to_utf8(entry.file.target.lexically_relative(plan.output)));
+        text("kind", entry.kind);
+        text("status", entry.status);
+        if (entry.sourceSnapshot && entry.outputSnapshot &&
+            (entry.status == "up-to-date" || entry.status == "installed")) {
+            writer.Key("sourceSizeBytes"); writer.Uint64(entry.sourceSnapshot->sizeBytes);
+            writer.Key("sourceModifiedTicks"); writer.Int64(entry.sourceSnapshot->modifiedTicks);
+            writer.Key("outputSizeBytes"); writer.Uint64(entry.outputSnapshot->sizeBytes);
+            writer.Key("outputModifiedTicks"); writer.Int64(entry.outputSnapshot->modifiedTicks);
+            if (!entry.file.associatedSource.empty() && entry.file.associatedSourceSnapshot) {
+                text("associatedSource", CommonUtils::path_to_utf8(
+                    entry.file.associatedSource.lexically_relative(plan.input)));
+                writer.Key("associatedSourceSizeBytes");
+                writer.Uint64(entry.file.associatedSourceSnapshot->sizeBytes);
+                writer.Key("associatedSourceModifiedTicks");
+                writer.Int64(entry.file.associatedSourceSnapshot->modifiedTicks);
+            }
+        }
         writer.EndObject();
     }
     writer.EndArray(); writer.EndObject();
@@ -765,6 +1116,15 @@ int FolderConvert::PrepareConversion(
     }
     plan.input = inputRoot;
     plan.output = outputRoot;
+    plan.profileFingerprint = conversionProfileFingerprint(plan);
+    if (plan.profileFingerprint.empty()) {
+        spdlog::error("Cannot resolve the effective conversion profile fingerprint.");
+        return -1;
+    }
+    const auto previousManifest = plan.update
+        ? readPreviousConversionManifest(outputRoot / auditFilename, plan)
+        : PreviousConversionManifest{};
+    std::set<fs::path, CaseInsensitivePathLess> representedManifestOutputs;
     const bool resuming = !options.job.id.empty() && options.job.resume;
     std::optional<Jobs::JournalState> journal;
     if (resuming) {
@@ -1007,7 +1367,7 @@ int FolderConvert::PrepareConversion(
             return -1;
         }
     }
-    if (audio.empty() && lossyCopySources.empty() && !completeTree) {
+    if (audio.empty() && lossyCopySources.empty() && !completeTree && !plan.update) {
         spdlog::warn("No convertible audio files found under '{}'.", CommonUtils::path_to_utf8(inputRoot));
         return 0;
     }
@@ -1170,6 +1530,54 @@ int FolderConvert::PrepareConversion(
 
     ScopedPhaseProgress planning("Conversion planning",
         plan.directories.size() + audio.size() + companions.size(), "destinations", "", "conversion.planning");
+    const auto recordAuditOnly = [&](const fs::path& source, const fs::path& target,
+        std::string_view kind, std::string_view status, const ConversionFileSnapshot& sourceSnapshot,
+        const std::optional<std::pair<fs::path, ConversionFileSnapshot>>& associatedSource) {
+        ConversionFileSnapshot outputSnapshot;
+        if (!captureSnapshot(target, outputSnapshot)) {
+            spdlog::error("Cannot capture output state: '{}'.", CommonUtils::path_to_utf8(target));
+            return false;
+        }
+        PlannedFileConversion current;
+        current.source = source;
+        current.target = target;
+        current.sourceSnapshot = sourceSnapshot;
+        if (associatedSource) {
+            current.associatedSource = associatedSource->first;
+            current.associatedSourceSnapshot = associatedSource->second;
+        }
+        plan.auditOnlyFiles.push_back({ std::move(current), std::string(kind), std::string(status),
+            sourceSnapshot, outputSnapshot });
+        return true;
+    };
+    const auto classifyExisting = [&](const fs::path& source, const fs::path& target,
+        std::string_view kind, const ConversionFileSnapshot& sourceSnapshot,
+        const std::optional<std::pair<fs::path, ConversionFileSnapshot>>& associatedSource,
+        bool& replace) {
+        const auto relativeTarget = target.lexically_relative(plan.output).lexically_normal();
+        representedManifestOutputs.insert(relativeTarget);
+        const auto state = classifyPreviousOutput(
+            previousManifest, plan, source, target, kind, sourceSnapshot, associatedSource);
+        if (state == PreviousOutputState::Current) {
+            if (!recordAuditOnly(source, target, kind, "up-to-date", sourceSnapshot, associatedSource)) return -1;
+            return 1;
+        }
+        if (state == PreviousOutputState::Stale) {
+            replace = true;
+            return 0;
+        }
+
+        plan.unverifiedOutputs.push_back(relativeTarget);
+        if (state == PreviousOutputState::ProfileMismatch) {
+            plan.profileMismatches.push_back(relativeTarget);
+        }
+        if (options.updateUnverifiedOutputPolicy == UpdateUnverifiedOutputPolicy::Keep) {
+            if (!recordAuditOnly(source, target, kind, "kept-unverified", sourceSnapshot, associatedSource)) return -1;
+            return 2;
+        }
+        replace = true;
+        return 0;
+    };
     // Playlists: audio destinations grouped by output folder.
     std::map<fs::path, std::vector<PlannedFileConversion>> playlistTracks;
     for (const auto& directory : plan.directories) {
@@ -1190,6 +1598,11 @@ int FolderConvert::PrepareConversion(
     for (const auto& entry : audio) {
         planning.Advance();
         const fs::path source = entry.path();
+        ConversionFileSnapshot sourceSnapshot;
+        if (!captureSnapshot(source, sourceSnapshot)) {
+            spdlog::error("Cannot capture conversion source state: '{}'.", CommonUtils::path_to_utf8(source));
+            return -1;
+        }
         const fs::path relativePath = source.lexically_relative(inputRoot);
         if (relativePath.empty() || *relativePath.begin() == "..") {
             spdlog::error("Cannot resolve path relative to input directory: {}", CommonUtils::path_to_utf8(source));
@@ -1198,6 +1611,7 @@ int FolderConvert::PrepareConversion(
 
         fs::path target = outputRoot / relativePath;
         target.replace_extension(AudioTargetExtension(options.target));
+        representedManifestOutputs.insert(target.lexically_relative(plan.output).lexically_normal());
         const fs::path canonicalSource = fs::weakly_canonical(source, ec);
         if (ec) {
             spdlog::error("Cannot resolve source path '{}': {}", CommonUtils::path_to_utf8(source), ec.message());
@@ -1214,11 +1628,17 @@ int FolderConvert::PrepareConversion(
         }
         if (const auto cue = cueImages.find(source); cue != cueImages.end()) {
             const auto& [cuePath, sheet] = cue->second;
+            ConversionFileSnapshot cueSnapshot;
+            if (!captureSnapshot(cuePath, cueSnapshot)) {
+                spdlog::error("Cannot capture cue-sheet state: '{}'.", CommonUtils::path_to_utf8(cuePath));
+                return -1;
+            }
             const auto segments = CueSheetParser::Segments(sheet, cuePath);
             for (std::size_t index = 0; index < segments.size(); ++index) {
                 fs::path trackTarget = target.parent_path() /
                     CommonUtils::path_from_utf8(CueSheetParser::TrackFileStem(sheet, index));
                 trackTarget += AudioTargetExtension(options.target);
+                representedManifestOutputs.insert(trackTarget.lexically_relative(plan.output).lexically_normal());
                 if (plan.playlists) playlistTracks[trackTarget.parent_path()].push_back({ source, trackTarget });
                 if (!selectRetryTarget(trackTarget)) continue;
                 bool existed = false;
@@ -1227,22 +1647,31 @@ int FolderConvert::PrepareConversion(
                 if (resuming && existed && journaled(source, trackTarget) && isUpToDate(cuePath, trackTarget, false)) {
                     ++plan.resumedInstalled;
                     plan.upToDateAudio.push_back(source);
+                    if (!recordAuditOnly(source, trackTarget, "audio", "up-to-date", sourceSnapshot,
+                            std::make_pair(cuePath, cueSnapshot))) return -1;
                     continue;
                 }
                 if (plan.update && existed && retryItems.empty()) {
-                    if (isUpToDate(source, trackTarget, false) && isUpToDate(cuePath, trackTarget, false)) {
+                    const int existing = classifyExisting(source, trackTarget, "audio", sourceSnapshot,
+                        std::make_pair(cuePath, cueSnapshot), replace);
+                    if (existing < 0) return -1;
+                    if (existing == 1) {
                         plan.upToDateAudio.push_back(source);
                         continue;
                     }
-                    replace = true;
+                    if (existing == 2) continue;
                 }
                 if (resuming && existed) replace = true;
                 if (isSuspect(trackTarget)) {
                     plan.skippedSuspects.push_back(source);
                     continue;
                 }
-                plan.audio.push_back({ source, trackTarget,
-                    makeTemporaryOutputPath(trackTarget, ++nextTemporaryId), replace, segments[index] });
+                PlannedFileConversion conversion{ source, trackTarget,
+                    makeTemporaryOutputPath(trackTarget, ++nextTemporaryId), replace, segments[index] };
+                conversion.sourceSnapshot = sourceSnapshot;
+                conversion.associatedSource = cuePath;
+                conversion.associatedSourceSnapshot = cueSnapshot;
+                plan.audio.push_back(std::move(conversion));
             }
             continue;
         }
@@ -1260,22 +1689,46 @@ int FolderConvert::PrepareConversion(
             (sidecarExisted && FlacMetadata::Verify(source, sidecarPath, options.sidecarFormat));
         const auto embedded = embeddedCues.find(source);
         const fs::path embeddedCue = embedded == embeddedCues.end() ? fs::path{} : embedded->second;
+        std::optional<ConversionFileSnapshot> embeddedCueSnapshot;
+        if (!embeddedCue.empty()) {
+            ConversionFileSnapshot snapshot;
+            if (!captureSnapshot(embeddedCue, snapshot)) {
+                spdlog::error("Cannot capture embedded cue-sheet state: '{}'.",
+                    CommonUtils::path_to_utf8(embeddedCue));
+                return -1;
+            }
+            embeddedCueSnapshot = snapshot;
+        }
         bool replace = !retryItems.empty() && (targetExisted || sidecarExisted);
         if (resuming && targetExisted && journaled(source, target) &&
             (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
             sidecarVerified) {
             ++plan.resumedInstalled;
             plan.upToDateAudio.push_back(source);
+            if (!recordAuditOnly(source, target, "audio", "up-to-date", sourceSnapshot,
+                    embeddedCueSnapshot
+                        ? std::optional<std::pair<fs::path, ConversionFileSnapshot>>(
+                            std::make_pair(embeddedCue, *embeddedCueSnapshot))
+                        : std::nullopt)) return -1;
             continue;
         }
         if (plan.update && retryItems.empty() && (targetExisted || sidecarExisted)) {
-            const bool current = targetExisted && isUpToDate(source, target, false) &&
-                (embeddedCue.empty() || isUpToDate(embeddedCue, target, false)) &&
-                sidecarVerified && (!wantsSidecar || isUpToDate(source, sidecarPath, false));
-            if (current) {
+            int existing = 0;
+            const bool sidecarCurrent = sidecarVerified &&
+                (!wantsSidecar || isUpToDate(source, sidecarPath, false));
+            if (targetExisted && sidecarCurrent) {
+                existing = classifyExisting(source, target, "audio", sourceSnapshot,
+                    embeddedCueSnapshot
+                        ? std::optional<std::pair<fs::path, ConversionFileSnapshot>>(
+                            std::make_pair(embeddedCue, *embeddedCueSnapshot))
+                        : std::nullopt, replace);
+            }
+            if (existing < 0) return -1;
+            if (existing == 1) {
                 plan.upToDateAudio.push_back(source);
                 continue;
             }
+            if (existing == 2) continue;
             replace = true;
         }
         if (resuming && (targetExisted || sidecarExisted)) replace = true;
@@ -1284,8 +1737,12 @@ int FolderConvert::PrepareConversion(
             continue;
         }
 
-        plan.audio.push_back({ source, target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace,
-            std::nullopt, embeddedCue });
+        PlannedFileConversion conversion{ source, target,
+            makeTemporaryOutputPath(target, ++nextTemporaryId), replace, std::nullopt, embeddedCue };
+        conversion.sourceSnapshot = sourceSnapshot;
+        conversion.associatedSource = embeddedCue;
+        conversion.associatedSourceSnapshot = embeddedCueSnapshot;
+        plan.audio.push_back(std::move(conversion));
         if (IsLossyTarget(options.target)) {
             Mp3TagIssues::FlacTagSource tagSource;
             std::string tagError;
@@ -1308,12 +1765,18 @@ int FolderConvert::PrepareConversion(
     }
     for (const auto& entry : companions) {
         planning.Advance();
+        ConversionFileSnapshot sourceSnapshot;
+        if (!captureSnapshot(entry.path(), sourceSnapshot)) {
+            spdlog::error("Cannot capture companion source state: '{}'.", CommonUtils::path_to_utf8(entry.path()));
+            return -1;
+        }
         const auto relative = entry.path().lexically_relative(inputRoot);
         if (relative.empty() || *relative.begin() == "..") {
             spdlog::error("Cannot resolve companion path: {}", CommonUtils::path_to_utf8(entry.path()));
             return -1;
         }
         const auto target = outputRoot / relative;
+        representedManifestOutputs.insert(target.lexically_relative(plan.output).lexically_normal());
         const bool lossyCopy = lossyCopySources.contains(entry.path());
         if (lossyCopy && plan.playlists) playlistTracks[target.parent_path()].push_back({ entry.path(), target });
         if (!selectRetryTarget(target)) continue;
@@ -1325,18 +1788,34 @@ int FolderConvert::PrepareConversion(
         if (resuming && targetExisted && journaled(entry.path(), target)) {
             ++plan.resumedInstalled;
             plan.upToDateCompanions.push_back(entry.path());
+            if (!recordAuditOnly(entry.path(), target, "companion", "up-to-date", sourceSnapshot,
+                    std::nullopt)) return -1;
             continue;
         }
         if (plan.update && targetExisted && retryItems.empty()) {
-            if (isUpToDate(entry.path(), target, true)) {
+            const int existing = classifyExisting(entry.path(), target, "companion", sourceSnapshot,
+                std::nullopt, replace);
+            if (existing < 0) return -1;
+            if (existing == 1) {
                 plan.upToDateCompanions.push_back(entry.path());
                 continue;
             }
-            replace = true;
+            if (existing == 2) continue;
         }
         if (resuming && targetExisted) replace = true;
-        plan.companions.push_back({ entry.path(), target, makeTemporaryOutputPath(target, ++nextTemporaryId), replace });
+        PlannedFileConversion conversion{ entry.path(), target,
+            makeTemporaryOutputPath(target, ++nextTemporaryId), replace };
+        conversion.sourceSnapshot = sourceSnapshot;
+        plan.companions.push_back(std::move(conversion));
         if (lossyCopy) plan.lossyCopies.push_back(entry.path());
+    }
+    if (previousManifest.trusted) {
+        for (const auto& [relative, previous] : previousManifest.files) {
+            if (representedManifestOutputs.contains(relative)) continue;
+            const auto target = plan.output / relative;
+            if (fs::is_regular_file(target, ec) && !ec) plan.orphanOutputs.push_back(relative);
+            ec.clear();
+        }
     }
     for (auto& [folder, tracks] : playlistTracks) {
         std::sort(tracks.begin(), tracks.end(), [](const auto& left, const auto& right) {
@@ -1426,6 +1905,12 @@ bool FolderConvert::ReportDestinationConflicts(const FolderConversionPlan& plan)
 int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, ConversionProgress* progress,
     RunLogging::PhaseProgress* overallProgress)
 {
+    if (plan.update && !plan.unverifiedOutputs.empty() &&
+        plan.options.updateUnverifiedOutputPolicy == UpdateUnverifiedOutputPolicy::Unspecified) {
+        spdlog::error("Update found {} unverified output(s). Choose --unverified-output rebuild or keep "
+            "before running; no files were changed.", plan.unverifiedOutputs.size());
+        return -1;
+    }
     if (ReportDestinationConflicts(plan)) {
         spdlog::error("No conversion was started; source files and existing outputs are unchanged.");
         return -1;
@@ -1434,12 +1919,16 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
     const bool resuming = !plan.options.job.id.empty() && plan.options.job.resume;
     if (plan.audio.empty() && plan.directories.empty() && plan.companions.empty() && plan.playlistFiles.empty() &&
         !resuming) {
+        const bool auditOnlyTrusted = std::all_of(
+            plan.auditOnlyFiles.begin(), plan.auditOnlyFiles.end(), [](const ConversionAuditFile& file) {
+                return file.status == "up-to-date";
+            });
         if (plan.update) {
             spdlog::info("Update: all {} destinations are up to date; nothing to convert.",
                 plan.upToDateAudio.size() + plan.upToDateCompanions.size() + plan.upToDatePlaylists.size());
             if (progress) progress->upToDate += plan.upToDateAudio.size() + plan.upToDateCompanions.size();
         }
-        return 0;
+        if (!plan.update || (auditOnlyTrusted && plan.orphanOutputs.empty())) return 0;
     }
     fs::path ffmpegExecutable;
     if (!plan.audio.empty()) {
@@ -1912,6 +2401,28 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 conversion.source, anchoredOutputPath(relativeTarget, plan.output),
                 anchoredOutputPath(relativeTemporary, plan.output),
                 plan.overwrite || conversion.replace, segmentOptions(conversion), ffmpegExecutable);
+            if (!conversion.sourceSnapshot) {
+                spdlog::error("Missing planned snapshot for conversion source '{}'.",
+                    CommonUtils::path_to_utf8(conversion.source));
+                recordFailure(record, "SOURCE_CHANGED");
+                journalItem(conversion, true);
+                return;
+            }
+            {
+                std::optional<std::pair<fs::path, ConversionFileSnapshot>> associatedSnapshot;
+                if (!conversion.associatedSource.empty()) {
+                    if (!conversion.associatedSourceSnapshot) {
+                        spdlog::error("Missing planned snapshot for associated source '{}'.",
+                            CommonUtils::path_to_utf8(conversion.associatedSource));
+                        recordFailure(record, "SOURCE_CHANGED");
+                        journalItem(conversion, true);
+                        return;
+                    }
+                    associatedSnapshot = std::make_pair(
+                        conversion.associatedSource, *conversion.associatedSourceSnapshot);
+                }
+                task->SetExpectedSourceSnapshots(*conversion.sourceSnapshot, std::move(associatedSnapshot));
+            }
             if (conversion.segment) task->SetSegment(*conversion.segment);
             if (!conversion.embeddedCue.empty()) task->SetEmbeddedCue(conversion.embeddedCue);
             if (replayGainTags[index]) task->SetReplayGain(*replayGainTags[index]);
@@ -1952,6 +2463,18 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
                 if (plan.continueOnError) overallProgress->Advance();
                 return;
             }
+            ConversionFileSnapshot outputSnapshot;
+            if (!matchesSnapshot(conversion.source, *conversion.sourceSnapshot) ||
+                (conversion.associatedSourceSnapshot &&
+                    !matchesSnapshot(conversion.associatedSource, *conversion.associatedSourceSnapshot)) ||
+                !captureSnapshot(anchoredOutputPath(relativeTarget, plan.output), outputSnapshot)) {
+                recordFailure(record, "SOURCE_CHANGED");
+                journalItem(conversion, true);
+                if (plan.continueOnError) overallProgress->Advance();
+                return;
+            }
+            record.sourceSnapshot = conversion.sourceSnapshot;
+            record.outputSnapshot = outputSnapshot;
             record.status = "installed";
             journalItem(conversion, false);
             PlannedFileConversion relativeConversion = conversion;
@@ -2031,6 +2554,13 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             if (failCopy("COPY")) return finish(firstFailure);
             continue;
         }
+        if (!copy.sourceSnapshot || !matchesSnapshot(copy.source, *copy.sourceSnapshot)) {
+            spdlog::error("Companion source changed after planning; refusing to install '{}'.",
+                CommonUtils::path_to_utf8(copy.source));
+            fs::remove(anchoredOutputPath(relativeTemporary, plan.output), ec);
+            if (failCopy("SOURCE_CHANGED")) return finish(firstFailure);
+            continue;
+        }
         if (!MediaConversionTask::InstallOutputFile(
                 anchoredOutputPath(relativeTemporary, plan.output),
                 anchoredOutputPath(relativeTarget, plan.output), plan.overwrite || copy.replace)) {
@@ -2039,6 +2569,14 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
             if (failCopy("IO")) return finish(firstFailure);
             continue;
         }
+        ConversionFileSnapshot outputSnapshot;
+        if (!matchesSnapshot(copy.source, *copy.sourceSnapshot) ||
+            !captureSnapshot(anchoredOutputPath(relativeTarget, plan.output), outputSnapshot)) {
+            if (failCopy("SOURCE_CHANGED")) return finish(firstFailure);
+            continue;
+        }
+        record.sourceSnapshot = copy.sourceSnapshot;
+        record.outputSnapshot = outputSnapshot;
         record.status = "installed";
         journalItem(copy, false);
         record.resources.entries.push_back({ PreservationAudit::Status::Preserved,

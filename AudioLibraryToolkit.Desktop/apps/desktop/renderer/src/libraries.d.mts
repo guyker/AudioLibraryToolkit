@@ -1,4 +1,5 @@
 export interface ConfiguredLibrary {
+  LibraryId?: string;
   mediaPath?: string;
   mediaName?: string | null;
   isActive?: boolean;

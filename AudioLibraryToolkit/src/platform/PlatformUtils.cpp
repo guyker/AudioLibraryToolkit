@@ -13,6 +13,7 @@
 #include <locale>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <sys/mount.h>
 #endif
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -25,6 +26,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <mutex>
 #include <vector>
@@ -43,26 +47,166 @@ std::filesystem::path UserConfigDirectory()
         const DWORD copied = GetEnvironmentVariableW(
             L"LOCALAPPDATA", localAppData.data(), localAppDataLength);
         if (copied > 0 && copied < localAppDataLength) {
-            return std::filesystem::path(localAppData.data()) / L"AudioLibraryToolkit";
+            return std::filesystem::path(localAppData.data()) / L"AudioLibraryToolkit" / L"v1";
         }
     }
     throw std::runtime_error("Cannot locate the per-user configuration directory (LOCALAPPDATA is unavailable).");
 #elif defined(__APPLE__)
     const char* home = std::getenv("HOME");
     if (home != nullptr && *home != '\0') {
-        return std::filesystem::path(home) / "Library" / "Application Support" / "AudioLibraryToolkit";
+        return std::filesystem::path(home) / "Library" / "Application Support" /
+            "AudioLibraryToolkit" / "v1";
     }
     throw std::runtime_error("Cannot locate the per-user configuration directory (HOME is unavailable).");
 #else
     const char* xdgConfigHome = std::getenv("XDG_CONFIG_HOME");
     if (xdgConfigHome != nullptr && *xdgConfigHome == '/') {
-        return std::filesystem::path(xdgConfigHome) / "AudioLibraryToolkit";
+        return std::filesystem::path(xdgConfigHome) / "AudioLibraryToolkit" / "v1";
     }
     const char* home = std::getenv("HOME");
     if (home != nullptr && *home != '\0') {
-        return std::filesystem::path(home) / ".config" / "AudioLibraryToolkit";
+        return std::filesystem::path(home) / ".config" / "AudioLibraryToolkit" / "v1";
     }
     throw std::runtime_error("Cannot locate the per-user configuration directory (HOME is unavailable).");
+#endif
+}
+
+bool IsLocalCatalogStorage(const std::filesystem::path& path,
+    std::string_view storageKind, std::string& error)
+{
+    error.clear();
+    if (storageKind == "network") {
+        error = "Catalog.StorageKind is network; network-hosted SQLite catalogs are unsupported.";
+        return false;
+    }
+    if (storageKind != "auto" || path.empty()) {
+        error = "Catalog storage classification is invalid or the database path is empty.";
+        return false;
+    }
+
+    std::error_code ec;
+    auto candidate = std::filesystem::absolute(path, ec);
+    if (ec) {
+        error = "Cannot resolve catalog database location: " + ec.message();
+        return false;
+    }
+    while (!candidate.empty() && !std::filesystem::exists(candidate, ec)) {
+        if (ec) {
+            error = "Cannot inspect catalog database location: " + ec.message();
+            return false;
+        }
+        const auto parent = candidate.parent_path();
+        if (parent == candidate) break;
+        candidate = parent;
+    }
+    if (ec || candidate.empty() || !std::filesystem::exists(candidate, ec) || ec) {
+        error = "Cannot find an existing filesystem location for the catalog database.";
+        return false;
+    }
+    candidate = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) {
+        error = "Cannot canonicalize catalog database location: " + ec.message();
+        return false;
+    }
+
+#ifdef _WIN32
+    const auto native = candidate.native();
+    if (native.rfind(L"\\\\", 0) == 0) {
+        error = "Catalog database paths on UNC/network shares are unsupported.";
+        return false;
+    }
+    std::vector<wchar_t> volume(32768);
+    if (!GetVolumePathNameW(WindowsLongPath(candidate).c_str(), volume.data(),
+            static_cast<DWORD>(volume.size()))) {
+        error = "Cannot identify the catalog database volume.";
+        return false;
+    }
+    const auto driveType = GetDriveTypeW(volume.data());
+    if (driveType != DRIVE_FIXED) {
+        error = "Catalog database volume is remote or unclassified; only recognized local fixed disks are supported.";
+        return false;
+    }
+    return true;
+#elif defined(__linux__)
+    const auto unescapeMountField = [](std::string value) {
+        const std::pair<std::string_view, char> escapes[] = {
+            { "\\040", ' ' }, { "\\011", '\t' }, { "\\012", '\n' }, { "\\134", '\\' }
+        };
+        for (const auto& [escape, replacement] : escapes) {
+            std::size_t position = 0;
+            while ((position = value.find(escape, position)) != std::string::npos) {
+                value.replace(position, escape.size(), 1, replacement);
+                ++position;
+            }
+        }
+        return value;
+    };
+    std::ifstream mountInfo("/proc/self/mountinfo");
+    if (!mountInfo) {
+        error = "Cannot classify the catalog database filesystem from /proc/self/mountinfo.";
+        return false;
+    }
+    const auto candidateText = candidate.generic_string();
+    std::string selectedMount;
+    std::string selectedType;
+    std::string line;
+    while (std::getline(mountInfo, line)) {
+        std::istringstream fields(line);
+        std::string id, parent, device, root, mountPoint, options;
+        if (!(fields >> id >> parent >> device >> root >> mountPoint >> options)) continue;
+        std::string field;
+        while (fields >> field && field != "-") {}
+        std::string type, source, superOptions;
+        if (field != "-" || !(fields >> type >> source >> superOptions)) continue;
+        mountPoint = unescapeMountField(std::move(mountPoint));
+        const bool matches = candidateText == mountPoint ||
+            (candidateText.size() > mountPoint.size() &&
+                candidateText.compare(0, mountPoint.size(), mountPoint) == 0 &&
+                (mountPoint == "/" || candidateText[mountPoint.size()] == '/'));
+        if (matches && mountPoint.size() > selectedMount.size()) {
+            selectedMount = std::move(mountPoint);
+            selectedType = std::move(type);
+        }
+    }
+    static const std::set<std::string> supportedLocalTypes{
+        "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs"
+    };
+    if (supportedLocalTypes.contains(selectedType)) return true;
+    error = selectedType.empty()
+        ? "Catalog database filesystem could not be classified; refusing the write."
+        : "Catalog database filesystem '" + selectedType +
+            "' is not in the supported local-filesystem allowlist.";
+    return false;
+#elif defined(__APPLE__)
+    struct statfs* mounts = nullptr;
+    const int count = getmntinfo(&mounts, MNT_NOWAIT);
+    if (count <= 0 || mounts == nullptr) {
+        error = "Cannot classify the catalog database filesystem.";
+        return false;
+    }
+    const auto candidateText = candidate.string();
+    std::string selectedMount;
+    std::string selectedType;
+    for (int index = 0; index < count; ++index) {
+        const std::string mountPoint(mounts[index].f_mntonname);
+        const bool matches = candidateText == mountPoint ||
+            (candidateText.size() > mountPoint.size() &&
+                candidateText.compare(0, mountPoint.size(), mountPoint) == 0 &&
+                (mountPoint == "/" || candidateText[mountPoint.size()] == '/'));
+        if (matches && mountPoint.size() > selectedMount.size()) {
+            selectedMount = mountPoint;
+            selectedType = mounts[index].f_fstypename;
+        }
+    }
+    if (selectedType == "apfs" || selectedType == "hfs" || selectedType == "ufs") return true;
+    error = selectedType.empty()
+        ? "Catalog database filesystem could not be classified; refusing the write."
+        : "Catalog database filesystem '" + selectedType +
+            "' is not in the supported local-filesystem allowlist.";
+    return false;
+#else
+    error = "Catalog database filesystem classification is unavailable on this platform.";
+    return false;
 #endif
 }
 

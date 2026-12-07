@@ -3,8 +3,9 @@ id: K-061
 kind: decision
 title: "Require explicit setup for per-user configuration"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-007, K-060]
+superseded_by: K-110
 created: 2026-11-22
 reviewed: 2026-11-26
 cites:

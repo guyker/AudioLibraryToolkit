@@ -485,7 +485,7 @@ function selectGroup(group, groupIndex, profile) {
         const companionReason = uniqueCompanionReason(detailsByPath.get(album), detailsByPath.get(keeper));
         if (gap >= profile.scoreMargin && !companionReason) {
           decisions[album] = {
-            ...decisions[album], action: "remove",
+            ...decisions[album], action: "copy",
             reasons: [`Kept album has a ${gap}-point lead (minimum ${profile.scoreMargin})`, ...decisions[album].reasons],
           };
         } else {
@@ -500,7 +500,7 @@ function selectGroup(group, groupIndex, profile) {
   const actions = Object.values(decisions).map((decision) => decision.action);
   return {
     groupIndex,
-    status: actions.includes("remove") ? actions.includes("review") ? "partially decided" : "auto-decided" : "needs review",
+    status: actions.includes("copy") ? actions.includes("review") ? "partially decided" : "auto-decided" : "needs review",
     reasons: guardReasons,
     decisions,
   };
@@ -508,7 +508,7 @@ function selectGroup(group, groupIndex, profile) {
 
 function selectionResult(results, profile) {
   const selectedAlbums = results.flatMap((result) =>
-    Object.entries(result.decisions).filter(([, decision]) => decision.action === "remove").map(([album]) => album));
+    Object.entries(result.decisions).filter(([, decision]) => decision.action === "copy").map(([album]) => album));
   return {
     profileId: profile.id,
     selectedAlbums,

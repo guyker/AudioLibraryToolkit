@@ -6,7 +6,7 @@ area: [AudioLibraryToolkit]
 status: active
 supersedes: [K-030]
 created: 2026-12-03
-reviewed: 2026-12-04
+reviewed: 2026-12-06
 cites:
   - path: AudioLibraryToolkit/src/conversion/FolderConvert.cpp
     symbol: FolderConvert.ExecuteConversion
@@ -44,6 +44,6 @@ different-setting runs.
 journal and lock only in the per-user directory was rejected: the proof would be detached from the output, and
 another user or machine could not see that a marker is owned. Files loose in the output library folder would be
 mistaken for library content; the reserved marker directory is already excluded from planning and removed on
-completion. Inside the source library they would break the read-only rule (K-083). Resuming mid-file was rejected:
+completion. Inside the source library they would break the read-only rule (K-109). Resuming mid-file was rejected:
 encoders cannot checkpoint, so the active item is redone instead. Inferring progress only from existing output files
 was rejected because it cannot distinguish a verified install from a truncated or different-setting file.

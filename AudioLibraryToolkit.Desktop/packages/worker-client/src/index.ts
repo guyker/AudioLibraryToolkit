@@ -6,28 +6,29 @@ export const WORKER_PROTOCOL_VERSION = 1;
 
 export type WorkerOperation =
   | "convert"
-  | "scan"
   | "duplicates"
-  | "databaseImport"
+  | "catalog"
   | "repair";
 
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
   "checkConfigurationUpgrade" | "migrateConfiguration" |
-  "listUnfinishedWork" | "listCatalogs" | "removeCatalog" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
+  "listUnfinishedWork" | "listCatalogs" | "resume" | "dismissUnfinishedWork" | "retryFailedItems";
 
 /** Where a requested pause stops: after the current album (default) or after the files already running. */
 export type PauseScope = "album" | "item";
 
 /** Workers advertising this feature accept pause control lines and report `paused` completions. */
 export const PAUSE_FEATURE = "operation.pause.v1";
+/** Workers advertising this feature honor catalog optional-group overrides. */
+export const CATALOG_GROUP_OVERRIDES_FEATURE = "catalog.group-overrides.v1";
 /** Workers advertising this feature support the unfinished-work operations. */
 export const JOBS_FEATURE = "jobs.resume.v1";
 
 /** One `listUnfinishedWork` record (a JSON line of the output text). */
 export interface UnfinishedWork {
   jobId: string;
-  operation: "convert" | "repair" | "scan" | string;
+  operation: "convert" | "repair" | "catalog" | string;
   /** `paused`, `interrupted` (abnormal stop), `failed`, `failed-items`, `running` or `stale`. */
   status: string;
   state: string;
@@ -68,11 +69,11 @@ export function parseUnfinishedWork(text: string): UnfinishedWork[] {
 
 export interface CatalogCollection {
   name: string;
+  libraryId: string;
   sourcePath: string;
   catalogPath: string;
-  status: "ready" | "scanning" | "invalid" | "legacy" | "not-scanned" | "orphan" | "source-missing";
+  status: "ready" | "invalid" | "not-scanned" | "source-missing";
   reason: string;
-  scanId: string;
   contentKey: string;
   active: boolean;
   albumCount: number;
@@ -82,52 +83,29 @@ export interface CatalogCollection {
 /** Parses `listCatalogs` output; lines that are not records are ignored. */
 export function parseCatalogInventory(text: string): CatalogCollection[] {
   const records: CatalogCollection[] = [];
-  const statuses = new Set<CatalogCollection["status"]>([
-    "ready", "scanning", "invalid", "legacy", "not-scanned", "orphan", "source-missing",
-  ]);
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim().startsWith("{")) continue;
     try {
       const value = JSON.parse(line) as unknown;
       if (!isObject(value) || typeof value.name !== "string" ||
+          typeof value.libraryId !== "string" || !value.libraryId.trim() ||
           typeof value.sourcePath !== "string" || typeof value.catalogPath !== "string" ||
-          typeof value.status !== "string" || !statuses.has(value.status as CatalogCollection["status"]) ||
-          typeof value.reason !== "string" || typeof value.scanId !== "string" ||
+          (value.status !== "ready" && value.status !== "invalid" &&
+            value.status !== "not-scanned" && value.status !== "source-missing") ||
+          typeof value.reason !== "string" ||
           typeof value.contentKey !== "string" || typeof value.active !== "boolean" ||
-          typeof value.albumCount !== "number" || !Number.isSafeInteger(value.albumCount) ||
-          typeof value.trackCount !== "number" || !Number.isSafeInteger(value.trackCount)) {
+          (value.status === "ready" && !value.contentKey) ||
+          typeof value.albumCount !== "number" || !Number.isSafeInteger(value.albumCount) || value.albumCount < 0 ||
+          typeof value.trackCount !== "number" || !Number.isSafeInteger(value.trackCount) || value.trackCount < 0) {
         continue;
       }
-      records.push(value as unknown as CatalogCollection);
+      const { name, libraryId, sourcePath, catalogPath, status, reason, contentKey, active, albumCount, trackCount } = value;
+      records.push({ name, libraryId, sourcePath, catalogPath, status, reason, contentKey, active, albumCount, trackCount });
     } catch {
       // Output may contain non-record text.
     }
   }
   return records;
-}
-
-/** The single `removeCatalog` result record. */
-export interface CatalogRemoval {
-  catalogPath: string;
-  removed: boolean;
-  reason: string;
-}
-
-/** Parses `removeCatalog` output; returns undefined when no valid record is present. */
-export function parseCatalogRemoval(text: string): CatalogRemoval | undefined {
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim().startsWith("{")) continue;
-    try {
-      const value = JSON.parse(line) as unknown;
-      if (isObject(value) && typeof value.catalogPath === "string" && typeof value.removed === "boolean" &&
-          typeof value.reason === "string") {
-        return { catalogPath: value.catalogPath, removed: value.removed, reason: value.reason };
-      }
-    } catch {
-      // Output may contain non-record text.
-    }
-  }
-  return undefined;
 }
 
 export type TagIssueKind =
@@ -202,9 +180,8 @@ export interface DuplicateReviewGroup {
 
 export interface DuplicateReportCollection {
   catalogPath: string;
-  /** Scanned source library root; null when the catalog does not record it. */
-  sourcePath: string | null;
-  jsonFiles: number;
+  sourcePath: string;
+  libraryId: string;
   albums: number;
   tracks: number;
   albumsInGroups: number;
@@ -227,8 +204,9 @@ export interface DuplicateReport {
 export interface WorkerOperationParameters {
   inputPath?: string;
   libraryPath?: string;
-  jsonDirectory?: string;
-  jsonDirectories?: string[];
+  libraryIds?: string[];
+  shared?: boolean;
+  exportJson?: boolean;
   outputDirectory?: string;
   configPath?: string;
   target?: "flac" | "mp3" | "opus" | "aac";
@@ -254,7 +232,8 @@ export interface WorkerOperationParameters {
   noMetadataSidecar?: boolean;
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;
   fullRescan?: boolean;
-  tier?: "catalog" | "integrity" | "analysis";
+  profile?: "standard" | "verify" | "analyze";
+  groupOverrides?: Partial<Record<"rawTags" | "findings" | "integrity" | "signal", boolean>>;
   archiveFlacMetadata?: boolean;
   dryRun?: boolean;
   removeId3v1?: boolean;
@@ -263,8 +242,8 @@ export interface WorkerOperationParameters {
   openFolders?: boolean;
   reportPath?: string;
   duplicateQuarantinePaths?: string[];
-  /** "move" removes the selected albums from the source library after a verified copy. */
-  duplicateSelectionAction?: "copy" | "move";
+  /** Desktop duplicate review only copies explicitly selected albums; it never removes source albums. */
+  duplicateSelectionAction?: "copy";
   configRevision?: string;
   configurationPatch?: string;
   /** Unfinished-work operations: the job to resume, dismiss or retry. */
@@ -620,6 +599,14 @@ export class WorkerClient {
             if (!event.capabilities.includes(request.operation)) {
               throw new WorkerClientError(
                 `Backend does not advertise support for operation "${request.operation}".`,
+                stderr,
+              );
+            }
+            const groupOverrides = request.operation === "catalog" ? request.parameters.groupOverrides : undefined;
+            if (groupOverrides && Object.keys(groupOverrides).length > 0 &&
+                !(event.features ?? []).includes(CATALOG_GROUP_OVERRIDES_FEATURE)) {
+              throw new WorkerClientError(
+                "Backend does not advertise support for catalog extraction-group overrides.",
                 stderr,
               );
             }

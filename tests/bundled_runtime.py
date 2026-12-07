@@ -125,13 +125,14 @@ class BundleTests(unittest.TestCase):
     def test_menu_uses_bundle_without_path(self):
         self.config.write_text(json.dumps({
             "OutDirectory": str(self.output), "MediaDirectoryList": [{
-                "isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+                "isActive": True, "mediaPath": str(self.source), "mediaName": "Library",
+                "LibraryId": "c0a80123-4567-489a-bcde-123456789abc"}]
         }), encoding="utf-8")
         config_home = Path(self.env["LOCALAPPDATA"] if os.name == "nt" else self.env["XDG_CONFIG_HOME"])
-        user_config = config_home / "AudioLibraryToolkit" / "config.json"
+        user_config = config_home / "AudioLibraryToolkit" / "v1" / "config.json"
         user_config.parent.mkdir(parents=True)
         shutil.copy2(self.config, user_config)
-        result = run(self.application, input="1\nRUN\n", cwd=self.work, env=self.env)
+        result = run(self.application, input="1\n1\n\nRUN\n", cwd=self.work, env=self.env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("FFmpeg encoder (bundled)", result.stdout)
         self.assertTrue(list(self.output.rglob("*.flac")))

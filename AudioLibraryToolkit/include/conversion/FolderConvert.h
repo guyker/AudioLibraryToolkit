@@ -36,6 +36,17 @@ struct PlannedFileConversion {
     std::optional<CueSegment> segment{};
     // FLAC output: the album cue sheet embedded as the CUESHEET tag of this whole-image file.
     fs::path embeddedCue{};
+    fs::path associatedSource{};
+    std::optional<ConversionFileSnapshot> sourceSnapshot{};
+    std::optional<ConversionFileSnapshot> associatedSourceSnapshot{};
+};
+
+struct ConversionAuditFile {
+    PlannedFileConversion file;
+    std::string kind;
+    std::string status;
+    std::optional<ConversionFileSnapshot> sourceSnapshot{};
+    std::optional<ConversionFileSnapshot> outputSnapshot{};
 };
 
 // A generated per-folder playlist; file.source is the album source folder.
@@ -76,8 +87,10 @@ struct FolderConversionPlan {
     LossySourcePolicy lossySources{ LossySourcePolicy::Skip };
     ReplayGainMode replayGain{ ReplayGainMode::Off };
     ConversionOptions options;
+    std::string profileFingerprint;
     std::vector<PlannedFileConversion> audio;
     std::vector<PlannedFileConversion> companions;
+    std::vector<ConversionAuditFile> auditOnlyFiles;
     std::vector<PlannedPlaylist> playlistFiles;
     std::vector<fs::path> upToDatePlaylists;
     std::vector<fs::path> directories;
@@ -88,6 +101,9 @@ struct FolderConversionPlan {
     // Update mode: sources whose destinations are already up to date and are not rewritten.
     std::vector<fs::path> upToDateAudio;
     std::vector<fs::path> upToDateCompanions;
+    std::vector<fs::path> unverifiedOutputs;
+    std::vector<fs::path> profileMismatches;
+    std::vector<fs::path> orphanOutputs;
     std::vector<fs::path> existingTargets;
     std::vector<fs::path> collisions;
     std::vector<TagIssueFile> tagIssueFiles;

@@ -3,41 +3,35 @@ interface AlbumGroup {
 }
 
 export function duplicateFindParameters(input: {
-  catalogDirectory: string;
-  catalogDirectories?: readonly string[];
+  libraryIds: readonly string[];
   reportPath?: unknown;
   openFolders?: unknown;
-}): { jsonDirectory?: string; jsonDirectories?: string[]; openFolders: boolean; reportPath?: string };
+}): { libraryIds: string[]; openFolders: boolean; reportPath?: string };
 
-export function duplicateMoveParameters(input: {
-  catalogDirectory: string;
-  catalogDirectories?: readonly string[];
+export function duplicateCopyParameters(input: {
+  libraryIds: readonly string[];
   outputDirectory: string;
   configuredOutputDirectory: string;
   albumPaths: readonly string[];
 }): {
-  jsonDirectory?: string;
-  jsonDirectories?: string[];
+  libraryIds: string[];
   outputDirectory?: string;
   duplicateQuarantinePaths: string[];
-  duplicateSelectionAction: "move";
+  duplicateSelectionAction: "copy";
 };
 
-export function removedDuplicatesFolder(outputDirectory: string): string;
+export function duplicateReviewFolder(outputDirectory: string): string;
 
 type AlbumPaths = readonly string[] | ReadonlySet<string>;
 
 export function selectedAlbumsInGroup(
   group: AlbumGroup,
   selected: AlbumPaths,
-  moved: AlbumPaths,
 ): string[];
 
 export function canSelectAlbum(
   group: AlbumGroup,
   album: string,
-  selected: AlbumPaths,
-  moved: AlbumPaths,
 ): boolean;
 
 export function toggleAlbumSelection(
@@ -45,5 +39,4 @@ export function toggleAlbumSelection(
   group: AlbumGroup,
   album: string,
   checked: boolean,
-  moved: AlbumPaths,
 ): string[];

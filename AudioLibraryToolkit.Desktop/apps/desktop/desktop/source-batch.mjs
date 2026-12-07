@@ -2,10 +2,10 @@ import path from "node:path";
 
 export function sourceBatchPaths(request) {
   if (request.inputPaths === undefined) return null;
-  if (!["convert", "scan"].includes(request.operation) || !Array.isArray(request.inputPaths) ||
+  if (!["convert", "catalog"].includes(request.operation) || !Array.isArray(request.inputPaths) ||
       request.inputPaths.length === 0 || request.inputPaths.some((input) =>
         typeof input !== "string" || !input.trim() || !path.isAbsolute(input))) {
-    throw new TypeError("Source batches require conversion or scan and absolute source paths.");
+    throw new TypeError("Source batches require conversion or cataloging and absolute source paths.");
   }
   return [...request.inputPaths];
 }

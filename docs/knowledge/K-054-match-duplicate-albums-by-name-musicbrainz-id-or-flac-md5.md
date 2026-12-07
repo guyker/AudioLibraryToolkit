@@ -3,8 +3,9 @@ id: K-054
 kind: decision
 title: "Match duplicate albums by name, MusicBrainz ID or FLAC MD5, with duration-tolerant track pairing"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-046]
+superseded_by: K-119
 created: 2026-11-19
 reviewed: 2026-11-24
 cites:

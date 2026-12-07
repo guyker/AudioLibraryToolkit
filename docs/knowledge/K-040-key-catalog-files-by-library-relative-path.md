@@ -3,8 +3,9 @@ id: K-040
 kind: decision
 title: "Key catalog files by library-relative path"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-039]
+superseded_by: K-113
 created: 2026-11-16
 reviewed: 2026-11-24
 cites:

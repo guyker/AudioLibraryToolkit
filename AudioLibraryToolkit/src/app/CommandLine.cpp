@@ -1,6 +1,7 @@
 #include "CommandLine.h"
 #include "RepairRules.h"
 #include "RunLogging.h"
+#include "CatalogExtractionSelection.h"
 
 #include <CLI/CLI.hpp>
 
@@ -110,7 +111,8 @@ const std::string kConfigurationHelp =
     "Configuration keys (CLI input and output paths override the configured paths):\n"
     "  Version (string): configuration template revision, managed by migration; --version reports the executable version.\n"
     "  OutDirectory (path): required output root unless --output-dir is supplied.\n"
-    "  DatabaseFileName (string, default all_albums.db): legacy value; db import uses a library-named database.\n"
+    "  Catalog.DatabasePath (string, default empty): shared SQLite catalog path; empty selects per-user storage.\n"
+    "  Catalog.StorageKind (string, default auto): refuse network or unclassified catalog storage.\n"
     "  Settings are grouped under Library, Scan, Conversion, Repair, Duplicates, Performance, Logging and Tools.\n"
     "  The property names below belong to their functional group; legacy flat files are still accepted.\n"
     "  Tools.FFmpeg.Executable (default bundled): bundled encoder or an absolute external executable; no PATH lookup.\n"
@@ -132,17 +134,17 @@ const std::string kConfigurationHelp =
     "  Paths, mapping, format identity, metadata preservation, safety and progress remain application-owned.\n"
     "  MediaDirectoryList (array): legacy menu libraries; subcommands use positional input paths instead.\n"
     "    isActive (bool, default true), mediaPath (path), mediaName (string, defaults to the path's folder name): legacy menu properties.\n"
-    "  MetadataSidecars.Format (binary|json, default binary): original FLAC metadata archive written next to converted audio as .flac-metadata or readable .flac-metadata.json.\n"
+    "  MetadataSidecars.Format (binary|json, default binary): original FLAC metadata sidecar written next to converted audio as .flac-metadata or readable .flac-metadata.json.\n"
     "  MetadataSidecars.ConvertToFlac / ConvertToMp3 / ConvertToOpus / ConvertToAac (disabled|optional|required, default disabled): sidecar policy per conversion target; optional runs may turn sidecars off (menu prompt or --no-metadata-sidecar), required runs reject that request. Without a sidecar, metadata the output cannot carry stops the conversion.\n"
     "  RepairCategories: metadata (default fix) and integrity (default off) accept off|detect|fix; container and decode accept off|detect (default off). Repair mode options override individual configured categories for one run.\n"
     "  LogLevel (integer 0-6, default 1): detailed session-log threshold (trace, debug, info, warn, err, critical, off); console output remains concise.\n"
     "  UseAsyncMetadataReads (bool, default true): parallel TagLib metadata reads while scanning; legacy UseAsyncFFmpegCalls is also accepted.\n"
     "  Incremental (bool, default true): reuse metadata records when path, size and modification time are unchanged.\n"
-    "  ScanFlacMetadataArchives (bool, default false): write byte-exact native FLAC metadata archives during scans; scan flags can override it.\n"
+    "  ScanFlacMetadataArchives (bool, default false): write byte-exact native FLAC metadata archives during cataloging; --store archive enables the sink for one run.\n"
     "  CatalogExtensions (array, default [.flac,.mp3]): accepted scan extensions; TagLib supports additional formats when explicitly enabled.\n"
     "  MetadataScanMaxThreads (integer >=0, default 0): per-album metadata worker cap; 0 uses hardware concurrency (fallback 4).\n"
     "  UseFFmpegLibraryAPI (deprecated): ignored; metadata re-probes always use FFmpeg libraries.\n"
-    "  ScanTier (catalog|integrity|analysis, default catalog): default metadata scan depth; scan --tier overrides it.\n"
+    "  ScanTier (catalog|integrity|analysis, default catalog): default metadata scan depth; catalog --profile selects standard, verify, or analyze for one run.\n"
     "  TagIssueResolution (ask|auto, default ask): FLAC-to-MP3 tag issues with several possible fixes; ask prompts in the menu before RUN and makes CLI convert stop before writing, auto applies the recommended fix.\n"
     "  ParallelJobs (integer 0-16, default 0): concurrent audio encodes during conversion; 0 uses hardware threads, at most 8; convert --jobs overrides it.\n"
     "  ContinueOnError (bool, default false): record a failed file and convert the rest instead of stopping; convert --continue-on-error/--stop-on-error override it.\n"
@@ -184,7 +186,7 @@ std::string command_footer(const std::string& details, const std::string& exampl
 int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& options)
 {
     CLI::App app(
-        "Catalog audio libraries, compare duplicate albums, import metadata, and convert audio.");
+        "Catalog audio libraries, compare duplicate albums, and convert audio.");
     app.set_help_flag("-h,--help", "Show this help and exit.");
     app.set_version_flag("--version", kVersion);
     app.require_subcommand(0, 1);
@@ -194,9 +196,9 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "Commands:\n"
         "  convert <input-dir>   Convert supported audio into a separate output tree.\n"
         "  repair <input-dir>    Inspect FLAC/MP3 and write verified repairs to a separate output tree.\n"
-        "  scan <library-dir>    Create split JSON metadata files for a library.\n"
-        "  duplicates <json-dir> [<json-dir> ...] Find duplicate albums from JSON files.\n"
-        "  db import <json-dir>  Import JSON metadata into SQLite.\n\n"
+        "  catalog <library...>  Extract audio metadata into the shared SQLite catalog.\n"
+        "  duplicates --library-id <id> [--library-id <id> ...] Find duplicate albums from the shared SQLite catalog.\n"
+        "\n"
         "Run a command with --help for its inputs, outputs, applicable settings, and examples.\n\n"
         "Configuration keys:\n" + kConfigurationHelp);
 
@@ -231,8 +233,14 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     auto* overwriteFlag = convert->add_flag("--overwrite", options.overwrite,
         "Replace existing destination files only after each conversion succeeds.");
     convert->add_flag("--update", options.conversion.updateExisting,
-        "Incremental run into an existing output: keep destinations not older than their source, convert new or changed files and replace outdated ones.")
+        "Incremental run using the conversion manifest, keep verified current destinations and replace changed ones.")
         ->excludes(overwriteFlag);
+    convert->add_option_function<std::string>("--unverified-output", [&options](const std::string& value) {
+        if (!ParseUpdateUnverifiedOutputPolicy(value, options.conversion.updateUnverifiedOutputPolicy)) {
+            throw CLI::ValidationError("--unverified-output", "expected rebuild or keep");
+        }
+    }, "Update mode only: explicitly rebuild or keep existing destinations that have no trusted conversion manifest.")
+        ->check(CLI::IsMember({ "rebuild", "keep" }));
     convert->add_option("--jobs", options.conversion.jobs,
         "Parallel audio encodes for this run: 0 automatic (up to 8) or 1-16. Defaults to ParallelJobs.")
         ->check(CLI::Range(0, 16));
@@ -280,7 +288,7 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         ->multi_option_policy(CLI::MultiOptionPolicy::TakeAll);
     add_config_option(convert, options);
     convert->footer(command_footer(
-        "FLAC output: by default supported inputs become 16-bit/44.1 kHz FLAC with triangular dithering and mapped tags/pictures; Tools.FFmpeg.Flac (or --flac-set for one run) selects the sample-rate, bit-depth and channel policies, encoder settings and the other FLAC options. Every other regular file in a written folder, including unsupported audio, is copied unchanged, as are folders without audio. A folder subtree containing audio but nothing to convert is skipped and listed in conversion-audit.json; a library without conversions writes only that report. Directory links and unsupported filesystem entries fail instead of being silently omitted. Native FLAC inputs also retain original metadata in .flac.flac-metadata (binary) or .flac.flac-metadata.json sidecars, per MetadataSidecars; source technical fields do not describe the converted audio. MP3 output: FLAC and other lossless inputs (PCM, ALAC, APE, WavPack, TTA, DSD); lossy inputs follow --lossy-sources/LossySources (skip by default). libmp3lame VBR quality 0 by default, ID3v2.4 tags/artwork, an original FLAC metadata sidecar for FLAC inputs (per MetadataSidecars) and unchanged non-audio companion files. MP3 retains 44.1/48 kHz; other accepted rates become 48 kHz. Multichannel MP3 requires --downmix-to-stereo. Converted audio requires verified source depth >=16 and rate >=44100 Hz. Paths are preserved under a separate output directory; sources are never replaced. Existing destinations fail unless --overwrite (replace all) or --update (keep up-to-date files, replace outdated ones) is supplied. By default the run stops at the first failed file and keeps completed outputs; --continue-on-error records failures in conversion-audit.json and converts the rest. Audio files are encoded in parallel (--jobs, ParallelJobs). --playlists writes a UTF-8 <folder>.m3u8 of the converted tracks in each output folder. --replaygain track|album writes ReplayGain 2.0 tags to converted MP3s; --update does not retag up-to-date files (use --overwrite).",
+        "FLAC output: by default supported inputs become 16-bit/44.1 kHz FLAC with triangular dithering and mapped tags/pictures; Tools.FFmpeg.Flac (or --flac-set for one run) selects the sample-rate, bit-depth and channel policies, encoder settings and the other FLAC options. Every other regular file in a written folder, including unsupported audio, is copied unchanged, as are folders without audio. A folder subtree containing audio but nothing to convert is skipped and listed in conversion-audit.json; a library without conversions writes only that report. Directory links and unsupported filesystem entries fail instead of being silently omitted. Native FLAC inputs also retain original metadata in .flac.flac-metadata (binary) or .flac.flac-metadata.json sidecars, per MetadataSidecars; source technical fields do not describe the converted audio. MP3 output: FLAC and other lossless inputs (PCM, ALAC, APE, WavPack, TTA, DSD); lossy inputs follow --lossy-sources/LossySources (skip by default). libmp3lame VBR quality 0 by default, ID3v2.4 tags/artwork, an original FLAC metadata sidecar for FLAC inputs (per MetadataSidecars) and unchanged non-audio companion files. MP3 retains 44.1/48 kHz; other accepted rates become 48 kHz. Multichannel MP3 requires --downmix-to-stereo. Converted audio requires verified source depth >=16 and rate >=44100 Hz. Paths are preserved under a separate output directory; sources are never replaced. Existing destinations fail unless --overwrite (replace all) or --update (trust the completed manifest, keep verified current outputs and rebuild stale ones) is supplied. For unverified existing outputs, --update requires --unverified-output rebuild|keep; orphan outputs are reported and never deleted. By default the run stops at the first failed file and keeps completed outputs; --continue-on-error records failures in conversion-audit.json and converts the rest. Audio files are encoded in parallel (--jobs, ParallelJobs). --playlists writes a UTF-8 <folder>.m3u8 of the converted tracks in each output folder. --replaygain track|album writes ReplayGain 2.0 tags to converted MP3s; --update does not retag up-to-date files (use --overwrite).",
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\"\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --output-dir \"E:\\Converted\" --update --jobs 4 --continue-on-error\n"
         "  AudioLibraryToolkit convert \"D:\\Music\" --preset portable-mp3 --output-dir \"E:\\Converted\"\n"
@@ -289,6 +297,10 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         ParseAudioTarget(targetFormat, options.conversion.target);
         options.conversion.targetSpecified = target->count() > 0;
         options.action = CommandAction::Convert;
+        if (options.conversion.updateUnverifiedOutputPolicy != UpdateUnverifiedOutputPolicy::Unspecified &&
+            !options.conversion.updateExisting) {
+            throw CLI::ValidationError("--unverified-output requires --update");
+        }
         if (flacSet->count()) {
             if (options.conversion.target != AudioTarget::Flac) {
                 throw CLI::ValidationError("--flac-set requires FLAC output (omit --to or use --to flac)");
@@ -375,85 +387,91 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
             std::ranges::none_of(options.repairCategories.modes, [](const auto& mode) { return mode.has_value(); });
     });
 
-    auto* scan = app.add_subcommand("scan", "Scan a library and write split JSON metadata files.");
-    scan->add_option("library-dir", options.inputPath, "Audio library directory to scan.")
-        ->required()
-        ->check([](const std::string& value) {
-            return value.empty() ? "library directory must not be empty" : std::string{};
-        });
-    scan->add_option("--output-dir", options.outputDirectory,
-        "Base output root: <root>/catalog-json/<library-name>. Defaults to config OutDirectory.")
+    auto* catalog = app.add_subcommand("catalog", "Catalog audio libraries in shared SQLite.");
+    catalog->add_option("libraries", options.catalogLibraries, "Configured library IDs or source directories.")
+        ->required()->expected(1, -1);
+    catalog->add_option("--output-dir", options.outputDirectory, "Base directory for run reports and optional exports.")
         ->check([](const std::string& value) {
             return isBlankPath(value) ? "output directory must not be blank" : std::string{};
         })
         ->each([&options](const std::string&) { options.outputDirectorySpecified = true; });
-    scan->add_flag("--full-rescan", options.fullRescan,
-        "Ignore cached JSON metadata and reread every audio file.");
-    auto* archiveMetadata = scan->add_flag("--archive-flac-metadata", options.archiveFlacMetadata,
-        "Write verified byte-exact native FLAC metadata archives for this scan.");
-    auto* noArchiveMetadata = scan->add_flag("--no-archive-flac-metadata", options.noArchiveFlacMetadata,
-        "Do not write FLAC metadata archives for this scan.");
-    archiveMetadata->excludes(noArchiveMetadata);
-    scan->add_option("--tier", options.scanTier,
-        "Override configured scan tier: catalog, integrity, or analysis.")
-        ->check(CLI::IsMember({ "catalog", "integrity", "analysis" }))
+    catalog->add_option("--profile", options.scanTier, "Extraction profile: standard, verify, or analyze.")
+        ->check(CLI::IsMember({ "standard", "verify", "analyze" }))
         ->each([&options](const std::string&) { options.scanTierSpecified = true; });
-    add_config_option(scan, options);
-    scan->footer(command_footer(
-        "Inputs: one audio library directory. Output: <output-dir>/catalog-json/<library-name>/media_out_<library-name>_<part>.json and scan-manifest.json. Unchanged files reuse prior metadata when Incremental is enabled; --full-rescan forces rereads. --tier selects catalog, integrity, or analysis processing. Native FLAC metadata archives are optional and disabled by default; the archive flags override ScanFlacMetadataArchives. A completed scan replaces generated JSON and retires previous manifest-owned archives only after the new set is ready.",
-        "  AudioLibraryToolkit scan \"D:\\Music\"\n"
-        "  AudioLibraryToolkit scan \"D:\\Music\" --output-dir \"E:\\Catalog\""));
-    scan->callback([&options] { options.action = CommandAction::Scan; });
-
-    auto* duplicates = app.add_subcommand("duplicates", "Find duplicate albums using JSON metadata.");
-    duplicates->add_option("json-dirs", options.duplicateJsonDirectories,
-        "One or more directories containing generated album JSON files.")
-        ->required()
-        ->expected(1, -1)
-        ->check([](const std::string& value) {
-            return value.empty() ? "JSON directory must not be empty" : std::string{};
+    const auto optionalGroupNames = CLI::IsMember({ "raw-tags", "findings", "integrity", "signal" });
+    catalog->add_option("--include-group", options.catalogGroupsToInclude,
+        "Include an optional extraction group (repeatable): raw-tags, findings, integrity, signal.")
+        ->check(optionalGroupNames);
+    catalog->add_option("--exclude-group", options.catalogGroupsToExclude,
+        "Exclude an optional extraction group (repeatable): raw-tags, findings, integrity, signal.")
+        ->check(optionalGroupNames);
+    catalog->add_option("--store", "Optional export sinks: json, archive, or json,archive.")
+        ->check(CLI::IsMember({ "json", "archive", "json,archive", "archive,json" }))
+        ->expected(1)
+        ->each([&options](const std::string& value) {
+            options.exportCatalogJson = options.exportCatalogJson || value.find("json") != std::string::npos;
+            options.archiveFlacMetadata = options.archiveFlacMetadata || value.find("archive") != std::string::npos;
         });
+    catalog->add_flag("--full-rescan", options.fullRescan, "Reread audio instead of reusing committed records.");
+    catalog->add_flag("--allow-mass-removal", options.allowMassRemoval, "Authorize catalog reconciliation above the safety threshold.");
+    add_config_option(catalog, options);
+    catalog->callback([&options] {
+        options.action = CommandAction::Catalog;
+        if (options.scanTierSpecified) {
+            options.scanTier = options.scanTier == "verify" ? "integrity" :
+                options.scanTier == "analyze" ? "analysis" : "catalog";
+        }
+        const auto groupKey = [](const std::string& name) -> std::string {
+            return name == "raw-tags" ? "rawTags" : name;
+        };
+        const auto applyGroups = [&](const std::vector<std::string>& groups, bool enabled) {
+            for (const auto& name : groups) {
+                const auto key = groupKey(name);
+                if (!options.catalogGroupOverrides.emplace(key, enabled).second) {
+                    throw CLI::ValidationError("catalog",
+                        "A catalog extraction group cannot be selected more than once or both included and excluded.");
+                }
+            }
+        };
+        applyGroups(options.catalogGroupsToInclude, true);
+        applyGroups(options.catalogGroupsToExclude, false);
+        CatalogExtractionSelection selection;
+        std::string error;
+        if (!CatalogExtractionSelection::FromProfile(options.scanTier,
+                options.catalogGroupOverrides, selection, error)) {
+            throw CLI::ValidationError("catalog", error);
+        }
+    });
+
+    auto* catalogs = app.add_subcommand("catalogs", "List library IDs and their committed SQLite catalog state.");
+    add_config_option(catalogs, options);
+    catalogs->callback([&options] {
+        options.action = CommandAction::ListCatalogs;
+    });
+
+    auto* duplicates = app.add_subcommand("duplicates", "Find duplicate albums in a committed catalog.");
+    auto* duplicateIds = duplicates->add_option("--library-id", options.duplicateLibraryIds,
+        "Select a committed catalog library ID; repeat to select multiple libraries.")
+        ->expected(1, -1);
     duplicates->add_flag("--open", options.openDuplicateFolders,
         "Open matching album folders in the operating system's file manager; by default only report matches.");
     duplicates->add_option("--report", options.reportPath,
         "Write a JSON report of duplicate groups to this new file (refuses to overwrite).");
     add_config_option(duplicates, options);
     duplicates->footer(command_footer(
-        "Inputs: one or more directories containing generated album JSON files. Duplicate groups are printed without prompting. Use --open to launch matching folders in the operating system's file manager and --report to save a JSON report.",
-        "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\"\n"
-        "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\" \"E:\\Catalog\\catalog-json\\More Music\"\n"
-        "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\" --open\n"
-        "  AudioLibraryToolkit duplicates \"E:\\Catalog\\catalog-json\\Music\" --report \"E:\\Reports\\duplicates.json\""));
+        "Use catalogs to list library IDs. Duplicate groups are printed without prompting. Use --open to launch matching folders in the operating system's file manager and --report to save a JSON report.",
+        "  AudioLibraryToolkit duplicates --library-id <id> --library-id <other-id>\n"
+        "  AudioLibraryToolkit duplicates --library-id <id> --open\n"
+        "  AudioLibraryToolkit duplicates --library-id <id> --report \"E:\\Reports\\duplicates.json\""));
     duplicates->callback([&options] {
-        options.action = CommandAction::Duplicates;
-        if (!options.duplicateJsonDirectories.empty()) {
-            options.inputPath = options.duplicateJsonDirectories.front();
+        if (options.duplicateLibraryIds.empty()) {
+            throw CLI::ValidationError("duplicates", "Select at least one committed catalog library ID.");
         }
+        options.action = CommandAction::Duplicates;
     });
 
-    auto* database = app.add_subcommand("db", "Database operations.");
-    database->require_subcommand(1, 1);
-    auto* databaseImport = database->add_subcommand("import", "Import generated JSON metadata into SQLite.");
-    databaseImport->add_option("json-dir", options.inputPath, "Directory containing generated album JSON files.")
-        ->required()
-        ->check([](const std::string& value) {
-            return value.empty() ? "JSON directory must not be empty" : std::string{};
-        });
-    databaseImport->add_option("--output-dir", options.outputDirectory,
-        "Base output root: <root>/catalog-sqlite/<library-name>/catalog-v2.sqlite. Defaults to config OutDirectory.")
-        ->check([](const std::string& value) {
-            return isBlankPath(value) ? "output directory must not be blank" : std::string{};
-        })
-        ->each([&options](const std::string&) { options.outputDirectorySpecified = true; });
-    add_config_option(databaseImport, options);
-    databaseImport->footer(command_footer(
-        "Inputs: schema-v2 catalog JSON files. Output: <output-dir>/catalog-sqlite/<library-name>/catalog-v2.sqlite. Import is transactional; old-format databases and outputs at previous locations are left untouched.",
-        "  AudioLibraryToolkit db import \"E:\\Catalog\\catalog-json\\Music\"\n"
-        "  AudioLibraryToolkit db import \"E:\\Catalog\\catalog-json\\Music\" --output-dir \"E:\\Databases\""));
-    databaseImport->callback([&options] { options.action = CommandAction::DatabaseImport; });
-
     auto* resume = app.add_subcommand("resume",
-        "Resume a paused or interrupted convert, repair or scan job from where it stopped.");
+        "Resume a paused or interrupted convert, catalog or repair job from where it stopped.");
     resume->add_option("job-id", options.jobId, "Job id shown by 'jobs list' or the startup notice.")->required();
     resume->add_option("--jobs", options.resumeJobs, "Override parallel workers for this session (convert 0-16, repair 1-16).")
         ->check(CLI::Range(0, 16));

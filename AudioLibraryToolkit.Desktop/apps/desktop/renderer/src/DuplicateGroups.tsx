@@ -3,7 +3,7 @@ import type {
   DuplicateAlbumDetails, DuplicateReport, DuplicateReviewGroup, DuplicateTrackDetails,
 } from "@audio-library/worker-client";
 import type { DuplicateAlbumDecision, DuplicateAutoSelection, DuplicateSelectionProfile } from "./duplicateAutoSelect.mjs";
-import { canSelectAlbum, removedDuplicatesFolder, selectedAlbumsInGroup } from "./duplicateReview.mjs";
+import { canSelectAlbum, duplicateReviewFolder, selectedAlbumsInGroup } from "./duplicateReview.mjs";
 import { DuplicateIcon } from "./DuplicateIcon";
 import { HelpTip } from "./HelpTip";
 import {
@@ -15,7 +15,7 @@ interface Props {
   report: DuplicateReport;
   initiallyExpanded?: boolean;
   selected: string[];
-  moved: string[];
+  copied: string[];
   autoSelected: string[];
   manuallyChanged: string[];
   selection: DuplicateAutoSelection | null;
@@ -26,7 +26,7 @@ interface Props {
   onSelect(group: DuplicateReviewGroup, album: string, checked: boolean): void;
   onOpen(albums: string[]): Promise<void>;
   reportAvailable: boolean;
-  onMove(albums: string[], groupNumber?: number): Promise<void>;
+  onCopy(albums: string[], groupNumber?: number): Promise<void>;
   onProfileChange(profileId: string): void;
   onApplyAutoSelection(): void;
   onClearAutoSelection(): void;
@@ -35,13 +35,13 @@ interface Props {
 
 interface AlbumSets {
   selected: ReadonlySet<string>;
-  moved: ReadonlySet<string>;
+  copied: ReadonlySet<string>;
   autoSelected: ReadonlySet<string>;
   manuallyChanged: ReadonlySet<string>;
 }
 
 const directMatchHelp = "A direct match is one pair of albums the toolkit matched to each other. " +
-  "Other albums can belong to the group through a shared match. This counts pairs, not albums selected to move. " +
+  "Other albums can belong to the group through a shared match. This counts pairs, not albums selected for review. " +
   "Confidence describes the match, not the audio quality or which album to keep.";
 
 function countLabel(count: number, singular: string, plural = `${singular}s`) {
@@ -255,7 +255,7 @@ function AutoDecision({ decision }: { decision: DuplicateAlbumDecision }) {
   return (
     <details className="auto-decision">
       <summary>{decision.action === "review" ? "Why this needs review" :
-        decision.action === "keep" ? "Why the profile suggests keeping this copy" : "Why the profile suggests moving this copy"}</summary>
+        decision.action === "keep" ? "Why the profile suggests keeping this copy" : "Why the profile suggests copying this for review"}</summary>
       <div className="auto-decision-detail">
         <strong>{decision.tier}{decision.score === null ? "" : ` · metadata ${decision.metadataScore}/100`}</strong>
         <ul>{decision.reasons.map((reason, index) => <li key={`${index}-${reason}`}>{reason}</li>)}</ul>
@@ -366,8 +366,8 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
   const [expanded, setExpanded] = useState(false);
   const [compareExpanded, setCompareExpanded] = useState(false);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
-  const selected = selectedAlbumsInGroup(group, sets.selected, sets.moved);
-  const movedCount = group.albums.filter((album) => sets.moved.has(album)).length;
+  const selected = selectedAlbumsInGroup(group, sets.selected);
+  const copiedCount = group.albums.filter((album) => sets.copied.has(album)).length;
   const firstDetails = group.albumDetails?.[0];
   // A collapsed heading needs only the title, not a full inventory/quality summary for every track.
   const title = useMemo(() => firstDetails
@@ -396,42 +396,42 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
             </small>
           </span>
           <span className="duplicate-group-summary-status">
-            {movedCount > 0 ? <strong>{movedCount} moved</strong>
+            {copiedCount > 0 ? <strong>{copiedCount} copied for review</strong>
               : !decisionGroup ? <strong>Auto-selection unavailable</strong>
               : decisionGroup.status !== "auto-decided" && <strong>Needs review</strong>}
-            {autoCount > 0 && <strong className="has-selection">{autoCount} auto-selected to move</strong>}
+            {autoCount > 0 && <strong className="has-selection">{autoCount} auto-selected for review</strong>}
             {manualCount > 0 && <strong className="has-selection">{manualCount} manually selected</strong>}
-            {autoCount === 0 && <small>0 auto-selected to move</small>}
+            {autoCount === 0 && <small>0 auto-selected for review</small>}
           </span>
         </span>
       </summary>
       {expanded && (
         <div className="duplicate-group-body">
-          {!movedCount && reviewReason && <p className="comparison-warning">Needs review: {reviewReason}</p>}
-          {movedCount > 0 && <p className="comparison-warning">Some albums were moved. These details show the earlier report snapshot; scan again to refresh the catalog.</p>}
+          {!copiedCount && reviewReason && <p className="comparison-warning">Needs review: {reviewReason}</p>}
+          {copiedCount > 0 && <p className="comparison-note">{copiedCount} album(s) were copied for review. Source albums remain unchanged.</p>}
           <div className="duplicate-group-tools">
             <h4>Album editions</h4>
             <button className="quiet-button compact-button" type="button"
               disabled={!props.reportAvailable}
-              onClick={() => void props.onOpen(group.albums.filter((album) => !sets.moved.has(album)))}>
-              <DuplicateIcon name="folder" />Open remaining folders
+              onClick={() => void props.onOpen(group.albums)}>
+              <DuplicateIcon name="folder" />Open all folders
             </button>
           </div>
           <div className="duplicate-album-grid">
             {group.albums.map((album, index) => {
               const details = group.albumDetails?.find((item) => item.albumPath === album);
-              const moved = sets.moved.has(album);
+              const copied = sets.copied.has(album);
               const isSelected = sets.selected.has(album);
               const decision = decisionGroup?.decisions[album];
               const manuallyChanged = sets.manuallyChanged.has(album);
-              const selectable = canSelectAlbum(group, album, sets.selected, sets.moved);
+              const selectable = canSelectAlbum(group, album);
               const editionId = `${groupId}-${index}`;
               return (
                 <article className={`duplicate-edition${isSelected ? " is-selected" : ""}`} key={album}
                   aria-labelledby={`${editionId}-number ${editionId}-title`}>
                   <div className="duplicate-edition-head">
                     <span id={`${editionId}-number`}>Album {index + 1}</span>
-                    <button className="quiet-button compact-button" type="button" disabled={moved || !props.reportAvailable}
+                    <button className="quiet-button compact-button" type="button" disabled={!props.reportAvailable}
                       aria-describedby={`${editionId}-path`}
                       onClick={() => void props.onOpen([album])}><DuplicateIcon name="folder" />Open folder</button>
                   </div>
@@ -441,28 +441,27 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
                     <input type="checkbox" checked={isSelected} disabled={props.isRunning || !selectable}
                       aria-labelledby={`${editionId}-number ${editionId}-title ${editionId}-choice`}
                       onChange={(event) => props.onSelect(group, album, event.target.checked)} />
-                    <span id={`${editionId}-choice`}>{moved ? "Moved out of library" :
-                      isSelected ? sets.autoSelected.has(album) ? "Auto-selected to move" : "Manually selected to move"
-                      : manuallyChanged ? "Manually kept" : selectable ? "Select to move" : "Keep in library"}
-                      {!moved && !selectable && " (one copy must stay)"}</span>
+                    <span id={`${editionId}-choice`}>{copied ? "Copied for review" :
+                      isSelected ? sets.autoSelected.has(album) ? "Auto-selected for review" : "Manually selected for review"
+                      : manuallyChanged ? "Manually left for review" : selectable ? "Select for review" : "Unavailable"}</span>
                   </label>
                   {details ? <AlbumOverview details={details} /> :
                     <p className="comparison-note">No detailed snapshot in this report.</p>}
-                  {!moved && decision && <AutoDecision decision={decision} />}
+                  {decision && <AutoDecision decision={decision} />}
                 </article>
               );
             })}
           </div>
           <div className="duplicate-group-actions">
-            <span className="group-retained">{countLabel(group.albums.length - movedCount - selected.length, "album")} to keep</span>
+            <span className="group-retained">All {countLabel(group.albums.length, "source album")} remain in the library</span>
             {decisionGroup && (
-              <button className="quiet-button compact-button" type="button" disabled={props.isRunning || movedCount > 0}
+              <button className="quiet-button compact-button" type="button" disabled={props.isRunning}
                 onClick={() => props.onResetGroup(number - 1)}>Reset this group to suggestions</button>
             )}
-            <button className="quiet-button compact-button move-button" type="button"
+            <button className="quiet-button compact-button copy-button" type="button"
               disabled={props.isRunning || selected.length === 0 || !props.outputDirectory.trim()}
-              onClick={() => void props.onMove(selected, number)}>
-              <DuplicateIcon name="move" />Move {selected.length} selected in this group
+              onClick={() => void props.onCopy(selected, number)}>
+              <DuplicateIcon name="copy" />Copy {selected.length} selected for review in this group
             </button>
           </div>
           <details className="duplicate-evidence" open={evidenceExpanded}
@@ -500,10 +499,10 @@ export default function DuplicateGroups(props: Props) {
   const matchHelpId = useId();
   const sets = useMemo<AlbumSets>(() => ({
     selected: new Set(props.selected),
-    moved: new Set(props.moved),
+    copied: new Set(props.copied),
     autoSelected: new Set(props.autoSelected),
     manuallyChanged: new Set(props.manuallyChanged),
-  }), [props.selected, props.moved, props.autoSelected, props.manuallyChanged]);
+  }), [props.selected, props.copied, props.autoSelected, props.manuallyChanged]);
   // Filtered-out groups stay mounted but hidden: remounting hundreds of groups on every filter change is slow,
   // and keeping them preserves which groups the reviewer expanded.
   const visible = useMemo(() => props.report.groups.map((group, index) => {
@@ -524,7 +523,7 @@ export default function DuplicateGroups(props: Props) {
       <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary className="duplicate-review-summary">
           <h2>Duplicate groups <span>{countLabel(groupCount, "group")} / {countLabel(pairCount, "matching pair")}</span>
-            <span className="review-tally">{props.selected.length} selected to move</span></h2>
+            <span className="review-tally">{props.selected.length} selected for review</span></h2>
         </summary>
         {expanded && (
           <>
@@ -534,7 +533,7 @@ export default function DuplicateGroups(props: Props) {
                   <div className="field-heading">
                     <label htmlFor={profileId}>Selection profile</label>
                     <HelpTip id={`${profileId}-help`} label="selection profiles"
-                      text={`A profile pre-checks candidates; it never moves albums. ${profile ? `This profile requires a ${profile.scoreMargin}-point score margin. ` : ""}Weak matches, unique files and incomplete evidence stay for review. Edit the rules in Settings > Duplicate selection.`} />
+                      text={`A profile only suggests candidates for review; it never copies, moves or deletes albums. Each copy needs separate confirmation, and originals remain unchanged. ${profile ? `This profile requires a ${profile.scoreMargin}-point score margin. ` : ""}Weak matches, unique files and incomplete evidence stay for review. Edit the rules in Settings > Duplicate selection.`} />
                   </div>
                   <select id={profileId} value={props.activeProfileId} onChange={(event) => props.onProfileChange(event.target.value)}>
                     {props.profiles.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
@@ -551,7 +550,7 @@ export default function DuplicateGroups(props: Props) {
                   </button>
                 </div>
                 <p className="selection-origin" role="status">
-                  <strong>{props.autoSelected.length} auto-selected to move</strong>
+                  <strong>{props.autoSelected.length} auto-selected for review</strong>
                   {appliedProfile && <> by {appliedProfile.name}</>}.
                   {manualCount > 0 && <> {manualCount} manually selected.</>}
                   {profile && profile.id !== props.selection.profileId && <> Apply {profile.name} to update these suggestions.</>}
@@ -583,19 +582,19 @@ export default function DuplicateGroups(props: Props) {
                   ))}
                   {visibleCount === 0 && <p className="inline-message" role="status">No groups match this filter.</p>}
                 </div>
-                <div className="duplicate-move-footer">
+                <div className="duplicate-copy-footer">
                   <div>
-                    <h3>Move selected albums</h3>
-                    <p>Every move needs confirmation. At least one album stays in each group.</p>
+                    <h3>Copy selected albums for review</h3>
+                    <p>Each copy needs confirmation. Source albums are never moved or deleted.</p>
                     {filter !== "all" && <p>Selections in groups hidden by the filter are included.</p>}
                     <p>{props.outputDirectory.trim()
-                      ? <>Copies are verified in <strong>{removedDuplicatesFolder(props.outputDirectory)}</strong> before originals are removed.</>
-                      : "Set the output directory in Settings > Library & paths to store moved albums."}</p>
+                      ? <>Review copies are stored in <strong>{duplicateReviewFolder(props.outputDirectory)}</strong>.</>
+                      : "Set the output directory in Settings > Library & paths to store review copies."}</p>
                   </div>
-                  <button className="quiet-button move-button" type="button"
+                  <button className="quiet-button copy-button" type="button"
                     disabled={props.isRunning || props.selected.length === 0 || !props.outputDirectory.trim()}
-                    onClick={() => void props.onMove(props.selected)}>
-                    <DuplicateIcon name="move" />Move {props.selected.length} selected across groups
+                    onClick={() => void props.onCopy(props.selected)}>
+                    <DuplicateIcon name="copy" />Copy {props.selected.length} selected for review across groups
                   </button>
                 </div>
               </>

@@ -457,7 +457,7 @@ std::string DuplicateComparison::ConfidenceBanner(DuplicateMatcher::Confidence c
     const char* color = "";
     switch (confidence) {
     case Confidence::Exact:
-        meaning = "Every track paired by equal stored FLAC MD5 (scan-time; not byte-identical files).";
+        meaning = "Every track paired by matching recorded PCM SHA-256 or declared FLAC MD5 (scan-time; not byte-identical files).";
         color = "42";
         break;
     case Confidence::Strong:
@@ -550,7 +550,7 @@ std::string DuplicateComparison::DescribePair(std::size_t firstNumber, std::size
     if (differentMd5 || differentPcm) output << "    CAUTION: stored audio hashes differ; possible different "
         "mastering, edits or resolution. Do not treat this as identical audio.\n";
     if (evaluation.confidence == DuplicateMatcher::Confidence::Exact) {
-        output << "    Exact means all paired stored FLAC MD5s matched, NOT byte-identical files or "
+        output << "    Exact means all paired recorded PCM hashes or declared FLAC MD5s matched, NOT byte-identical files or "
             "a fresh audio verification.\n";
     }
     else output << "    Metadata/duration similarity is not proof of identical recordings.\n";

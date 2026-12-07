@@ -16,12 +16,10 @@ checks, collision handling, and output safety rules remain authoritative.
 
 | Operation | Required parameters | Optional parameters |
 |---|---|---|
-| `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
-| `scan` | `inputPath` | `fullRescan`, `tier`, `archiveFlacMetadata`, `outputDirectory`, `configPath` |
-| `duplicates` | exactly one of `jsonDirectory` or `jsonDirectories` (non-empty string array) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `duplicateSelectionAction` (`copy` default, or `move`; `move` requires non-empty `duplicateQuarantinePaths` and feature `duplicates.move.v1`), `outputDirectory`, `configPath` |
+| `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `unverifiedOutputPolicy` (`rebuild` or `keep`, update only), `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `tagIssueResolutions`, `outputDirectory`, `configPath` |
+| `catalog` | `inputPath` (configured library ID or directory) | `fullRescan`, `profile` (`standard`, `verify`, `analyze`), `groupOverrides` (optional extraction-group booleans), `exportJson`, `archiveFlacMetadata`, `allowMassRemoval`, `outputDirectory`, `configPath` |
+| `duplicates` | `libraryIds` (non-empty array of committed library IDs) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
-| `removeCatalog` | `catalogPath` | `outputDirectory`, `configPath` |
-| `databaseImport` | `jsonDirectory` | `outputDirectory`, `configPath` |
 | `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
 | `initializeDefaultConfig` | none | `configPath` |
@@ -40,16 +38,38 @@ The last four operations are advertised by feature `jobs.resume.v1`; see [Pause 
 Example:
 
 ```json
-{"protocolVersion":1,"requestId":"c7f7","type":"run","operation":"scan","parameters":{"inputPath":"D:\\Music","outputDirectory":"E:\\AudioOutput","tier":"catalog"}}
+{"protocolVersion":1,"requestId":"c7f7","type":"run","operation":"catalog","parameters":{"inputPath":"D:\\Music","outputDirectory":"E:\\AudioOutput","profile":"standard"}}
 ```
+
+`catalog` extracts audio records and publishes them to the shared SQLite database. Its default `profile` is `standard`;
+`verify` adds integrity decoding and `analyze` adds signal measurements. `exportJson`, `archiveFlacMetadata`,
+`fullRescan`, and `allowMassRemoval` are booleans defaulting to `false`. An optional export failure yields
+`completed.status: failed` with an error diagnostic; a successfully
+committed SQLite snapshot remains available. The run report distinguishes this with `sqliteCommitted: true`.
+`groupOverrides` may contain `rawTags`, `findings`, `integrity`, or `signal` boolean members; omitted members use
+the selected profile's defaults. G1 identity, G2 technical properties, G3 normalized tags and G5 structure are
+always extracted. These optional groups correspond to G4 raw tags, G6 findings, G7 integrity and G8 signal; signal
+requires integrity. Each catalog record reports its actual `extractionGroups`, and cached records are reused only
+when their coverage includes every group requested by the operation. Native FLAC archive export remains an
+independent sink. The worker advertises `catalog.group-overrides.v1` in `ready.features`; clients must check it
+before relying on group selection because older v1 workers may ignore new fields.
+
+`listCatalogs` inventories the SQLite database, not export folders. The `libraryId` identifies
+the collection and `contentKey` changes when its committed generation changes. Multiple rows can share the same
+`catalogPath`. Pass one or more ready `libraryId` values as `duplicates.libraryIds` to match the committed records.
+Shared-catalog reports carry those IDs on `context.collections`; optional review copies still revalidate the source
+evidence before copying.
 
 For MP3 conversion, `tagIssueResolutions` is an optional object keyed by `emptyValues`, `numericGenre`,
 `embeddedNul`, `flacOnlyBlocks`, and `replayGain`. Values are `apply`, `alternative`, `skipFiles`, or `stop`,
 subject to the choices supported by that issue type. Unspecified detected issues remain unresolved: the configured
 `TagIssueResolution: "auto"` policy applies recommended choices; otherwise the operation stops before writing.
 
-For conversion, `update` keeps destinations whose modification time is not older than their source and replaces
-older ones; it cannot be combined with `overwrite`. `jobs` sets concurrent encodes for this request (0 automatic) and
+For conversion, `update` trusts only a completed schema-v2 audit matching the source/output roots, target, conversion
+profile and per-file snapshots. It keeps matching outputs, replaces stale ones, and reports orphan outputs without
+deleting them. If existing outputs have no trusted manifest or have a different profile, `unverifiedOutputPolicy`
+must be `rebuild` or `keep`; `keep` does not make those outputs trusted for future updates. Source snapshots are
+checked before installing results. `update` cannot be combined with `overwrite`. `jobs` sets concurrent encodes for this request (0 automatic) and
 `continueOnError` records failed files and converts the rest; both default to `ParallelJobs` and `ContinueOnError`.
 `playlists` writes a `<folder>.m3u8` per output folder and defaults to `Playlists`.
 `lossySources` (`skip`|`copy`|`transcode`, lossy targets only; invalid values are rejected) defaults to `LossySources`.
@@ -94,25 +114,14 @@ configuration path is used.
 `initializeDefaultConfig` creates an editable configuration without preset library/output paths, using the shipped
 commented template when valid and built-in defaults otherwise. It also refuses to overwrite an existing file.
 
-Feature `duplicates.multiCatalog.v1` advertises `jsonDirectories` support. Each selected directory is validated and
-loaded independently before its albums are combined for matching; single-directory `jsonDirectory` requests remain
-supported. Feature `catalogs.inventory.v1` advertises `listCatalogs`, whose output contains one JSON record per line.
-Each record provides `name`, `sourcePath`, `catalogPath`, `status`, `reason`, `scanId`, `contentKey`, `active`,
-`albumCount` and `trackCount`. Status is `ready` only for a complete manifest-backed catalog whose batches, hashes,
-scan report and required audio properties validate. Other records remain visible with a non-ready status (`scanning`,
-`invalid`, `legacy`, `not-scanned`, `orphan` or `source-missing`) and cannot be selected as matching input.
-`contentKey` is the SHA-256 digest of the validated scan manifest and lets clients distinguish catalog revisions.
-A configured collection uses `catalog-json/<mediaName>` when that folder (or its legacy location) exists; otherwise it
-claims an unconfigured `catalog-json` folder whose `scan-report.json` `sourceRoot` matches its `mediaPath`, so
-folder-named catalogs from `scan` requests resolve to their configured entry. Each folder is claimed once, in
-configuration order; when several entries share a source path, later ones stay `not-scanned`. Remaining folders with
-catalog JSON are `orphan` records whose `sourcePath` comes from their scan report when available.
-
-Feature `catalogs.remove.v1` advertises `removeCatalog`. It deletes the `orphan` folder named by `catalogPath` and
-writes one JSON line with `catalogPath`, `removed` and `reason`; refusal completes with status `failed`. It refuses a
-folder claimed by a configured collection, targeted by an unfinished scan job, overlapping a configured source, outside
-`<OutDirectory>/catalog-json`, or containing anything other than generated catalog files (`media_out_*.json`,
-`scan-manifest.json`, `scan-report.json`, `scan_metadata_*.flac-metadata`). Source libraries are never touched.
+Feature `duplicates.libraryIds.v1` advertises stable-ID selection from the shared SQLite catalog. Feature
+`catalogs.inventory.v1` advertises `listCatalogs`, whose output contains one JSON record per line.
+If catalog reconciliation would remove more than 20% of currently present files or more than 500 files, the request
+must set `allowMassRemoval: true`; the publication transaction rechecks the threshold and fails closed otherwise.
+Inventory records include `libraryId`, `name`, `sourcePath`, `catalogPath`, `status`, `reason`, `contentKey`,
+`active`, `albumCount` and `trackCount`. `ready` identifies a committed full snapshot with an available source and
+no configured root mismatch. Other rows have `invalid`, `not-scanned`, or `source-missing` status and are not
+selectable for matching. Forgotten libraries are omitted.
 
 Configuration operations target that same per-user file unless `configPath` selects another path. A read returns
 `schemaVersion`, the resolved absolute path, `exists`, a content `revision`, and the parsed configuration. A missing
@@ -146,13 +155,10 @@ unused quality-metrics key while preserving effective values and unknown fields/
 Duplicate review is a two-request flow: run `duplicates` with a new `reportPath`, inspect the schema-v1 report, then
 send selected album paths in `duplicateQuarantinePaths`. The backend recomputes the groups and validates the choices
 against the current scan. Quarantine requires `outputDirectory` (or configured `OutDirectory`) and at least one active
-source library in `MediaDirectoryList`. With the default `duplicateSelectionAction: "copy"`, albums are copied to
-`quarantine` and verified, and source libraries are not modified. With `"move"` (advertised as `duplicates.move.v1`),
-each selected album is copied to `removed-duplicates`, verified, and then only its unchanged inventoried source entries
-are removed; this is the only request that changes a source library. Every group must keep at least one album, or the
-whole request fails with `duplicate-selection-invalid` before any change. A removal failure reports
-`duplicate-move-failed` and keeps the verified copy. Older backends ignore the action and only copy. Catalog JSON and
-databases are not updated; scan again after a move.
+source library in `MediaDirectoryList`. Selected albums are copied to `quarantine` and verified; source libraries are
+never modified. Every group must keep at least one album, or the whole request fails with
+`duplicate-selection-invalid` before any copy. The obsolete `duplicateSelectionAction` field is rejected, including
+the old `"copy"` value; clients should omit it. Catalog JSON and databases are not updated; scan again after a copy.
 The report shape is defined by the [duplicate-report v1 JSON Schema](../schemas/duplicate-report-v1.schema.json).
 Its optional group `albumDetails` field contains probe-time folder entries and track metadata; consumers must allow
 older reports without it, and partial details in stopped/failed reports. Each track's `current` is null when missing,
@@ -171,7 +177,7 @@ filenames or transitive group membership. Older reports without `recursive: true
 ## Events
 
 The worker first emits a `ready` event with `protocolVersion` and the supported operation names in `capabilities`:
-`convert`, `scan`, `duplicates`, `listCatalogs`, `removeCatalog`, `databaseImport`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
+`convert`, `catalog`, `duplicates`, `listCatalogs`, `repair`, `initializeConfig`, `initializeDefaultConfig`,
 `readConfiguration`, `validateConfiguration`, `saveConfiguration`, `checkConfigurationUpgrade`, and
 `migrateConfiguration`, plus `listUnfinishedWork`, `resume`, `dismissUnfinishedWork` and `retryFailedItems` on
 workers with `jobs.resume.v1`. Clients must check that the requested operation
@@ -238,17 +244,12 @@ unused budget can make the final successful completion jump. A client displays 1
 | Catalog inventory | `catalog.inventory` .99 |
 | Duplicates | `catalog.loading` .10, `catalog.validation` .10, `duplicates.indexing` .10, `duplicates.candidates` .10, `duplicates.matching` .25, `duplicates.comparison` .25, `duplicates.report` .09 |
 | Selected quarantine | Duplicate budgets multiplied by .40, plus `quarantine.copy` .594, accumulated across selected albums |
-| Database import | `catalog.loading` .15, `catalog.validation` .10, `database.records` .60, `database.publication` .14 |
 | Repair | `repair.discovery` .05, `repair.inspection` .35, `repair.planning` .10, `repair.installation` .45, `repair.finalization` .04 |
 | Repair preview | discovery .10, inspection .70, planning .19 |
 
 `scan.preparation` (cache loading) and `quarantine.inventory` provide heartbeat/activity context without an additional
-budget. `listCatalogs` first emits `catalog.inventory.discovery` with an unknown total, then `catalog.inventory`
-counts configured collections and examined unclaimed folders. Nested `catalog.inventory.batches` counts batches read
-in the current collection and `catalog.inventory.albums` counts album records parsed in the current batch; these
-nested phases do not add an overall budget. Album records can be fragments and their count is not the final album count.
-Parsing JSON, hashing and archive validation can pause counters; a phase finishing does not indicate the whole
-inventory is ready. No source audio is rescanned. Conversion execution combines installed-file counts with up to 80% of the current file's measured encoder
+budget. `listCatalogs` emits `catalog.inventory` with an unknown total and counts records emitted from the
+shared catalog and configuration. No source audio is rescanned. Conversion execution combines installed-file counts with up to 80% of the current file's measured encoder
 fraction; verification/installation remain separate and counters advance only after installation. Scan metadata/decode
 counts span all batches of one library. Database record counts describe staged transaction processing, not committed or
 published rows. Quarantine counts copy and verification file steps; successful receipts and source revalidation remain
@@ -256,7 +257,7 @@ required before stage completion. These events do not replace audit/scan/repair 
 
 ## Pause and unfinished work
 
-Executed (non-preview) `convert`, `repair` and `scan` runs are persistent jobs. When a run gets a job, the worker emits
+Executed (non-preview) `convert`, `repair` and `catalog` runs are persistent jobs. When a run gets a job, the worker emits
 `{type:"job", jobId, operation, resumed}` before its work starts; `completed` then carries the same `jobId` whatever
 the status. Job ids contain only letters, digits, `-` and `_` (at most 96 characters). Job state is never written
 inside a source library: a per-user registry lists jobs, and a convert or repair run keeps its journal inside its
@@ -272,13 +273,13 @@ without waiting for completion:
 `scope` is `album` (default: finish the album or folder in progress, then stop) or `item` (finish only the files
 already being processed). Accepted requests emit `pauseRequested {scope}`; a second request can narrow `album` to
 `item`. Control lines for unknown or non-pausable requests emit `error` and do not affect the run; a control line
-for a request that has already completed is ignored. Only `convert`, `repair`, `scan`, `resume` and
+for a request that has already completed is ignored. Only `convert`, `repair`, `catalog`, `resume` and
 `retryFailedItems` runs can be paused. The run then ends with `completed.status: "paused"`, exit code 3 and its
 `jobId`; completed outputs and the conversion in-progress marker are kept, and nothing is renamed or rolled back.
-A scan publishes nothing until it completes; completed tracks are journaled at the requested tier and finished
+A catalog run publishes nothing until it completes; completed tracks are journaled at the requested profile and finished
 batches checkpointed in the job state. The scan job is registered before folder discovery, and pause is checked
 between filesystem entries during discovery and track collection as well as at metadata/decode work boundaries,
-independently of the discovery batch threshold. Resuming a scan repeats folder and track inventory; valid checkpointed
+independently of the discovery batch threshold. Resuming a catalog run repeats folder and track inventory; valid checkpointed
 records are reused. Resume progress events use the original operation's stage weights. Paused runs carry no
 `diagnostics`. The backend also pauses on its own (same completion) when the output folder becomes
 unreachable or its drive has less than 1 GiB free; the job's `pauseReason` is then `output-unavailable` or
@@ -286,7 +287,7 @@ unreachable or its drive has less than 1 GiB free; the job's `pauseReason` is th
 `pauseReason: "job-state-write-failed"`; completed items whose evidence could not be saved may need to run again.
 
 **Unfinished work** (feature `jobs.resume.v1`). `listUnfinishedWork` completes with `output` text containing one JSON
-record per line; ignore other lines. Each record has `jobId`, `operation` (`convert`, `repair`, `scan`), `status`,
+record per line; ignore other lines. Each record has `jobId`, `operation` (`convert`, `repair`, `catalog`), `status`,
 `input`, `output`, `created`, `updated` (UTC), `pauseReason`, `lastItem` (the item to redo first), `sessions`, `total`,
 `completed`, `failed`, `suspects` (items active when two consecutive sessions stopped abnormally) and the replayed
 `invocation`. Records may also include `failedItems` and `retryItems`, arrays of output-relative destination

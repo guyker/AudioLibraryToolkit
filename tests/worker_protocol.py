@@ -99,6 +99,35 @@ def test_flac_overrides(executable, root, env):
     assert config.read_bytes() == before_config
 
 
+def test_catalog_group_overrides(executable, root, env):
+    source = root / "catalog-groups-source"
+    source.mkdir()
+    requests = [
+        {"requestId": "unknown", "groupOverrides": {"unknown": True}},
+        {"requestId": "wrong-type", "groupOverrides": {"rawTags": "false"}},
+        {"requestId": "signal-dependency", "profile": "analyze",
+         "groupOverrides": {"integrity": False}},
+    ]
+    lines = [
+        {"protocolVersion": 1, "requestId": request["requestId"], "type": "run",
+         "operation": "catalog",
+         "parameters": {"inputPath": str(source), **{
+             key: value for key, value in request.items() if key != "requestId"
+         }}}
+        for request in requests
+    ]
+    run = subprocess.run([str(executable), "--worker"],
+                         input="".join(json.dumps(item) + "\n" for item in lines), env=env,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    assert "catalog.group-overrides.v1" in events[0]["features"], events[0]
+    errors = {event["requestId"]: event["message"] for event in events if event["type"] == "error"}
+    assert "Unknown optional catalog extraction group" in errors["unknown"], errors
+    assert "groupOverrides values must be booleans" in errors["wrong-type"], errors
+    assert "signal group requires the integrity group" in errors["signal-dependency"], errors
+
+
 def test_repair_selection(executable, root, env):
     source = root / "selection"
     source.mkdir()
@@ -107,7 +136,9 @@ def test_repair_selection(executable, root, env):
     configured = root / "selection.json"
     configured.write_text(json.dumps({
         "OutDirectory": str(output), "RepairCategories": {"integrity": "detect"},
-        "MediaDirectoryList": [{"mediaPath": str(source)}],
+        "MediaDirectoryList": [{
+            "LibraryId": "c0a80123-4567-489a-bcde-123456789abc",
+            "mediaPath": str(source)}],
     }), encoding="utf-8")
     defaults = {"metadata": "fix", "integrity": "off", "container": "off", "decode": "off"}
     def snapshot():
@@ -206,7 +237,7 @@ def test_repair_selection(executable, root, env):
     menu_env = dict(env, LOCALAPPDATA=str(home), XDG_CONFIG_HOME=str(home), HOME=str(home),
                     TEMP=str(preview_dir), TMP=str(preview_dir), TMPDIR=str(preview_dir))
     config_dir = home / "Library" / "Application Support" if sys.platform == "darwin" else home
-    config_dir = config_dir / "AudioLibraryToolkit"
+    config_dir = config_dir / "AudioLibraryToolkit" / "v1"
     config_dir.mkdir(parents=True)
     (config_dir / "config.json").write_bytes(configured.read_bytes())
 
@@ -217,11 +248,11 @@ def test_repair_selection(executable, root, env):
         return run.stdout
 
     for stop in ("BACK\n0\n", "EXIT\n", ""):
-        cancelled = menu("7\nCATEGORIES\noff\n" + stop)
+        cancelled = menu("4\n2\nCATEGORIES\noff\n" + stop)
         assert "Completion summary" not in cancelled and not output.exists()
     help_text = menu("?\n0\n")
     assert "integrity=detect" in help_text and "decoded PCM" in help_text
-    completed = menu("7\nCATEGORIES\noff\n\noops\ndetect\noff\n\n\nRUN\n")
+    completed = menu("4\n2\nCATEGORIES\noff\n\noops\ndetect\noff\n\n\nRUN\n")
     assert "Invalid container mode" in completed and "ID3v1 removal is unavailable" in completed
     assert "Metadata=off" in completed.split("Completion summary:")[1]
     installed = json.loads((output / "repaired-metadata" / source.name / "repair-report.json").read_bytes())
@@ -242,11 +273,15 @@ def main():
 
         requests = [
             {"protocolVersion": 2, "requestId": "bad-version", "type": "run",
-             "operation": "duplicates", "parameters": {"jsonDirectory": str(json_dir)}},
+             "operation": "duplicates", "parameters": {"libraryIds": ["id"]}},
             {"protocolVersion": 1, "requestId": "bad-parameter", "type": "run",
-             "operation": "scan", "parameters": {"inputPath": str(root), "tier": "invalid"}},
+             "operation": "catalog", "parameters": {"inputPath": str(root), "profile": "invalid"}},
             {"protocolVersion": 1, "requestId": "bad-operation", "type": "run",
              "operation": "execute-unknown", "parameters": {"inputPath": str(root)}},
+            {"protocolVersion": 1, "requestId": "retired-scan", "type": "run",
+             "operation": "scan", "parameters": {"inputPath": str(root)}},
+            {"protocolVersion": 1, "requestId": "retired-json-import", "type": "run",
+             "operation": "databaseImport", "parameters": {"jsonDirectory": str(json_dir)}},
             {"protocolVersion": 1, "requestId": "bad-tag-resolution", "type": "run",
              "operation": "convert",
              "parameters": {"inputPath": str(input_dir), "target": "mp3",
@@ -255,21 +290,21 @@ def main():
              "operation": "scan", "parameters": {"inputPath": str(input_dir)}},
             {"protocolVersion": 1, "requestId": "bad-quarantine-paths", "type": "run",
              "operation": "duplicates",
-             "parameters": {"jsonDirectory": str(json_dir), "duplicateQuarantinePaths": "album"}},
-            {"protocolVersion": 1, "requestId": "bad-selection-action", "type": "run",
+             "parameters": {"libraryIds": ["id"], "duplicateQuarantinePaths": "album"}},
+            {"protocolVersion": 1, "requestId": "legacy-move-action", "type": "run",
              "operation": "duplicates",
-             "parameters": {"jsonDirectory": str(json_dir), "duplicateQuarantinePaths": ["album"],
-                            "duplicateSelectionAction": "delete"}},
-            {"protocolVersion": 1, "requestId": "move-without-paths", "type": "run",
+             "parameters": {"libraryIds": ["id"], "duplicateQuarantinePaths": ["album"],
+                            "duplicateSelectionAction": "move"}},
+            {"protocolVersion": 1, "requestId": "legacy-copy-action", "type": "run",
              "operation": "duplicates",
-             "parameters": {"jsonDirectory": str(json_dir), "duplicateSelectionAction": "move"}},
+             "parameters": {"libraryIds": ["id"], "duplicateSelectionAction": "copy"}},
             {"protocolVersion": 1, "requestId": "duplicates-no-catalog", "type": "run",
              "operation": "duplicates", "parameters": {}},
             {"protocolVersion": 1, "requestId": "duplicates-empty-catalogs", "type": "run",
-             "operation": "duplicates", "parameters": {"jsonDirectories": []}},
-            {"protocolVersion": 1, "requestId": "duplicates-both-catalog-fields", "type": "run",
+             "operation": "duplicates", "parameters": {"libraryIds": []}},
+            {"protocolVersion": 1, "requestId": "duplicates-json-input-retired", "type": "run",
              "operation": "duplicates",
-             "parameters": {"jsonDirectory": str(json_dir), "jsonDirectories": [str(json_dir)]}},
+             "parameters": {"jsonDirectory": str(json_dir)}},
             {"protocolVersion": 1, "requestId": "initialize-config", "type": "run",
              "operation": "initializeConfig",
              "parameters": {"libraryPath": str(input_dir),
@@ -284,6 +319,25 @@ def main():
              "operation": "repair",
              "parameters": {"inputPath": str(input_dir), "outputDirectory": str(root / "output"),
                             "dryRun": True, "configPath": str(config)}},
+            {"protocolVersion": 1, "requestId": "update-policy-rebuild", "type": "preview",
+             "operation": "convert",
+             "parameters": {"inputPath": str(input_dir), "outputDirectory": str(root / "output"),
+                            "configPath": str(config), "update": True,
+                            "unverifiedOutputPolicy": "rebuild"}},
+            {"protocolVersion": 1, "requestId": "update-policy-keep", "type": "preview",
+             "operation": "convert",
+             "parameters": {"inputPath": str(input_dir), "outputDirectory": str(root / "output"),
+                            "configPath": str(config), "update": True,
+                            "unverifiedOutputPolicy": "keep"}},
+            {"protocolVersion": 1, "requestId": "update-policy-without-update", "type": "preview",
+             "operation": "convert",
+             "parameters": {"inputPath": str(input_dir), "outputDirectory": str(root / "output"),
+                            "configPath": str(config), "unverifiedOutputPolicy": "keep"}},
+            {"protocolVersion": 1, "requestId": "invalid-update-policy", "type": "preview",
+             "operation": "convert",
+             "parameters": {"inputPath": str(input_dir), "outputDirectory": str(root / "output"),
+                            "configPath": str(config), "update": True,
+                            "unverifiedOutputPolicy": "ignore"}},
         ]
         env = os.environ.copy()
         env["LOCALAPPDATA"] = str(root / "local-app-data")
@@ -299,18 +353,22 @@ def main():
         assert "initializeDefaultConfig" in events[0]["capabilities"], events[0]
         errors = {event.get("requestId"): event for event in events if event["type"] == "error"}
         assert "Unsupported or missing protocolVersion" in errors["bad-version"]["message"], errors
-        assert "tier must be" in errors["bad-parameter"]["message"], errors
+        assert "profile must be" in errors["bad-parameter"]["message"], errors
         assert "Unsupported operation" in errors["bad-operation"]["message"], errors
+        assert "Unsupported operation" in errors["retired-scan"]["message"], errors
+        assert "Unsupported operation" in errors["retired-json-import"]["message"], errors
         assert "Invalid tag issue resolution" in errors["bad-tag-resolution"]["message"], errors
-        assert "Preview is supported only" in errors["invalid-preview"]["message"], errors
+        assert "Unsupported operation" in errors["invalid-preview"]["message"], errors
         assert "duplicateQuarantinePaths must be an array" in errors["bad-quarantine-paths"]["message"], errors
-        assert "must be 'copy' or 'move'" in errors["bad-selection-action"]["message"], errors
-        assert "requires a non-empty" in errors["move-without-paths"]["message"], errors
-        assert "exactly one" in errors["duplicates-no-catalog"]["message"], errors
+        assert "no longer supported" in errors["legacy-move-action"]["message"], errors
+        assert "no longer supported" in errors["legacy-copy-action"]["message"], errors
+        assert "unverifiedOutputPolicy requires update" in errors["update-policy-without-update"]["message"], errors
+        assert "unverifiedOutputPolicy must be 'rebuild' or 'keep'" in errors["invalid-update-policy"]["message"], errors
+        assert "non-empty array" in errors["duplicates-no-catalog"]["message"], errors
         assert "non-empty array" in errors["duplicates-empty-catalogs"]["message"], errors
-        assert "exactly one" in errors["duplicates-both-catalog-fields"]["message"], errors
-        assert "duplicates.move.v1" in events[0]["features"], events[0]
-        assert "duplicates.multiCatalog.v1" in events[0]["features"], events[0]
+        assert "non-empty array" in errors["duplicates-json-input-retired"]["message"], errors
+        assert "duplicates.move.v1" not in events[0]["features"], events[0]
+        assert "duplicates.libraryIds.v1" in events[0]["features"], events[0]
         assert "catalogs.inventory.v1" in events[0]["features"], events[0]
         assert "listCatalogs" in events[0]["capabilities"], events[0]
         initialized = next(event for event in events
@@ -327,10 +385,18 @@ def main():
         completed = next(event for event in events
                          if event["type"] == "completed" and event["requestId"] == "valid-repair")
         assert completed["status"] == "succeeded", (completed, result.stderr)
+        update_previews = {
+            event["requestId"]: event for event in events
+            if event["type"] == "completed" and
+            event["requestId"] in {"update-policy-rebuild", "update-policy-keep"}
+        }
+        assert update_previews["update-policy-rebuild"]["status"] == "succeeded", update_previews
+        assert update_previews["update-policy-keep"]["status"] == "succeeded", update_previews
         assert all(event.get("protocolVersion") == 1 for event in events), events
         assert refused_overwrite["diagnostics"], refused_overwrite
         test_conversion_diagnostics(executable, root, env)
         test_flac_overrides(executable, root, env)
+        test_catalog_group_overrides(executable, root, env)
         test_repair_selection(executable, root, env)
 
         editable_config = root / "editable.json"
@@ -562,7 +628,7 @@ def main():
         assert refused_default["status"] == "failed", refused_default
         assert default_config.read_text(encoding="utf-8") == original_default_text
 
-        per_user_config = root / "local-app-data" / "AudioLibraryToolkit" / "config.json"
+        per_user_config = root / "local-app-data" / "AudioLibraryToolkit" / "v1" / "config.json"
         _, per_user_created = call_config({
             "protocolVersion": 1, "requestId": "config-default-per-user", "type": "run",
             "operation": "initializeDefaultConfig", "parameters": {},

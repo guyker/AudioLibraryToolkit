@@ -63,7 +63,10 @@ or changed ones, or replace all), **Parallel jobs** (automatic or 1-16) and **Co
 latter two start from the saved `ParallelJobs`/`ContinueOnError` settings, and the confirmation lists the chosen
 modes. **Write a playlist (.m3u8) in each album folder** starts from the saved `Playlists` setting. The output format offers FLAC, MP3, Opus and AAC (.m4a); Opus and AAC show a **Bitrate** starting from `Tools.FFmpeg.Opus`/`Aac.BitrateKbps`. For lossy formats, **Lossy sources** (skip, copy unchanged, or transcode) starts from the saved `LossySources` setting and **ReplayGain** (off, track, or track and album) from `ReplayGain`, and **Split single-file albums by their cue sheet** from `SplitCueSheets`; for MP3 only, **Embedded artwork** (keep original size or resize to fit N px) starts from `Tools.FFmpeg.Mp3.MaxArtworkSize`. When `Conversion.Presets` has entries, a **Preset** list (Custom by default) fills the output format and its options from the chosen preset, resetting unspecified options to the saved settings; changing any of those options returns the list to Custom. The client sends the resulting explicit options, not the preset name. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
 Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
-the backend snapshot. Settings tabs split their settings into titled sections. FLAC output holds the Sample rate, Bit
+the backend snapshot. Catalog exposes advanced optional extraction groups for one run; duplicate-matching identity,
+technical properties, normalized tags and structure remain mandatory, while signal measurements require integrity.
+The worker client checks `catalog.group-overrides.v1` before sending non-empty group overrides.
+Settings tabs split their settings into titled sections. FLAC output holds the Sample rate, Bit
 depth, Channels, Encoder, Existing FLAC files, Sources and decoding, Tags, Cue sheets and Artwork sections (with a link
 to the Sidecars setting on Conversion); Lossy output holds the shared lossy options plus MP3, Opus and AAC; FFmpeg holds
 the program, metadata probe and each format's resampler. Edits save grouped patches; clearing a map replaces prior tuning.
@@ -75,36 +78,34 @@ the worker `flac` object, lists them in the confirmation, never writes them to t
 when they change, and **Use saved values** clears them. The panel is not gated on the `convert.flac-settings.v1` feature
 because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
-Duplicate review is report-first. **Find duplicates** lists configured and discovered catalogs from the worker
-inventory. Every collection starts unchecked on the first visit, regardless of its configured active state;
-incomplete, scanning, legacy, missing-source
-and orphan catalogs stay visible but disabled. The user selects a ready set, then starts the search from the status panel, which always appears below
+Duplicate review is report-first. **Find duplicates** lists shared SQLite catalogs from the worker inventory.
+Every collection starts unchecked on the first visit, regardless of its configured active state.
+Unready collections stay visible but disabled. The user selects a ready set, then starts the search from the status panel, which always appears below
 the page heading: **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search
 again**, and out-of-date results offer **Update results (N collections)**. There is no separate bottom search button.
-Only that explicit action searches the selected catalog directories, without rescanning audio.
+Only that explicit action searches the selected library IDs, without rescanning audio.
 Checkbox edits never start or cancel a search or report preparation; an in-flight search retains its submitted inputs.
 Removing the last choice keeps the previous results visible and disables Find until a collection is selected.
-The prior validated report remains visible while editing and during replacement, but moves stay disabled when its
+The prior validated report remains visible while editing and during replacement, but review-copy actions stay disabled when its
 selected-set/content/configuration identity differs from the current selection or the selection is empty.
 An accessible status banner identifies results as not searched yet, searching, up to date, out of date, checking, or
 unable to verify.
 Out-of-date explanations identify selection, catalog-content, settings or backend/output-context changes; stale results
 are dimmed and groups collapse by default. Collection rows mark catalogs included in the displayed search. The status
 panel action shows the collection count and becomes **Update results (N collections)** when the displayed search is stale.
-Older workers without inventory support retain the single-catalog path form.
-A **Show** filter narrows the list to ready or not-ready/unused catalogs. Unused (orphan) catalogs show the source they
-were scanned from and can be deleted after confirmation; only generated catalog files in the output folder are removed.
-**Reload collection list** re-reads the catalog folders in the output directory to refresh readiness; it neither
+Workers without SQLite inventory support cannot search; there is no JSON-directory fallback.
+A **Show** filter narrows the list to ready or not-ready catalogs.
+**Reload collection list** re-reads the shared catalog to refresh readiness; it neither
 rescans audio nor changes or reloads the displayed results.
-Initial readiness checking is visible immediately, without showing Ready or the single-catalog fallback before
-support is known. Explicit searches show report-loading feedback. Find, catalog inputs
-and moves wait for inventory checks; ready collection checkboxes remain usable during
+Initial readiness checking is visible immediately. The picker shows a collection as Ready only after
+receiving its shared-catalog inventory record. Explicit searches show report-loading feedback. Find, catalog inputs
+and review copies wait for inventory checks; ready collection checkboxes remain usable during
 matching and report loading. Inventory failures remain visible even when the picker is unavailable and offer a recheck.
 Navigation rechecks preserve the last report and private collection choices; late inventory responses cannot
 replace the current connection's selection. Structured inventory progress shows current-stage counts and detail,
 not whole-operation percentages; older backends remain indeterminate. Stop loading terminates the
 active report reader or scoring and ignores late results without an automatic retry.
-During replacement preparation a prior report stays visible but cannot open folders or move albums; cancellation
+During replacement preparation a prior report stays visible but cannot open folders or copy albums; cancellation
 leaves it unavailable until a new Find successfully loads its report.
 A duplicate search only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. Loading results or returning to Find preserves the
@@ -116,14 +117,13 @@ Navigation away during Find and edits to the next output filename do
 not discard pending/loaded results; changing the legacy catalog path or backend connection does. Draft collection
 changes preserve results and the submitted search identity. Advisory selection
 errors leave validated groups available for manual review. Each matching album has
-**Open folder** (each group **Open remaining folders**) to compare editions in the file manager; only albums of the current
-report can be opened. To remove unwanted editions the user selects them individually (at least one album per group
-stays unmarked) and confirms **Move selected**: the backend copies and verifies each album to
-`<output root>/removed-duplicates`, then removes the original. This is the only Desktop action that changes a source
-library. Moved albums are marked **Moved out of library** and the report remains visible.
-Find stays beside the catalog and report paths. In the results, each group's **Move selected in this group** action
-stays with its album checkboxes; selections in other groups stay checked. The separate **Move selected across groups**
-action includes all checked albums, even when the group filter hides them.
+**Open folder** (each group **Open all folders**) to compare editions in the file manager; only albums of the current
+report can be opened. To create review copies, the user selects albums and explicitly confirms **Copy selected for
+review**: copies are stored under `<output root>/quarantine`. This action never moves or deletes source albums, and
+every album in a group can be selected. The report remains visible and catalog data is unchanged.
+Find stays beside the catalog and report paths. In the results, each group's **Copy selected for review in this group**
+action stays with its album checkboxes; selections in other groups stay checked. The separate **Copy selected for review
+across groups** action includes all checked albums, even when the group filter hides them.
 After Find loads a validated report, Desktop auto-selection may pre-check candidates using a saved profile.
 The first-pass scorer considers codec preference and report-backed metadata only. It pre-selects only when all direct
 matches meet the confidence floor, track coverage is complete, album/artist and edition evidence agree, the candidate
@@ -131,7 +131,7 @@ has no unique or unverified companion files, linked files, or materially differe
 the score margin is met. Ties, weak evidence, differing editions, user-data tags, changed track durations over
 25 seconds and incomplete/currently changed track inventory remain for review. Clipping and sample-count findings
 affect reported quality evidence; unknown data earns no points.
-The collapsed group shows the number of albums currently **auto-selected to move**, separate from the direct-match
+The collapsed group shows the number of albums currently **auto-selected for review**, separate from the direct-match
 count. Hover the count or focus the help beside **Album matches**: a direct match is a pair the toolkit matched,
 not a selection. Escape dismisses help without moving keyboard focus.
 Expand the group to see checked candidates, manual overrides and why other matches need review.
@@ -139,7 +139,8 @@ Each suggestion includes its score tier and reasons. A persistent selection summ
 re-application, clearing auto-checks, group filters and per-group reset; manual edits are identified separately.
 Profiles are stored in the versioned Desktop-owned `duplicate-selection-profiles.json`, separate from backend config.
 The profile editor includes lossless/MP3/neutral preference, confidence floor, score margin, external-cover preference
-and protected roots. Suggestions never move albums; users can change every checkbox and still confirm a separate move.
+and protected roots. Suggestions never copy, move or delete albums; users can change every checkbox and must separately
+confirm each copy. Originals remain unchanged.
 The toolkit CLI/menu remains without automatic ranking.
 The whole list collapses, and individual groups start collapsed. Each group has an independently expandable
 side-by-side file comparison with direct-pair selection. **Match evidence & differences** shows the matcher's
@@ -154,7 +155,7 @@ artwork type/MIME/dimensions/bytes, integrity findings and stored hashes. Equal 
 values never count as equal. Probe-time metadata and scan-time evidence are labelled separately, with stale-track
 warnings; automatic selections are advisory, profile-based pre-checks. Collapsing does not clear selections.
 Without an output root no report path is suggested; choose a new output report filename to review the matches in the app.
-Every operation, preview and move uses the same fixed two-row status strip: estimated overall percentage,
+Every operation, preview and review copy uses the same fixed two-row status strip: estimated overall percentage,
 measured phase counts/timing, then current activity and an ellipsized filename. The overall bar is the only graphical
 progress indicator except for repair or conversion files that remain displayed for at least five seconds and have a
 fresh measured decode or encoding fraction. These show an inline file bar and percentage. Hover or focus reveals full
@@ -182,8 +183,8 @@ rather than an invented cause.
 
 ## Design and knowledge
 - [DESIGN](../../DESIGN.md): interaction contracts and independent delivery.
-- [UI-K-005](../knowledge/UI-K-005-keep-duplicate-auto-selection-advisory-and-profile-based.md): advisory
-  auto-selection; Find only reports; the move remains a separate, explicitly confirmed source-changing action.
+- [UI-K-010](../knowledge/UI-K-010-keep-duplicate-review-copy-only.md): profile suggestions remain advisory; review
+  copies require explicit confirmation and never change source albums.
 - [UI-K-006](../knowledge/UI-K-006-keep-run-source-choices-private-to-the-session.md): temporary batch scope must not
   mutate persistent library defaults or restrict temporary inclusion to saved enabled libraries.
 - [UI-K-003](../knowledge/UI-K-003-use-work-driven-estimates-rather-than-simulated-progress.md): overall estimates
@@ -255,23 +256,23 @@ rather than an invented cause.
       dropdowns, and the Repair tab cannot send `fix` for container or decode.
 - [x] Duplicate/import catalog inputs default to the selected source's scan output; duplicate reports get unique
       output-root filenames without creating files. Refreshing defaults does not replace manually edited paths.
-- [ ] Conversion/repair require preview then execute; the move sends only confirmed selected album paths.
+- [ ] Conversion/repair require preview then execute.
+- [x] Review copies send only explicitly selected album paths, require confirmation and never modify source albums.
 - [x] The status-panel search action (**Find duplicates**, **Search again**, **Update results**) sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
-      the report stays visible after a run and after a move.
-- [ ] Catalog inventory shows complete catalogs as selectable and incomplete/scanning/legacy/orphan/source-missing
-      catalogs as disabled with a reason; all collections initially remain unchecked, including active ready ones.
-- [ ] The Show filter switches between all, ready and not-ready entries; deleting an orphan asks for confirmation,
-      removes it from the list after success and shows the backend reason on refusal.
+      the report stays visible after a run and after a review copy.
+- [ ] Catalog inventory shows ready SQLite catalogs as selectable and other catalogs as disabled with a reason;
+      all collections initially remain unchecked, including active ready ones.
+- [ ] The Show filter switches between all, ready and not-ready entries without changing catalog files.
 - [x] Collection selection changes do not search, cancel running work or clear previous groups; explicit Find sends
-      only the final selected set. Empty selections disable Find and moves. Draft edits during a run do not change
-      its submitted inputs or authorize moves against a different report.
+      only the final selected set. Empty selections disable Find and copies. Draft edits during a run do not change
+      its submitted inputs or authorize copies against a different report.
 - [x] Duplicate results show freshness and collection provenance; stale results explain selection/catalog/settings
-      changes, dim and collapse, disable moves, and expose an explicit count-labelled update action. Generated reports
+      changes, dim and collapse, disable copies, and expose an explicit count-labelled update action. Generated reports
       retain their filename, creation time and collection context; there is no saved-file loading control or preload API.
-- [ ] Report authorization distinguishes catalog sets/content revisions, including changed manifests; older workers
-      fall back to the single-catalog input.
+- [ ] Report authorization distinguishes selected library ID sets and committed generations. Unsupported workers
+      cannot search or copy from an export folder.
 - [x] `catalog-inventory-ui.test.mjs` exercises the actual renderer with deferred inventory/report responses:
-      immediate checking without fallback, initial/refresh errors and recovery, unsupported-backend fallback,
+      immediate checking without fallback, initial/refresh errors and recovery, unsupported-backend refusal,
       unchecked ready-only choices, explicit searches, cancelled report preparation, navigation preservation,
       disabled actions during checks and late inventory responses after connection changes.
 - [x] Find completing while another page is open retains its groups when returning to duplicates; changing the next
@@ -281,24 +282,24 @@ rather than an invented cause.
 - [x] A generated real-worker Find displays groups through main/preload/renderer IPC; renderer reload starts with no
       results or selected collections, and a new explicit search creates a report without replacing the old JSON.
       Checkbox edits do not search; failed Find preserves the report and generated source audio (`test:duplicate-worker-ui`).
-- [x] **Open folder**/**Open remaining folders** open only existing directories of albums in the latest validated report;
-      other paths are refused. Only the confirmed move removes albums from a source library.
-- [x] Move names `<output root>/removed-duplicates`, needs an output root, keeps one album per group (albums already
-      moved count as marked), sends `duplicateSelectionAction: "move"` and marks moved albums.
+- [x] **Open folder**/**Open all folders** open only existing directories of albums in the latest validated report;
+      other paths are refused. No duplicate-review action moves or deletes source albums.
+- [x] Copy for review names `<output root>/quarantine`, needs an output root, sends only selected album paths with
+      `duplicateSelectionAction: "copy"`, requires explicit confirmation, and leaves every source album unchanged.
 - [ ] Default profile only pre-checks complete, same-edition strong/exact matches whose score margin is met; ties,
       incomplete evidence, protected candidates and unique candidate companions remain unselected for review.
 - [ ] Per-album explanations show the quality tier and rule evidence; manual edits remain distinguishable, clearing
       automatic checks preserves manual choices, and applying a profile over manual edits requires confirmation.
 - [ ] Profile settings are versioned and validated in a separate Desktop user-data file; malformed settings fail
       explicitly rather than silently reverting to defaults.
-- [ ] Moving shows auto-suggested vs manually selected counts and still uses the existing separate confirmation.
+- [ ] Copying shows auto-suggested vs manually selected counts and still uses separate confirmation.
 - [x] Group-list/group/track disclosures collapse independently; checked albums remain checked when reopened.
 - [x] Generated reports with 25-500 groups open within the 3 s benchmark budget. Load-time renderer tasks, main
       event-loop delays and frame gaps stay below 100 ms; profile, filter, expand, checkbox and list-reopen actions
       stay below 100 ms including paint. Wheel scrolling traverses the whole list in both directions, collapsed
       and with first/middle/last comparisons expanded, with p95 frame gaps below 40 ms and worst gaps below 100 ms
       (`test:duplicate-scale`). These are measured regression budgets, not a guarantee for every machine or report.
-- [x] Loading/preparing reports exposes a status and disables conflicting selection/move actions; changing the input
+- [x] Loading/preparing reports exposes a status and disables conflicting selection/copy actions; changing the input
       discards late results. Background validation retains malformed-report errors and folder allow-list safeguards.
 - [x] Comparison uses direct track pairings, retains unmatched tracks and highlights missing/empty/different tags
       without treating unknown technical or scan evidence as known-equal.
@@ -323,5 +324,4 @@ rather than an invented cause.
 - Backend/native prerequisites must be installed separately.
 - Electron's bundled Chromium media-codec runtime is separate from the toolkit's FFmpeg SDK/tools.
 - Textual previews are not persisted plan tokens.
-- Moves do not update catalog JSON or databases; scan the library again afterwards. With a backend lacking
-  `duplicates.move.v1` the request only copies to `quarantine`, and the app reports that.
+- Review copies do not update catalog JSON or databases; source albums remain in place.

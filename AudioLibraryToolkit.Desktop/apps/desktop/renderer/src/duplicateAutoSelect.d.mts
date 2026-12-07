@@ -11,7 +11,7 @@ export interface DuplicateSelectionProfile {
 }
 
 export interface DuplicateAlbumDecision {
-  action: "keep" | "remove" | "review";
+  action: "keep" | "copy" | "review";
   score: number | null;
   qualityScore: number | null;
   tier: string;

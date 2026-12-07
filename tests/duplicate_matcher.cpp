@@ -152,6 +152,23 @@ void identifiers()
     for (std::size_t i = 0; i < md5Tracks.size(); ++i) md5Tracks[i].md5 = std::string(31, 'a') + char('0' + i);
     const auto exact = evaluate(album("a", "Name One", "", md5Tracks), album("b", "Other", "Someone", md5Tracks));
     require(exact.duplicate && exact.confidence == Confidence::Exact, "Equal FLAC MD5s not exact");
+    auto pcmFirst = album("a", "Name One", "Artist A", md5Tracks);
+    auto pcmSecond = album("b", "Other", "Artist B", md5Tracks);
+    for (std::size_t i = 0; i < pcmFirst.trackList.size(); ++i) {
+        pcmFirst.trackList[i].catalogRecord->decodeSupport = "verified";
+        pcmSecond.trackList[i].catalogRecord->decodeSupport = "verified";
+        pcmFirst.trackList[i].catalogRecord->integrity.pcmSha256 = std::string(63, 'a') + char('0' + i);
+        pcmSecond.trackList[i].catalogRecord->integrity.pcmSha256 =
+            pcmFirst.trackList[i].catalogRecord->integrity.pcmSha256;
+        pcmFirst.trackList[i].catalogRecord->flacMd5.reset();
+    }
+    const auto pcm = FindDuplicates({ pcmFirst, pcmSecond }, {}, {});
+    require(pcm.pairs.size() == 1 && pcm.pairs.front().evaluation.confidence == Confidence::Exact &&
+            std::string_view(pcm.pairs.front().evaluation.trackPairs.front().method) == "pcm-sha256",
+        "Equal decoded PCM should nominate and match albums without shared tags or FLAC MD5");
+    for (auto& track : pcmSecond.trackList) track.catalogRecord->integrity.pcmSha256 = std::string(64, 'b');
+    require(!evaluate(pcmFirst, pcmSecond).duplicate,
+        "Conflicting decoded PCM must not produce hash-based duplicate evidence");
 
     const auto mb = evaluate(album("a", "Name One", "Artist", standardTracks(), "id-1"),
         album("b", "Different", "Artist", standardTracks(), "ID-1"));

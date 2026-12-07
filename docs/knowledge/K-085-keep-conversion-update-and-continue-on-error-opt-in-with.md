@@ -3,7 +3,8 @@ id: K-085
 kind: decision
 title: "Keep conversion update and continue-on-error opt-in with mtime staleness"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-117
 created: 2026-12-03
 reviewed: 2026-12-03
 cites:

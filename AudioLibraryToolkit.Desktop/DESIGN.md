@@ -101,15 +101,17 @@ debounced saved/draft source-path changes. Counts are audio-containing folders, 
 each such folder, reads no audio contents, never writes and does not follow directory links. Disc folders can count
 separately. Estimates are advisory, never preflight or authorization. Missing/inaccessible sources show an explicit
 unavailable state with the reason, not zero. Superseded scans are cancelled and late results cannot replace current counts.
-Forms prefill configured scan tier/archive/MP3 quality and send selected inputs explicitly; catalog JSON inputs remain
-separate from audio-library inputs. Find duplicates lists configured and discovered catalogs using worker
-`listCatalogs`; ready collections can be selected in any combination, while incomplete, scanning, legacy, missing-source
-and orphan entries remain visible but disabled. All collections start unchecked when the app first opens Find;
+Forms send selected inputs explicitly. Catalog library uses worker `catalog` for shared SQLite publication, with
+independent JSON and native FLAC export toggles and per-run optional extraction-group overrides. The worker
+advertises `catalog.group-overrides.v1`; the protocol documents mandatory group coverage, profile defaults and
+signal's integrity dependency. The worker client refuses non-empty overrides when the connected worker does not
+advertise that feature. Find duplicates uses worker `listCatalogs` to list shared SQLite
+collections by stable library ID. Unready entries are visible but disabled; there is no JSON-directory fallback.
+All collections start unchecked when the app first opens Find;
 configuration activity does not select duplicate inputs. Choices are private to the current Desktop connection
 and survive navigation and inventory rechecks; newly discovered collections remain unchecked.
-A Show filter limits the list to all, ready, or not-ready/unused entries; orphan rows show their recorded source and
-offer Delete (confirmed, then worker `removeCatalog`; a backend that does not advertise it reports that deletion is
-unavailable). **Reload collection list** re-runs only the inventory; it never rescans audio and does not affect displayed results.
+A Show filter limits the list to all, ready, or not-ready entries and shows each collection's source.
+**Reload collection list** re-runs only the inventory; it never rescans audio and does not affect displayed results.
 Collection checkboxes edit the next search's inputs only. The always-visible status panel owns the only search action:
 **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search again** (primary when the
 displayed report is unavailable), out-of-date or unverifiable results offer **Update results (N collections)**, and the
@@ -117,7 +119,7 @@ checking/searching states offer none. That action explicitly starts one search
 for the selection captured at submission; checkbox edits never launch or cancel matching or report preparation.
 Ready checkboxes remain usable during an active search and report preparation. Deselecting the last collection
 keeps the previous report visible and disables Find until at least one ready collection is selected.
-The prior validated report remains visible during replacement. Moves are disabled when its selected-set/content key
+The prior validated report remains visible during replacement. Review-copy actions are disabled when its selected-set/content key
 does not match the current selection, including an empty selection. A visible freshness banner distinguishes current,
 out-of-date and checking results. Search freshness compares the submitted collection paths/content keys,
 configuration revision and backend/output context to current inventory; stale reasons are named, result groups collapse
@@ -125,20 +127,21 @@ and dim, and the action becomes **Update results (N collections)**. Collection r
 to the displayed search. Selection identity includes sorted catalog paths, validated manifest content keys and the
 loaded configuration revision; draft edits do not change the submitted identity.
 Once replacement report preparation begins, the displayed prior report remains visible but its folder, selection and
-move actions are unavailable until a new Find successfully loads its report: the main-process reader may already
+copy actions are unavailable until a new Find successfully loads its report: the main-process reader may already
 own a different snapshot.
-Older backends without catalog inventory retain the single-catalog path form.
+Shared inventory rows are selected by stable library ID rather than the common database path. Their committed
+generation keys invalidate the selection's previous duplicate results after a successful catalog update.
 Inventory support is initially unknown, not unsupported. Find shows readiness checking immediately,
 outside the picker. Report preparation shows progress only after an explicit search.
 When available, request-scoped structured inventory events show the current stage, detail and completed/total units;
 these are stage counts, not a whole-operation percentage. Older workers remain indeterminate.
-Find, legacy catalog inputs and moves are blocked while inventory is pending;
+Find, legacy catalog inputs and review copies are blocked while inventory is pending;
 an inventory error remains visible outside the picker, blocks Find and offers a recheck even without picker support.
 Only a successful unsupported inventory response enables the legacy path form. Refreshes share a pending request
 only for the same backend/configuration/output/revision context; a changed context starts its own request and
 discards old responses. Rechecking on navigation preserves private catalog selections and the prior report.
 An unchanged output root is omitted from ordinary operation requests; a changed
-output override is sent, and the separate move request sends its required output root.
+output override is sent, and the separate review-copy request sends its required output root.
 Import defaults its catalog input to `<output-root>/catalog-json/<source-folder-name>`, matching worker scan output;
 after a multi-source choice this defaults to the first selected source. Find duplicates uses the catalog inventory and
 does not infer duplicate inputs from the selected audio source.
@@ -162,9 +165,9 @@ automatically retry or start another search. The user must run Find again to loa
 up to eight compact group JSON strings per request. A newer validated snapshot replaces the previous one; stale IDs
 are rejected. This avoids copying the full metadata graph or one large string through IPC and contextBridge.
 The renderer decodes groups and scores suggestions in short batches that yield for input and paint. A visible
-loading status disables Find and album selection/move actions until preparation finishes. Changing the backend context
+loading status disables Find and album selection/copy actions until preparation finishes. Changing the backend context
 or legacy catalog path invalidates pending preparation; late results cannot restore stale groups or selections.
-Reader failures remain visible errors. Draft collection edits preserve submitted results but gate moves against their
+Reader failures remain visible errors. Draft collection edits preserve submitted results but gate copies against their
 identity. Page navigation and editing the next report's output filename do not invalidate duplicate results (UI-K-009).
 Validated groups become available before advisory scoring,
 so a scoring failure cannot hide the report. Loading results or returning to Find never scrolls or moves focus
@@ -179,25 +182,23 @@ Only a completed Find starts report preparation; there is no saved-report picker
 opening an existing duplicate-results JSON file. The visible report heading identifies the current search's output
 filename and creation time when recorded. The background reader is retained for automatic loading of generated results,
 bounded group transfers, cancellation and folder authorization. It passes through the report's optional descriptive
-`context` (malformed context is dropped, never fatal) for the results summary; it never authorizes moves.
+`context` (malformed context is dropped, never fatal) for the results summary; it never authorizes review copies.
 **Close results** clears the renderer state and calls `duplicates:close-report`, which releases the main-process
 snapshot and the album folders it allowed opening. Reports are snapshots, not fresh verification. Desktop does not track
 or restore previous searches after restart; old report files and existing user-data pointers are left untouched.
 Missing/corrupt reports remain explicit errors; reports are neither deleted nor silently regenerated.
 A fresh default report path remains unique.
 **Find** is report-only: its request carries no `duplicateQuarantinePaths`, so earlier checkbox selections are never
-re-sent, and the report stays visible afterwards, also after a move (UI-K-005). The main process remembers the
+re-sent, and the report stays visible afterwards, also after a review copy (UI-K-010). The main process remembers the
 albums of the latest validated report; **Open folder**/**Open all folders** (`duplicates:open-album-folder`) open only
 those existing directories through the shell, so the renderer cannot open arbitrary paths. Authorization and stat
 use the original report path; Windows namespace prefixes (`\\?\` and `\\?\UNC\`) are removed only for the shell
 launch. Shell failures name the path and include the OS reason and a file-manager/refresh workaround.
-Users select individual albums, keep at least one per group (albums already moved count as marked), and confirm the
-move (`moveSelectedAlbums`, UI-K-005), which names its destination `<output-root>/removed-duplicates`. Only then are the
-paths sent as a separate `duplicates` request with `duplicateSelectionAction: "move"` (`duplicateMoveParameters`). This
-is the only Desktop action that changes a source library: the backend copies and verifies each album before removing
-the original and refuses a request that would empty a group. Catalog JSON and databases are unchanged; the user scans
-again afterwards. If the run's ready event lacks `duplicates.move.v1`, the older backend only copied to `quarantine`
-and the result says so instead of reporting a move. A failed move shows that some albums may already be moved.
+Users can select any reported album for review and confirm the copy (`copySelectedAlbumsForReview`, UI-K-010), which
+names its destination `<output-root>/quarantine`. Only then are the selected paths sent as a separate `duplicates`
+request with `duplicateSelectionAction: "copy"` (`duplicateCopyParameters`). Duplicate review has no source-moving
+or source-deleting action; the originals and catalog data remain unchanged. A failed copy reports that some review
+copies may already exist, without implying any source album changed.
 Find captures its saved selection profile when the search starts. Once the validated report is loaded,
 `duplicateAutoSelect.mjs#autoSelectDuplicateAlbums` pre-checks eligible albums without an Apply step.
 If the profile cannot be loaded, the report remains available for manual review.
@@ -213,19 +214,19 @@ report-derived metadata score; metadata cannot reverse the chosen quality tier, 
 be met. Reported clipping and sample-count findings affect quality evidence. Unknown data contributes no score. The
 result names the profile and explains each decision;
 manual checkbox edits are tracked separately and a profile re-application requires confirmation when those edits
-would be replaced. Clearing suggestions leaves manual selections intact. Auto-selection is not move authorization:
-the existing explicit move confirmation, output destination and backend revalidation remain authoritative (UI-K-005).
+would be replaced. Clearing suggestions leaves manual selections intact. Auto-selection is not copy authorization:
+the separate explicit copy confirmation, output destination and backend revalidation remain authoritative (UI-K-010).
 The UI does not authorize unspecified paths. Toolkit CLI/menu behavior remains without automatic ranking.
 `App` keeps one asynchronous `createDuplicateAutoSelector(report)` per loaded report. It caches profile-independent
 facts by report object identity, so switching profiles only re-ranks; a report must not be mutated while its selector
 is in use. Cancellation discards partial results. The synchronous `autoSelectDuplicateAlbums` entry point uses fresh
 caches for each call and shares the same scoring rules.
-Each group has a move button restricted to its selected, not-yet-moved albums; the global move button still sends all
-selected albums. Both share the same confirmation and worker request flow. Completing a group move clears only its
-submitted selections, preserving selections in other groups.
+Each group has a copy button restricted to its selected albums; the global copy button still sends all selected albums.
+Both share the same confirmation and worker request flow. Completing a group copy clears only its submitted selections,
+preserving selections in other groups. Copy completion is reported without removing albums from the review list or source.
 The Find action stays with the catalog and report paths, above a separate, collapsible review section. The profile
 controls identify which profile produced the current suggestions; the group filter affects visibility, not selection
-or the scope of the global move. Filtered-out groups stay mounted with `hidden`, so changing the filter does not
+or the scope of the global copy. Filtered-out groups stay mounted with `hidden`, so changing the filter does not
 remount the list and keeps groups expanded. Groups start collapsed. Expanding one mounts its editions and group-scoped
 actions. Collapsed headings compute only their title, not a full album inventory, and `content-visibility` defers
 offscreen collapsed-row layout/paint while retaining native disclosure, keyboard access and selection state.

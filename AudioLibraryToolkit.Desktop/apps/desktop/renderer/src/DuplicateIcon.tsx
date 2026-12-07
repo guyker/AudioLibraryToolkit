@@ -3,7 +3,7 @@ const paths = {
   folder: "M3 8V5h6l2 2h10v3M3 10h19l-3 9H4L2 10Z",
   compare: "M3 5h18v14H3zM12 5v14M6 9h3m-3 4h3m6-4h3m-3 4h3",
   evidence: "M3 6l1.5 1.5L7 4.5M10 6h11M3 12l1.5 1.5L7 10.5M10 12h11M4 18h2m4 0h11",
-  move: "M3 10V5h6l2 2h9v3M3 13v6h10m0-5h8m-3-3 3 3-3 3",
+  copy: "M8 8V4h12v12h-4M4 8h12v12H4z",
 };
 
 export function DuplicateIcon({ name }: { name: keyof typeof paths }) {

@@ -25,8 +25,10 @@ function installBridge(profiles, repeatedSources = false) {
   let snapshot = { path: "generated-config.json", revision: "fixture", exists: true, configuration: {
     Version: "1.11.0",
     Library: { OutDirectory: "C:\\generated-output", MediaDirectoryList: [
-      { mediaPath: "C:\\fixture\\First", mediaName: "First", isActive: true },
-      { mediaPath: "C:\\fixture\\Second", mediaName: "Second", isActive: false, custom: 7 },
+      { LibraryId: "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", mediaPath: "C:\\fixture\\First",
+        mediaName: "First", isActive: true },
+      { LibraryId: "d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841", mediaPath: "C:\\fixture\\Second",
+        mediaName: "Second", isActive: false, custom: 7 },
     ] },
     Scan: { ScanTier: "analysis", ScanFlacMetadataArchives: true },
     Tools: { FFmpeg: { Flac: flacSettings({ lpc_type: 2 }),
@@ -238,11 +240,11 @@ async function exercisePauseSettings() {
   button("Restore defaults").click();
   await until(() => policy().value === "album");
   const draftOnly = window.desktopSettings.pauseScope === "item";
-  button("Build a catalog").click();
-  await until(() => button("Start scan"));
+  button("Catalog library").click();
+  await until(() => button("Start catalog"));
   window.holdOperation = true;
-  button("Start scan").click();
-  await until(() => window.operation?.operation === "scan");
+  button("Start catalog").click();
+  await until(() => window.operation?.operation === "catalog");
   window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
   await until(() => button("Pause"));
   const singlePause = [...document.querySelectorAll("button")]
@@ -262,7 +264,7 @@ async function exercisePauseSettings() {
   window.emitEvent({ type: "started" });
   window.emitEvent({ type: "progress", message: "Must not replace the pause message" });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const pendingSurvivesProgress = document.body.innerText.includes("Pausing scan inventory");
+  const pendingSurvivesProgress = document.body.innerText.includes("Pausing catalog inventory");
   window.completeOperation();
   await until(() => !button("Pausing…"));
   button("Convert audio").click();
@@ -272,7 +274,7 @@ async function exercisePauseSettings() {
   window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
   await new Promise((resolve) => setTimeout(resolve, 10));
   const previewNotPausable = !button("Pause");
-  window.unfinishedJobs = [{ jobId: "scan-fixture", operation: "scan", status: "paused", state: "paused",
+  window.unfinishedJobs = [{ jobId: "catalog-fixture", operation: "catalog", status: "paused", state: "paused",
     input: "C:\\fixture\\First", output: "C:\\generated-output", created: "", updated: "", pauseReason: "user",
     lastItem: "", pid: 0, sessions: 1, total: 12, completed: 5, failed: 0, suspects: [], invocation: {} }];
   window.completeOperation();
@@ -285,7 +287,7 @@ async function exercisePauseSettings() {
   window.completeOperation();
   await until(() => button("Resume"));
   window.runPrompts.length = 0;
-  const changedSettingsMessage = "Job scan-fixture was started with a different configuration " +
+  const changedSettingsMessage = "Job catalog-fixture was started with a different configuration " +
     "(output-shaping settings changed). Restore the configuration, or resume with --accept-changes to continue.";
   button("Resume").click();
   await until(() => window.operation?.operation === "resume" && !button("Resume"));
@@ -309,7 +311,7 @@ async function exercisePauseSettings() {
   await until(() => window.desktopSettings.backendPath === "fixture-backend-reconnected" &&
     window.jobListCalls > jobsBeforeReconnect);
   window.rejectStartOperation = true;
-  button("Build a catalog").click();
+  button("Catalog library").click();
   await until(() => button("Resume"));
   button("Resume").click();
   await until(() => document.body.innerText.includes("Fixture worker launch failed") && button("Resume"));
@@ -483,8 +485,8 @@ async function exercise() {
   const savedBeforeScan = window.saveCount;
   button("Validate and save backend settings").click();
   await until(() => window.saveCount > savedBeforeScan);
-  button("Build a catalog").click();
-  await until(() => button("Start scan"));
+  button("Catalog library").click();
+  await until(() => button("Start catalog"));
   const selectors = [...document.querySelectorAll(".operation-form select")];
   const tier = selectors.find((select) => select.textContent.includes("Audio analysis"));
   const archive = [...document.querySelectorAll(".operation-form label")]
@@ -500,7 +502,7 @@ async function exercise() {
     .some((field) => field.textContent.includes("Source library"));
   const restoredTier = tier.value;
   const beforeScan = window.operations.length;
-  button("Start scan").click();
+  button("Start catalog").click();
   await until(() => window.operations.length > beforeScan);
   const scanBatch = structuredClone(window.operation);
   document.querySelector(".settings-link").click();
@@ -538,8 +540,8 @@ async function exercise() {
   await until(() => button("Preview operation"));
   const emptyConvertBlocked = button("Preview operation").disabled &&
     document.querySelectorAll('.run-source-list input').length === 0;
-  button("Build a catalog").click();
-  const emptyScanBlocked = (await until(() => button("Start scan"))).disabled;
+  button("Catalog library").click();
+  const emptyScanBlocked = (await until(() => button("Start catalog"))).disabled;
   button("Manage source libraries").click();
   await until(() => document.querySelector(".settings-page"));
   button("Duplicate selection").click();
@@ -601,10 +603,10 @@ async function exerciseRepeatedSources() {
   button("Start conversion").click();
   await until(() => window.operations.length === 2 && button("Preview operation"));
   const execution = structuredClone(window.operation);
-  button("Build a catalog").click();
-  await until(() => button("Start scan"));
+  button("Catalog library").click();
+  await until(() => button("Start catalog"));
   window.holdOperation = true;
-  button("Start scan").click();
+  button("Start catalog").click();
   await until(() => window.operations.length === 3 && document.querySelector(".run-source-list").disabled);
   const scan = structuredClone(window.operation);
   window.completeOperation();
@@ -743,9 +745,13 @@ app.whenReady().then(async () => {
   await window.webContents.executeJavaScript('document.querySelector(".glyph-convert").parentElement.click()');
   const result = await window.webContents.executeJavaScript(`(${exercise})()`);
   assert.deepEqual(result.libraryPatch.Library.MediaDirectoryList, [
-    { mediaPath: "C:\\fixture\\Second", mediaName: "Renamed", isActive: true, custom: 7 },
-    { mediaPath: "C:\\fixture\\Third", mediaName: null, isActive: true },
+    { LibraryId: "d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841", mediaPath: "C:\\fixture\\Second",
+      mediaName: "Renamed", isActive: true, custom: 7 },
+    { LibraryId: result.libraryPatch.Library.MediaDirectoryList[1].LibraryId,
+      mediaPath: "C:\\fixture\\Third", mediaName: null, isActive: true },
   ]);
+  assert.match(result.libraryPatch.Library.MediaDirectoryList[1].LibraryId,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   assert.deepEqual(result.formatPatch, { Tools: { FFmpeg: { Flac: { BitsPerSample: 24, ExtraEncoderOptions: {} } } } });
   assert.deepEqual(result.initialSources.map((source) => source.disabled), [false, false]);
   assert.ok(result.initialSources[0].text.includes("First") && result.initialSources[1].text.includes("Second"));

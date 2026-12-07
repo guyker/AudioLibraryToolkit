@@ -1,5 +1,6 @@
 #include "DecodeAnalyzer.h"
 #include "FFmpeg.h"
+#include "TestAppSettings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,12 @@ void require(bool condition, const char* message)
 int main(int argc, char* argv[])
 {
     try {
+        if (argc > 1) {
+            const auto fixtureDirectory = std::filesystem::path(argv[argc - 1]).parent_path();
+            std::string settingsError;
+            require(loadTestAppSettings(fixtureDirectory, fixtureDirectory, settingsError),
+                "Could not initialize isolated test settings");
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--proof") {
             FFmpeg::initialize_ffmpeg_logging();
             const auto proof = DecodeAnalyzer::Prove(argv[3], std::string_view(argv[2]) == "flac");

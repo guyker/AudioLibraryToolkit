@@ -3,13 +3,12 @@ id: K-083
 kind: decision
 title: "Source libraries are read-only except confirmed duplicate moves"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-076, K-077]
+superseded_by: K-109
 created: 2026-11-30
 reviewed: 2026-12-03
 cites:
-  - path: AudioLibraryToolkit/src/duplicates/DuplicateReview.cpp
-    symbol: removeVerifiedSource
   - path: AudioLibraryToolkit/src/duplicates/DuplicateReview.cpp
     symbol: "DuplicateReview::ReviewGroup"
   - path: AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp

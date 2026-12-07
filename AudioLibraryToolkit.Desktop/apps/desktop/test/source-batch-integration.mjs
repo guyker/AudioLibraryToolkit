@@ -44,9 +44,9 @@ try {
   } });
   assert.equal(saved.status, "succeeded", saved.stderr);
   const originalConfig = await readFile(configPath, "utf8");
-  for (const [operation, mode] of [["convert", "preview"], ["convert", "run"], ["scan", "run"]]) {
+  for (const [operation, mode] of [["convert", "preview"], ["convert", "run"], ["catalog", "run"]]) {
     const request = { requestId: `${operation}-${mode}`, operation, mode, inputPaths: paths,
-      parameters: { configPath, inputPath: paths[0], ...(operation === "convert" ? { target: "flac" } : { tier: "catalog" }) } };
+      parameters: { configPath, inputPath: paths[0], ...(operation === "convert" ? { target: "flac" } : { profile: "standard", exportJson: true }) } };
     const result = await runSourceBatch(request, sourceBatchPaths(request),
       (workerRequest, onEvent) => client.run(workerRequest, { requestId: request.requestId, onEvent }),
       { signal: new AbortController().signal, onSource() {}, onEvent() {} });
@@ -57,7 +57,7 @@ try {
     assert.equal(await estimateAlbums(source, new AbortController().signal), 1);
   assert.deepEqual(await hashes(), originals, "Source audio changed.");
   assert.equal(await readFile(configPath, "utf8"), originalConfig, "Session choices changed the saved configuration.");
-  console.log("Generated inactive sources: two-source previews, conversion, scan and estimates passed; config/audio unchanged.");
+  console.log("Generated inactive sources: two-source previews, conversion, catalog and estimates passed; config/audio unchanged.");
 } finally {
   await rm(root, { recursive: true, force: true });
 }

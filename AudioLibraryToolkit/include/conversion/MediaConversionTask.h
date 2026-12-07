@@ -51,6 +51,12 @@ public:
     void SetSegment(CueSegment segment) { _segment = std::move(segment); }
     // Embed this album cue sheet's text as the CUESHEET tag of a FLAC output (not for cue-track segments).
     void SetEmbeddedCue(fs::path cueSheet) { _embeddedCue = std::move(cueSheet); }
+    void SetExpectedSourceSnapshots(ConversionFileSnapshot source,
+        std::optional<std::pair<fs::path, ConversionFileSnapshot>> associated = std::nullopt)
+    {
+        _sourceSnapshot = source;
+        _associatedSourceSnapshot = std::move(associated);
+    }
 
     virtual ~MediaConversionTask() {}
 
@@ -73,6 +79,8 @@ protected:
     bool _computedReplayGain{ false };
     std::optional<CueSegment> _segment;
     fs::path _embeddedCue;
+    std::optional<ConversionFileSnapshot> _sourceSnapshot;
+    std::optional<std::pair<fs::path, ConversionFileSnapshot>> _associatedSourceSnapshot;
 
     int _status;
 };

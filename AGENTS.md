@@ -16,8 +16,8 @@ platform-specific code behind narrow platform abstractions or conditional implem
 
 **Absolute rule: source library folders are read-only.** No option, command, worker request or failure path may
 create, modify, rename or delete anything inside a source library. Temporary and generated files belong only in the
-output tree or system temp. The single exception is moving duplicate albums the user explicitly selected and
-confirmed in "Find duplicates" (worker `duplicateSelectionAction: "move"`, K-083); do not add others.
+output tree or system temp. Duplicate review may copy an explicitly selected album to the output quarantine after
+confirmation, but it never removes or changes the source. Reject legacy requests that ask to move duplicate albums.
 See `.github/instructions/audio-cpp.instructions.md`.
 
 ## Map

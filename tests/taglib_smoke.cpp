@@ -8,6 +8,7 @@
 #include <taglib/flac/flacfile.h>
 #include <taglib/ogg/xiphcomment.h>
 #include "TagLibReader.h"
+#include "TestAppSettings.h"
 
 static void require(bool condition, const char* message) {
     if (!condition) {
@@ -18,6 +19,10 @@ static void require(bool condition, const char* message) {
 int main(int argc, char** argv) {
     try {
         require(argc == 3, "Expected generated FLAC and MP3 fixtures");
+        std::string settingsError;
+        const auto fixtureDirectory = std::filesystem::path(argv[1]).parent_path();
+        require(loadTestAppSettings(fixtureDirectory, fixtureDirectory, settingsError),
+            "Could not initialize isolated test settings");
         const auto missing = std::filesystem::path(argv[1]).parent_path() / "missing-fixture.flac";
         const auto missingResult = TagLibReader::Read(missing, "missing-fixture.flac");
         require(!missingResult.record && missingResult.diagnostics.size() == 1 &&

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -12,11 +15,9 @@ enum class CommandAction
     None,
     Convert,
     Repair,
-    Scan,
+    Catalog,
     Duplicates,
     ListCatalogs,
-    RemoveCatalog,
-    DatabaseImport,
     InitializeConfig,
     InitializeDefaultConfig,
     ReadConfiguration,
@@ -38,12 +39,11 @@ struct CommandLineOptions
     std::string configurationPatch;
     std::string logLevel;
     std::string reportPath;
-    std::vector<std::string> duplicateJsonDirectories;
+    std::vector<std::string> duplicateLibraryIds;
+    std::vector<std::string> catalogLibraries;
     std::set<std::string> repairRules;
     RepairCategoryOptions::Overrides repairCategories;
     std::vector<std::string> duplicateQuarantinePaths;
-    // Worker-only: move selected duplicates out of the source library instead of copying them.
-    bool duplicateMoveSources{ false };
     std::size_t repairJobs{ 4 };
     bool repairDryRun{ false };
     bool legacyRepairProgress{ false };
@@ -56,9 +56,15 @@ struct CommandLineOptions
     bool openDuplicateFolders{ false };
     bool fullRescan{ false };
     bool archiveFlacMetadata{ false };
-    bool noArchiveFlacMetadata{ false };
+    bool allowMassRemoval{ false };
     std::string scanTier{ "catalog" };
     bool scanTierSpecified{ false };
+    std::map<std::string, bool> catalogGroupOverrides;
+    std::vector<std::string> catalogGroupsToInclude;
+    std::vector<std::string> catalogGroupsToExclude;
+    bool exportCatalogJson{ false };
+    std::optional<std::uint64_t> catalogBaseGeneration; // Internal catalog job replay only.
+    bool interactiveCatalogResume{ false };
     // Persistent jobs (F-014): resume <id>, jobs list|dismiss|retry.
     std::string jobId;
     std::string jobsCommand;
@@ -70,9 +76,9 @@ struct CommandLineOptions
     // Job-replay only: output library folder name when it differs from the input folder name
     // (menu libraries named by mediaName). Not a CLI or worker parameter.
     std::string outputName;
-    // Repair and scan bindings; conversion carries its own in conversion.job.
+    // Repair and catalog bindings; conversion carries its own in conversion.job.
     Jobs::JobBinding repairJob{};
-    Jobs::JobBinding scanJob{};
+    Jobs::JobBinding catalogJob{};
     ConversionOptions conversion;
 };
 

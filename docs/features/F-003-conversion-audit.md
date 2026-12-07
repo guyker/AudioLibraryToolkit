@@ -53,7 +53,8 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Files and schemas (`conversion-audit.json`); Output-directory anchoring; Contracts
   (ownership, reserved names)
-- K-029 preservation audit, K-097 failure/pause marking and ownership (supersedes K-030), K-024 sequential stop-on-error,
+- K-029 preservation audit, K-097 failure/pause marking and ownership, K-117 conversion Update manifest trust,
+  K-024 sequential stop-on-error,
   K-089 complete folders and skipped unchanged folders, K-088 direct TagLib verification of MP3 tags
 
 ## Acceptance checks
@@ -80,6 +81,15 @@ or failure folder (F-013). Failures after encoding begins retain the normal audi
 - [ ] Expected generated-field differences remain present in the audit even when they are not console warnings.
 - [ ] Repeated FLAC date comments with sidecars disabled are written to ID3v2.4 and verified by the audit.
 
+## Update manifest
+Schema version 2 audits include a `profileFingerprint` and, for installed/up-to-date audio and companions,
+source/output size and modification-time snapshots; cue-derived tracks also include the associated cue snapshot.
+Update trusts only completed or completed-with-errors manifests with matching roots, target and profile. The report
+records `unverifiedOutputPolicy` when explicitly chosen, counts and relative-path arrays for `unverifiedOutputs`,
+`profileMismatches`, and `orphanOutputs`, plus `keptUnverifiedOutputs`. A kept-unverified destination is deliberately
+not promoted to trusted state. Orphans are reported but never removed.
+
 ## Known limitations
-- `schemaVersion` 1; no reader in this repository consumes the report.
+- Snapshot validation uses size and modification time, not content hashes; an edit preserving both can evade
+  detection.
 - A crash (not a handled error) leaves the marker and temporaries without a report.

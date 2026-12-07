@@ -3,7 +3,7 @@ id: K-070
 kind: defect
 title: "Windows Release duplicate matching can lose artist evidence"
 area: [AudioLibraryToolkit]
-status: active
+status: fixed
 created: 2026-11-24
 reviewed: 2026-11-24
 cites:

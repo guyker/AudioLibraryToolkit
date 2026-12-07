@@ -105,7 +105,7 @@ void promptChoices()
         "EOF did not stop review safely");
     require(fixture.review("invalid\nSTOP\n").action == DuplicateReview::Action::Stop,
         "Invalid input advanced without a valid choice");
-    require(fixture.review("1\n\nSTOP\n").movedAlbum == 0,
+    require(fixture.review("1\n\nSTOP\n").copiedAlbum == 0,
         "Cancelled copy was executed");
     require(fixture.review("2\n").action == DuplicateReview::Action::Stop,
         "EOF at COPY confirmation was not safe");
@@ -125,12 +125,12 @@ void copyAlbum(int choice, bool longPath = false)
     write(fixture.output / "deleted" / "previous.txt", "previous");
     const auto sourceBefore = snapshot(fixture.library);
     const auto result = fixture.review(std::to_string(choice) + "\nCOPY\n\n");
-    require(result.action == DuplicateReview::Action::Continue && result.movedAlbum == choice,
+    require(result.action == DuplicateReview::Action::Continue && result.copiedAlbum == choice,
         "Confirmed copy failed or did not pause afterward");
     require(snapshot(fixture.library) == sourceBefore, "Quarantine copy changed the source library");
     require(fs::equivalent(result.destination.parent_path().parent_path(), fixture.output / "quarantine"),
-        "Moved album was not placed under quarantine");
-    require(read(result.destination / "track.flac") == trackBytes, "Moved track changed");
+        "Copied album was not placed under quarantine");
+    require(read(result.destination / "track.flac") == trackBytes, "Copied track changed");
     require(read(keep / "track.flac") == keepBytes, "Kept album changed");
     require(read(fixture.output / "quarantine" / "unrelated.txt") == "unrelated",
         "Unrelated quarantine output changed");
@@ -139,36 +139,36 @@ void copyAlbum(int choice, bool longPath = false)
     require(read(result.destination.parent_path() / "move.json").find("\"completed\"") != std::string::npos,
         "Completed copy receipt missing");
     if (choice == 1) {
-        require(read(result.destination / "artwork" / "cover.jpg") == "picture", "Artwork was not moved");
-        require(read(result.destination / "playlist.m3u") == "track.flac", "Playlist was not moved");
-        require(fs::is_directory(result.destination / "empty"), "Empty subdirectory was not moved");
+        require(read(result.destination / "artwork" / "cover.jpg") == "picture", "Artwork was not copied");
+        require(read(result.destination / "playlist.m3u") == "track.flac", "Playlist was not copied");
+        require(fs::is_directory(result.destination / "empty"), "Empty subdirectory was not copied");
     }
-    const auto secondMove = DuplicateReview::ReviewPair;
+    const auto secondCopy = DuplicateReview::ReviewPair;
     std::istringstream input("1\nCOPY\nSTOP\n");
     std::ostringstream messages;
-    const auto repeat = secondMove(keep, result.destination, { fixture.library },
+    const auto repeat = secondCopy(keep, result.destination, { fixture.library },
         fixture.output, false, input, messages);
-    require(repeat.movedAlbum == 1 && repeat.action == DuplicateReview::Action::Stop,
-        "Second move or stop-after-move failed");
+    require(repeat.copiedAlbum == 1 && repeat.action == DuplicateReview::Action::Stop,
+        "Second copy or stop-after-copy failed");
     require(repeat.destination != result.destination && fs::exists(result.destination),
         "Repeated album name overwrote a prior copy");
     require(snapshot(fixture.library) == sourceBefore, "Repeated quarantine copy changed the source library");
 }
 
-void unsafeMoves()
+void unsafeSelections()
 {
     {
         Fixture fixture;
         const auto result = fixture.review("1\nCOPY\n", { fixture.first, fixture.library });
-        require(result.action == DuplicateReview::Action::Error, "Library root could be moved");
-        require(fs::exists(fixture.first / "track.flac"), "Refused root move changed source");
+        require(result.action == DuplicateReview::Action::Error, "Library root could be copied");
+        require(fs::exists(fixture.first / "track.flac"), "Refused root copy changed source");
     }
     {
         Fixture fixture;
         fixture.second = fixture.first / "nested";
         write(fixture.second / "track.flac", "nested album");
         require(fixture.review("1\nCOPY\n").action == DuplicateReview::Action::Error,
-            "Nested kept album could be moved");
+            "Nested kept album could be copied");
         require(fs::exists(fixture.second / "track.flac"), "Nested kept album changed");
     }
     {
@@ -184,7 +184,7 @@ void unsafeMoves()
         fs::create_directory_symlink(fixture.second, fixture.first / "linked", ec);
         if (!ec) {
             require(fixture.review("1\nCOPY\n").action == DuplicateReview::Action::Error,
-                "Album containing a directory link could be moved");
+                "Album containing a directory link could be copied");
             require(fs::exists(fixture.first / "track.flac") &&
                 read(fixture.second / "track.flac") == "keep", "Link refusal changed source");
         }
@@ -222,26 +222,26 @@ void relativePaths()
     const auto result = fixture.review("1\nCOPY\n\n", { fs::path("library") });
     const bool restored = fs::equivalent(fs::current_path(), fixture.root);
     fs::current_path(previous);
-    require(restored, "Move did not restore its working directory");
-    require(result.action == DuplicateReview::Action::Continue && result.movedAlbum == 1,
+    require(restored,     "Quarantine copy did not restore its working directory");
+    require(result.action == DuplicateReview::Action::Continue && result.copiedAlbum == 1,
         "Relative configured paths changed meaning while output was anchored");
     require(read(result.destination / "track.flac") == std::string(150000, 'x'),
         "Relative output did not preserve the album");
     require(snapshot(fixture.library) == sourceBefore, "Relative quarantine copy changed the source library");
 }
 
-void movedPathContainment()
+void copiedPathContainment()
 {
     Fixture fixture;
-    const auto moved = fs::weakly_canonical(fixture.first);
-    require(DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.first), moved),
-        "Moved album was not excluded from later pairs");
-    require(DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.first / "artwork"), moved),
-        "Moved descendant was not excluded from later pairs");
-    require(!DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.second), moved) &&
-        !DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.library), moved) &&
-        !DuplicateReview::IsSameOrChildPath(fs::path(moved.native() + fs::path("-other").native()), moved),
-        "Moving an album incorrectly excluded other albums");
+    const auto copied = fs::weakly_canonical(fixture.first);
+    require(DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.first), copied),
+        "Copied album was not excluded from later pairs");
+    require(DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.first / "artwork"), copied),
+        "Copied descendant was not excluded from later pairs");
+    require(!DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.second), copied) &&
+        !DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(fixture.library), copied) &&
+        !DuplicateReview::IsSameOrChildPath(fs::path(copied.native() + fs::path("-other").native()), copied),
+        "Copying an album incorrectly excluded other albums");
 }
 
 void reviewGroup()
@@ -259,98 +259,30 @@ void reviewGroup()
         return std::pair{ result, messages.str() };
     };
     const auto [invalid, invalidText] = run("0\n4\nabc\n2\nno\n\n");
-    require(invalid.action == DuplicateReview::Action::Continue && invalid.movedAlbums.empty(),
-        "Invalid or cancelled group choices moved an album");
+    require(invalid.action == DuplicateReview::Action::Continue && invalid.copiedAlbums.empty(),
+        "Invalid or cancelled group choices copied an album");
     require(invalidText.find("Invalid choice") != std::string::npos, "Invalid group choice not reported");
     require(!fs::exists(fixture.output), "Cancelled group review created output");
 
     const auto [blocked, blockedText] = run("2\nSTOP\n");
-    require(blocked.action == DuplicateReview::Action::Stop && blocked.movedAlbums.empty(),
-        "Moving the bridge album in a non-clique group was allowed");
+    require(blocked.action == DuplicateReview::Action::Stop && blocked.copiedAlbums.empty(),
+        "Quarantining the bridge album in a non-clique group was allowed");
     require(blockedText.find("remaining albums would split into groups") != std::string::npos,
         "Disconnected-group refusal was not explained");
 
     const auto sourceBefore = snapshot(fixture.library);
-    const auto [moved, movedText] = run("1\nCOPY\n2\nCOPY\n\n");
-    require(moved.action == DuplicateReview::Action::Continue &&
-        moved.movedAlbums == std::vector<std::size_t>{ 0, 1 } && moved.destinations.size() == 2,
+    const auto [copied, copiedText] = run("1\nCOPY\n2\nCOPY\n\n");
+    require(copied.action == DuplicateReview::Action::Continue &&
+        copied.copiedAlbums == std::vector<std::size_t>{ 0, 1 } && copied.destinations.size() == 2,
         "Group review did not copy the chosen albums in order");
     require(snapshot(fixture.library) == sourceBefore, "Group quarantine changed the source library");
-    require(read(moved.destinations[0] / "track.flac") == std::string(150000, 'x') &&
-        read(moved.destinations[1] / "track.flac") == "keep", "Group copy changed album content");
-    require(movedText.find("[quarantined]") != std::string::npos,
+    require(read(copied.destinations[0] / "track.flac") == std::string(150000, 'x') &&
+        read(copied.destinations[1] / "track.flac") == "keep", "Group copy changed album content");
+    require(copiedText.find("[quarantined]") != std::string::npos,
         "Quarantined album not marked in the group list");
-    require(movedText.find("Direct matches: 1-2 2-3") != std::string::npos,
+    require(copiedText.find("Direct matches: 1-2 2-3") != std::string::npos,
         "Direct match relationships were not displayed");
 }
-
-void moveGroup()
-{
-    Fixture fixture;
-    const auto third = fixture.library / "third";
-    write(third / "track.flac", "third");
-    const std::vector<fs::path> albums{ fixture.first, fixture.second, third };
-    const std::vector<std::pair<std::size_t, std::size_t>> directMatches{ { 0, 1 }, { 1, 2 }, { 0, 2 } };
-    const auto run = [&](const std::string& choices) {
-        std::istringstream input(choices);
-        std::ostringstream messages;
-        auto result = DuplicateReview::ReviewGroup(albums, directMatches, { fixture.library },
-            fixture.output, false, input, messages, true);
-        return std::pair{ result, messages.str() };
-    };
-    const auto trackTime = fs::last_write_time(fixture.first / "track.flac");
-    const auto [cancelled, cancelledText] = run("1\nCOPY\n\n");
-    require(cancelled.movedAlbums.empty() && fs::exists(fixture.first / "track.flac"),
-        "Move mode accepted COPY as a move confirmation");
-    require(cancelledText.find("Type MOVE to confirm") != std::string::npos, "Move confirmation not shown");
-
-    const auto keptBefore = snapshot(fixture.second);
-    const auto [moved, movedText] = run("1\nMOVE\n3\nMOVE\n2\n\n");
-    require(moved.action == DuplicateReview::Action::Continue &&
-        moved.movedAlbums == std::vector<std::size_t>{ 0, 2 } && moved.destinations.size() == 2,
-        "Move mode did not move exactly the chosen albums");
-    require(!fs::exists(fixture.first) && !fs::exists(third), "Moved source albums still exist");
-    require(snapshot(fixture.second) == keptBefore, "The remaining album was changed");
-    require(movedText.find("Invalid choice") != std::string::npos,
-        "Selecting the last remaining album was not refused");
-    const auto removedRoot = fs::weakly_canonical(fixture.output / "removed-duplicates");
-    require(DuplicateReview::IsSameOrChildPath(fs::weakly_canonical(moved.destinations[0]), removedRoot),
-        "Moved album is not under the removed-duplicates output folder");
-    require(read(moved.destinations[0] / "track.flac") == std::string(150000, 'x') &&
-        read(moved.destinations[0] / "artwork" / "cover.jpg") == "picture" &&
-        fs::is_directory(moved.destinations[0] / "empty") &&
-        fs::last_write_time(moved.destinations[0] / "track.flac") == trackTime,
-        "Moved album content differs");
-    require(read(moved.destinations[0].parent_path() / "move.json").find("\"state\":\"moved\"") !=
-        std::string::npos, "Move receipt does not record completion");
-    require(!fs::exists(fixture.output / "quarantine"), "Move mode wrote to the quarantine folder");
-}
-
-#ifdef _WIN32
-void failedMoveRemoval()
-{
-    Fixture fixture;
-    const auto locked = fixture.first / "artwork" / "cover.jpg";
-    const auto handle = CreateFileW(locked.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    require(handle != INVALID_HANDLE_VALUE, "Could not lock source fixture");
-    std::istringstream input("1\nMOVE\n");
-    std::ostringstream messages;
-    const auto result = DuplicateReview::ReviewGroup({ fixture.first, fixture.second }, { { 0, 1 } },
-        { fixture.library }, fixture.output, false, input, messages, true);
-    CloseHandle(handle);
-    require(result.action == DuplicateReview::Action::Error, "Locked source removal unexpectedly succeeded");
-    require(fs::exists(locked) && fs::exists(fixture.first / "track.flac"),
-        "Failed removal deleted source files beyond the failure point");
-    bool receiptFound = false;
-    for (const auto& entry : fs::directory_iterator(fixture.output / "removed-duplicates")) {
-        const auto receipt = read(entry.path() / "move.json");
-        receiptFound = receipt.find("\"state\":\"removing-source\"") != std::string::npos;
-        require(read(entry.path() / fixture.first.filename() / "track.flac") == std::string(150000, 'x'),
-            "Verified copy was not retained after a failed source removal");
-    }
-    require(receiptFound, "Receipt does not show the interrupted source removal");
-}
-#endif
 
 #ifdef _WIN32
 void failedCopy()
@@ -375,14 +307,12 @@ int main()
         copyAlbum(1);
         copyAlbum(2);
         copyAlbum(1, true);
-        unsafeMoves();
+        unsafeSelections();
         relativePaths();
-        movedPathContainment();
+        copiedPathContainment();
         reviewGroup();
-        moveGroup();
 #ifdef _WIN32
         failedCopy();
-        failedMoveRemoval();
 #endif
         return 0;
     }

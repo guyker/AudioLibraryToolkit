@@ -43,6 +43,7 @@
 #include <string_view>
 #include <filesystem>
 #include "MediaAlbum.h"
+#include "CatalogDatabase.h"
 #include "CommonUtils.h"
 
 enum class SortBy { AlbumName, Artist, AlbumArtist, Year, TrackCount };
@@ -52,6 +53,8 @@ struct ScanDiscoveryCounts
 {
 	size_t albums{ 0 };
 	size_t tracks{ 0 };
+	std::map<std::string, std::size_t> audioByExtension;
+	std::map<std::string, std::size_t> skippedByExtension;
 	// Folders deliberately not traversed because they exceed RecursionDirectorySearchDepth.
 	std::vector<std::filesystem::path> skippedDepthFolders;
 };
@@ -85,8 +88,9 @@ public:
 
 	//Export albums tracks information to a Database
 	bool ExportToDatabase(std::shared_ptr<DirectoryContentEntryList> albumListPtr,
-		std::filesystem::path path,
-		const std::optional<std::filesystem::path>& libraryRoot = std::nullopt);
+		const CatalogLibraryOptions& library,
+		const std::filesystem::path& databasePath,
+		bool allowMassRemoval = false);
 
 	// load albums from a Json file
 	std::shared_ptr<DirectoryContentEntryList> LoadAlbumsFromJSON(std::filesystem::path dirPath);

@@ -96,7 +96,7 @@ test("quality-first profile preselects the lower-quality copy and keeps one albu
   const result = autoSelectDuplicateAlbums(makeReport(), profile());
   assert.deepEqual(result.selectedAlbums, [paths[1]]);
   assert.equal(result.groups[0].decisions[paths[0]].action, "keep");
-  assert.equal(result.groups[0].decisions[paths[1]].action, "remove");
+  assert.equal(result.groups[0].decisions[paths[1]].action, "copy");
   assert.ok(result.groups[0].decisions[paths[1]].reasons[0].includes("point lead"));
 });
 

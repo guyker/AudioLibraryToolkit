@@ -48,6 +48,16 @@ namespace
 {
 std::mutex processLaunchMutex;
 
+bool matchesExpectedSnapshot(const fs::path& path, const ConversionFileSnapshot& expected)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec) return false;
+    const auto size = fs::file_size(path, ec);
+    if (ec || size != expected.sizeBytes) return false;
+    const auto modified = fs::last_write_time(path, ec);
+    return !ec && Jobs::FileTimeValue(modified) == expected.modifiedTicks;
+}
+
 class FFmpegProgressOutput
 {
 public:
@@ -1368,6 +1378,15 @@ int MediaConversionTask::InstallTemporaryOutput()
     std::error_code ec;
     if (!fs::is_regular_file(_targetTMPPath, ec) || ec) {
         spdlog::error("Converted temporary output is missing: {}", CommonUtils::utf8string_to_string(_targetTMPPath.u8string()));
+        _status = -1;
+        return _status;
+    }
+    if ((_sourceSnapshot && !matchesExpectedSnapshot(_sourcePath, *_sourceSnapshot)) ||
+        (_associatedSourceSnapshot &&
+            !matchesExpectedSnapshot(_associatedSourceSnapshot->first, _associatedSourceSnapshot->second))) {
+        _failureType = "SOURCE_CHANGED";
+        spdlog::error("Conversion source changed after planning; refusing to install output for '{}'.",
+            CommonUtils::path_to_utf8(_sourcePath));
         _status = -1;
         return _status;
     }

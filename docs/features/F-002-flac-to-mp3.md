@@ -70,7 +70,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 ## Entry points
 - `AudioLibraryToolkit convert <input> --to mp3 [--mp3-quality N] [--downmix-to-stereo] [--overwrite|--update] [--jobs N] [--continue-on-error]` →
   `app/AudioLibraryToolkitMain.cpp#RunWithArguments`
-- Menu option 6 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToMP3` (prompts in `app/AudioLibraryToolkitMain.cpp#ConfigureManualMp3`)
+- Menu option 1 (Convert library) → `app/AudioLibraryToolkitMain.cpp#ConvertConfiguredLibraries`; MP3 options are selected within the unified conversion flow.
 - `AudioLibraryToolkit convert <input> --to opus|aac [--bitrate N]` (same remaining options).
 - `AudioLibraryToolkit convert <input> --preset <name>` (`Conversion.Presets`; explicit options win).
 - Worker `convert` with `target: "mp3"`, `"opus"` or `"aac"` → `app/WorkerProtocol.cpp#makeOptions` → `app/ApplicationServices.cpp#ApplicationServices::Run` (F-012).
@@ -82,7 +82,7 @@ discard FLAC-only blocks, keep ReplayGain); every type can also skip the affecte
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Conversion; Files and schemas (sidecar)
-- K-038 metadata sidecar policy, K-065 output layout and retained menu defaults,
+- K-038 metadata sidecar policy,
   K-029 preservation audit, K-089 lossless MP3 sources and skipped folders, K-088 TagLib MP3 tag writing and verification,
   K-084 independent configurable format profiles, K-092 Opus/AAC tag and gain handling
 

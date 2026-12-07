@@ -10,17 +10,16 @@ tracked in `docs/features/`. Code is cited as `path#Symbol`.
 
 - converts audio to a separate output tree (configurable FLAC, default 16-bit / 44.1 kHz, or FLAC to MP3) without touching sources;
 - repairs FLAC/MP3 metadata by default; opt-in stream fixes require strict proof of identical decoded audio in a separate output tree;
-- scans libraries into JSON metadata batches;
-- finds probable duplicate albums from those batches;
-- imports the batches into a per-library SQLite database.
-
-It runs as explicit CLI commands, a versioned headless worker, or, with no arguments, a legacy interactive menu.
+- catalogs libraries into a shared per-user SQLite database, with optional JSON and native FLAC archive exports;
+- finds probable duplicate albums from the committed SQLite catalog in the interactive menu.
+Explicit CLI commands and the versioned headless worker remain separate entry points; their duplicate operation
+reads committed SQLite catalog snapshots.
 
 ## Component map
 
 | Component | Files | Responsibility |
 |---|---|---|
-| Entry and orchestration | `src/app/AudioLibraryToolkitMain.cpp` | `wmain`/`main` → `RunWithArguments`; `RunLegacyMenu` (menu, previews, `RUN` confirmation, `ManualOperationSummary`); scan, duplicate and DB-import flows |
+| Entry and orchestration | `src/app/AudioLibraryToolkitMain.cpp` | `wmain`/`main` → `RunWithArguments`; `RunLegacyMenu` (menu, previews, `RUN` confirmation, `ManualOperationSummary`); catalog, duplicate and catalog-management flows |
 | CLI parsing | `src/app/CommandLine.cpp`, `include/app/CommandLine.h` | `ParseCommandLine` (CLI11) → `CommandLineOptions` |
 | Application services | `src/app/ApplicationServices.cpp`, `include/app/ApplicationServices.h` | `ApplicationServices::Run` owns the shared non-interactive operation dispatch for CLI and worker requests; it delegates to conversion/repair components and narrow scan/catalog adapters |
 | Worker protocol | `src/app/WorkerProtocol.cpp`, `include/app/WorkerProtocol.h` | `--worker` JSON Lines request validation and typed `CommandLineOptions` mapping; worker requests call the shared application-service dispatcher, not the CLI parser |
@@ -37,13 +36,13 @@ It runs as explicit CLI commands, a versioned headless worker, or, with no argum
 | Preservation audit | `src/metadata/PreservationAudit.cpp`, `include/metadata/PreservationAudit.h` | `PreservationAudit::Compare` (tags, pictures, chapters, opaque blocks), `PreservationAudit::VerifyCopy` |
 | FFmpeg library access | `src/platform/FFmpeg.cpp`, `include/platform/FFmpeg.h`, `include/platform/FFmpegWrapper.h` | `FFmpeg::GetFFprobeMetadataAPI` (conversion/duplicate re-probes) and the process-wide log callback |
 | FFmpeg runtime | `src/platform/FFmpegRuntime.cpp`, `include/platform/FFmpegRuntime.h` | `ValidateLibraries` checks loaded library identity/location; `ResolveEncoder` selects and preflights the app-relative encoder or an explicit absolute override |
-| Catalog metadata | `src/metadata/TagLibReader.cpp`, `include/metadata/TagLibReader.h`, `include/catalog/MediaRecord.h`, `src/catalog/MediaRecordJson.cpp` | Read-only TagLib extraction, normalized multi-value tags, source-scoped raw tags, picture descriptors, and schema-v2 JSON |
+| Catalog metadata | `src/metadata/TagLibReader.cpp`, `include/metadata/TagLibReader.h`, `include/catalog/MediaRecord.h`, `include/catalog/CatalogExtractionSelection.h`, `src/catalog/MediaRecordJson.cpp` | Read-only TagLib extraction, mandatory and optional extraction groups, group coverage, normalized multi-value tags, source-scoped raw tags, picture descriptors, and schema-v2 JSON |
 | Track/album model | `src/media/MediaTrack.cpp`, `include/media/MediaTrack.h`, `include/media/MediaInformation.h`, `include/media/MediaAlbum.h` | `MediaTrack` (legacy probe parsing/comparison), `FFprobeOutput`, `MediaAlbum` |
-| Catalog database | `src/catalog/CatalogDatabase.cpp`, `include/catalog/CatalogDatabase.h` | Schema-v2 SQLite writer, stable library-relative identity, incremental upsert and stale-file cleanup |
+| Catalog database | `src/catalog/CatalogDatabase.cpp`, `include/catalog/CatalogDatabase.h` | Shared schema-v3 SQLite catalog, stable library IDs, transactional full-run publication and library inventory |
 | Album collection | `src/catalog/AlbumCollection.cpp`, `include/catalog/AlbumCollection.h` | Discovery (`AlbumCollection::LoadAlbumsCo`), metadata import/cache reuse, JSON save/load, `AlbumCollection::ExportToDatabase` |
 | Duplicate matching | `src/duplicates/DuplicateMatcher.cpp`, `include/duplicates/DuplicateMatcher.h` | `DuplicateMatcher::FindDuplicates`: aliases, candidate indexes, pair evaluation, confidence and grouping |
 | Duplicate comparison output | `src/duplicates/DuplicateComparison.cpp`, `include/duplicates/DuplicateComparison.h` | Pure descriptions of current album snapshots and scan-time pair evidence; stable group-local album numbers |
-| Duplicate review | `src/duplicates/DuplicateReview.cpp`, `include/duplicates/DuplicateReview.h` | Per-group menu choices and worker-validated explicit album selections; verified whole-folder copies to `OutDirectory/quarantine`; worker-only confirmed moves to `OutDirectory/removed-duplicates` (sole source-removal exception, K-083) |
+| Duplicate review | `src/duplicates/DuplicateReview.cpp`, `include/duplicates/DuplicateReview.h` | Per-group copies revalidate file identity and re-extract/rematch the remaining group after confirmation; verified whole-folder copies to `OutDirectory/quarantine`; sources remain read-only |
 | Output layout | `include/common/OutputLayout.h` | Shared operation/library path mapping for menu and CLI output |
 | Platform adapters | `src/platform/PlatformUtils.cpp`, `include/platform/PlatformUtils.h` | Per-user config location, UTF-16/UTF-8, `PlatformUtils::WindowsLongPath`, `PlatformUtils::OpenDirectory` |
 | Utilities | `src/common/CommonUtils.cpp`, `include/common/CommonUtils.h`, `include/common/BoundedTaskRunner.h`, `src/common/JsonUtils.cpp`, `include/common/JsonUtils.h` | UTF-8 path helpers, coroutine `Generator`, bounded task runner, JSON helpers |
@@ -79,29 +78,29 @@ flowchart LR
     SCAN -->|read-only metadata| TAGLIB[TagLib]
     TAGLIB --> RECORD[MediaRecord]
     RECORD -->|schema v2| JSON
-    SCAN --> JSON[(OutDirectory/catalog-json/name/media_out_*.json)]
-    SCAN --> MANIFEST[(scan-manifest.json + optional native FLAC metadata archives)]
-    JSON --> DUP[ScanFolderProcessJSONAndFindDuplicates]
+    SCAN -->|captured album records| DB[CatalogDatabase::Import]
+    SCAN -->|optional export| JSON[(OutDirectory/catalog-json/library-identity-digest/media_out_*.json)]
+    SCAN --> MANIFEST[(Run-scoped catalog report and export manifest)]
+    DB --> SQL[(UserConfigDirectory/catalog.sqlite)]
+    SQL --> MDUP[Interactive menu duplicates]
+    SQL --> DUP[CLI/worker SQLite duplicates]
     DUP --> REP[Console report / open folders]
     DUP -->|worker report and selected paths| QR[Recompute groups and validate selection]
     QR --> Q[DuplicateReview::ReviewGroup]
     Q -->|copy: verified copy; source unchanged| QUAR[(OutDirectory/quarantine)]
-    Q -->|worker move: verified copy, then verified source removal| RD[(OutDirectory/removed-duplicates)]
-    JSON --> DB[ExportJSONToDB / ImportJsonDirectoryToDatabase]
-    DB --> SQL[(OutDirectory/catalog-sqlite/name/catalog-v2.sqlite)]
 ```
 
 ## Entry points
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>` (K-065); `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
-| `scan <library> [--output-dir] [--full-rescan] [--tier catalog\|integrity\|analysis] [--archive-flac-metadata\|--no-archive-flac-metadata]` | `ApplicationServices::Run` → `ScanFolderAndCreateJSON` | One library; name = folder name; archive flags override configuration |
-| `duplicates <json dir> [--open] [--report <file>]` | `ApplicationServices::Run` → `ScanFolderProcessJSONAndFindDuplicates` | Opens folders only with `--open`; `--report` writes a new JSON report |
-| `db import <json dir> [--output-dir]` | `ApplicationServices::Run` → `ImportJsonDirectoryToDatabase` | `<output root>/catalog-sqlite/<JSON folder name>/catalog-v2.sqlite`; output root is `--output-dir`, else `OutDirectory` |
+| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
+| `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports |
+| `duplicates --library-id <id> ... [--open] [--report <file>]` | `ApplicationServices::Run` → `FindCatalogDuplicates` | Reads committed SQLite snapshots; `--report` writes a new JSON report; opens folders only with `--open` |
+| `catalogs` | `ApplicationServices::Run` → `ApplicationServiceOperations::ListCatalogs` | Lists SQLite catalog readiness and stable library IDs |
 | `repair <input> [--output-dir] [--overwrite] [--rules <ids>] [--metadata-mode/--integrity-mode/--container-mode/--decode-mode]` | `ApplicationServices::Run` → `AudioRepair::Prepare` → `AudioRepair::Execute` | `<output root>/repaired-metadata/<input folder name>`; output root is `--output-dir`, else `OutDirectory` |
 | `resume <job-id> [--jobs N] [--skip-suspect] [--accept-changes]`; `jobs list [--all] [--json]\|dismiss <id>\|retry <id>` | `ApplicationServices::Run` → `resumeJob` → replayed request; `jobs` → record list/removal or update-mode rerun of failed items | Persistent jobs (F-014); per-user registry, journal inside the output marker |
-| No arguments | `RunLegacyMenu` | Options 1 FLAC, 2 scan, 3 duplicates, 4 DB import, 6 MP3, 7 repair, 8 unfinished work (`ManageUnfinishedWork`); option 5 is unassigned; library options use active `MediaDirectoryList` entries; unfinished jobs are listed at start (`ShowUnfinishedWorkBanner`) |
+| No arguments | `RunLegacyMenu` | 1 Convert library, 2 Catalog library, 3 Find duplicate albums, 4 Inspect & repair files, 5 More tools (Unfinished work / Manage catalogs); operations use active `MediaDirectoryList` entries |
 | `--worker` | `WorkerProtocol::Run` → `ApplicationServices::Run` | Version-1 JSON Lines process boundary for external clients; typed worker requests and CLI commands share operation dispatch |
 
 All commands accept `--config <file>` and `--log-level info\|debug\|trace`. Exit code is 0 on success, 3 when a
@@ -123,9 +122,10 @@ snapshot revision, apply the patch by top-level key (an object value such as
 `MetadataSidecars` is merged member by member; any other value, including a list, replaces the existing value),
 validate through `AppSettingsJson`, preserve JSON comments and unknown keys outside replaced values, create a `.bak`
 recovery copy when replacing an existing file, and atomically replace the file. A stale revision or locked save fails
-without overwriting newer configuration. The worker also accepts explicit duplicate selections to copy or, with `duplicateSelectionAction: "move"`, to move
-out of the source library; current matches and copy safety are revalidated by the backend. Unspecified MP3 tag choices retain the configured `TagIssueResolution` policy.
-Copy and move require active source library roots in `MediaDirectoryList` and do not update catalog JSON or databases.
+without overwriting newer configuration. The worker also accepts explicit duplicate selections for verified quarantine
+copies; current matches and copy safety are revalidated by the backend. The obsolete `duplicateSelectionAction`
+parameter is rejected. Unspecified MP3 tag choices retain the configured `TagIssueResolution` policy. Copy requests
+require active source library roots in `MediaDirectoryList` and do not update catalog JSON or databases.
 
 Failed completions include bounded, request-local typed diagnostics captured from ordinary error logging and explicit
 configuration failures (`RunLogging::SetDiagnosticHandler`, `EmitDiagnostic`, `ReportDiagnostic`).
@@ -175,8 +175,8 @@ why execution is blocked and how to resolve it. Full conflicting paths are writt
 error level via `RunLogging::RecordError`, including when the file threshold is `info`. The console identifies that
 log, or explicitly notes that detailed logging is unavailable/disabled. Conversion previews keep skipped-folder
 counts on the console and put individual skipped paths at debug level in the session log.
-Menu actions log every active source library before preparation, and CLI commands log their source directory
-(identified as catalog JSON for duplicate detection and database import). Conversion and scan transitions identify
+Menu actions log every active source library before preparation, and CLI commands log their source directory or
+selected catalog identity. Conversion and catalog transitions identify
 the current source library. Startup logs the absolute configuration path and notes that the file can be edited, including for
 help/version requests. `RunLogging` serializes transient progress with console log messages so warnings/errors
 end the progress line cleanly; transient redraws are not written to session logs or redirected output.
@@ -349,7 +349,7 @@ companions of the topmost folder left without audio. Resolutions apply only to o
 **Sidecar policy.** `MetadataSidecarSettings::Resolve` turns the configured `MetadataSidecars` policy for the target
 (`ConvertToFlac` / `ConvertToMp3`) and the run's disable request into the effective format: `disabled` (default) → none;
 `optional` → `Format` unless the menu prompt answers NO or the CLI passes `--no-metadata-sidecar`; `required` →
-`Format`, and a CLI disable request is a configuration error. Menu options 1 and 6 and CLI `convert` resolve it
+`Format`, and a CLI disable request is a configuration error. Menu option 1 and CLI `convert` resolve it
 before planning; scan, duplicates and DB import never write sidecars. `conversion-audit.json` is always written and
 records the effective `metadataSidecars` value.
 
@@ -445,10 +445,12 @@ files and a percentage once discovery establishes the total. Execution progress 
 files, including unchanged companions, not merely staged files. Progress is per library and per phase; phases with
 a known total add a rough ETA from the phase's average rate after five seconds. Interactive progress updates one line every second; redirected output
 receives periodic five-second snapshots instead. Phase boundaries are logged in both modes. Preparation remains read-only.
-After preparation, menu option 7 shows finding counts by rule and saves one searchable HTML preview per library
+After preparation, menu option 4 shows finding counts by rule and saves one searchable HTML preview per library
 in the system temporary directory, validated to be outside every active source library. Preview reports identify
 proposed per-track edits and unresolved findings; they are retained on cancellation. If the preview cannot be saved
-safely, repair does not start. Only `RUN` authorizes writing to `repaired-metadata`; CLI `repair --dry-run` still prints JSON.
+safely, repair does not start. The menu defaults to Inspect only, which runs configured checks in detect mode and
+stops after reporting. Choose Create repaired copies and type `RUN` to authorize writing to `repaired-metadata`;
+CLI `repair --dry-run` still prints JSON.
 
 Output is a separate `repaired-metadata/<library-name>` tree. In the menu, a library's repair output may not overlap another active
 library's source or another library's repair output (for example, two libraries with the same `mediaName`); either
@@ -495,7 +497,7 @@ A successful run with no repairs needed still publishes JSON and HTML reports wi
 A separate same-permission process deliberately moving directories between checks can
 still race ordinary filesystem operations.
 
-### Scan to JSON (menu 2, `scan`)
+### Catalog extraction and optional exports (menu 2, `catalog`)
 
 `ScanFolderAndCreateJSON`: discover albums (including files directly under the library root) in batches of
 `AlbumsSplitThreshold` (`AlbumCollection::LoadAlbumsCo`). Preparation fails if the source root or any discovered
@@ -504,29 +506,31 @@ Discovery also does not descend below `RecursionDirectorySearchDepth`; each dept
 in the menu preview and recorded as a `scan_depth_limit_skipped` warning with `affectedPath` in `scan-report.json`.
 One bounded-depth recursive walk collects both folders and accepted audio files; it avoids a separate full-tree
 folder pass followed by per-folder enumeration. Discovery then
-reuses prior records for unchanged `(path, size, full-precision mtime)`
-when `Incremental=true` (unless CLI `--full-rescan` is specified), and recomputes album-level findings from current tracks.
+reuses prior SQLite records for unchanged `(path, size, full-precision mtime)`
+when incremental cataloging is enabled (unless `--full-rescan` is specified), and recomputes album-level findings from current tracks.
 It then reads remaining accepted formats from `CatalogExtensions` with `TagLibReader`, and container chapters through
 the linked FFmpeg libraries
 (`AlbumCollection::ImportMetadata`). When asynchronous metadata reads are enabled, a bounded worker pool is reused
 across albums within each metadata batch, and each track's requested integrity or analysis decode starts after its
 metadata read completes; decode concurrency is independently limited by `DecodeWorkers`. With asynchronous reads
-disabled, metadata remains serial and requested decodes use their bounded worker pool. The scan then sorts
-by normalized album artist and writes schema-v2 records to a staging sibling directory
-(`AlbumCollection::SaveAlbumsToJSON`), optionally archive and verify native FLAC metadata without copying audio, then
-write a `scan-manifest.json` containing the complete batch set, byte sizes, SHA-256 digests, archive policy and references.
-Archive export defaults to off (`ScanFlacMetadataArchives=false`); the menu asks per run and CLI archive flags override
-the configured default. Catalog records are the same in either mode. `installGeneratedFiles` backs up and replaces
-generated `media_out_*.json`, the manifest and only the archives owned by the previous manifest, with rollback;
-on a successful scan with export disabled, those previous archives are retired. Databases and unrelated files remain untouched.
-Batch albums carry the manifest's scan ID. Duplicate detection, database import and incremental cache reuse validate
-the manifest's exact batch set and hashes before using records; legacy batches without a scan ID and manifest remain
-readable. A missing manifest for a marked batch fails closed (K-051). Records keep normalized multi-value tags separate
+disabled, metadata remains serial and requested decodes use their bounded worker pool. The scan then sorts by normalized album artist and publishes the complete in-memory records to SQLite in a single library
+transaction. The primary catalog operation does not require JSON or archive exports. When JSON is selected,
+schema-v2 records are written to `catalog-json/library-<identity-digest>/` and a `scan-manifest.json` inventories
+the complete export batch set, byte sizes and SHA-256 digests. Native FLAC archives are separate run-scoped outputs
+under `catalog-archives/library-<identity-digest>/<run-id>/`, each with its own manifest; they are not owned by the
+JSON export manifest. Archive export defaults to off (`ScanFlacMetadataArchives=false`); the menu asks per run and
+CLI/worker sink choices override the configured default. Successful catalog runs retain earlier run-scoped archive
+outputs. JSON and archive exports install independently after SQLite publication; an export failure does not roll
+back the committed catalog and the run-scoped report records `sqliteCommitted: true`. Database rows and unrelated
+files remain untouched by export replacement.
+JSON export batches carry the manifest scan ID. Any operation consuming an export validates the manifest's exact
+batch set and hashes before using records; prototype JSON-import and JSON-directory duplicate routes are not supported.
+Records keep normalized multi-value tags separate
 from source-scoped raw tag entries and include technical properties, picture descriptors, and explicit
 support/analysis statuses; chapter boundaries and chapter tags come from libavformat. Native FLAC archives contain the
 original marker, metadata blocks, and recognized leading/trailing tags but no audio frames. When archiving is enabled,
 other formats remain decoded catalog inventories only and are counted as unsupported in the manifest and scan
-diagnostics; when disabled, no archive is attempted and the manifest's `archivePolicy` says so.
+diagnostics; when disabled, no archive is attempted; the JSON manifest records that its archive policy is disabled.
 FFmpeg format and stream tags are retained with `ffmpeg.format` and `ffmpeg.stream.<index>` scopes; they are not
 added to normalized tags a second time. Old incremental records without the current metadata-inventory version
 are reread.
@@ -539,17 +543,17 @@ An inaccessible discovered directory, an output write/close error, or an accepte
 without usable sample-rate/channel data fails the scan before installation, preserving the prior generated JSON
 (K-035). TagLib reads use a read-only stream. The menu preview discovers albums without reading track metadata and
 reuses the discovered batches. A scan preview preflight or discovery failure may write a diagnostic report in a safe
-system temporary directory before confirmation, but never installs a catalog. `ScanTier` selects `catalog` (default), `integrity`, or `analysis`; CLI `scan --tier`
-overrides the config. Integrity and analysis tiers decode the audio once, report decode/sample/hash results, and
+system temporary directory before confirmation, but never installs a catalog. `profile` selects `standard` (default),
+`verify`, or `analyze`; the profile maps to metadata-only, full-decode integrity, or decode plus signal-analysis work.
+Integrity and analysis tiers decode the audio once, report decode/sample/hash results, and
 analysis adds per-channel signal statistics and zero-padded-hi-res findings. Decode failures are retained in the
-record without discarding successfully read tags. Each scan writes `scan-report.json` beside the generated batches with run status, duration, structured diagnostics,
+record without discarding successfully read tags. Each run writes `scan-report.json` under `catalog-reports/library-<identity-digest>/<run-id>/` with run status, duration, structured diagnostics,
 and distinct discovered, serialized, staged, and installed counts. Discovery counts advance as accepted tracks are
 encountered and can be partial on discovery failure. Filesystem exceptions include their affected path and native
 error code and category when supplied; accepted audio paths are also linked as track paths. Library-level diagnostics
 omit `albumPath`. FFmpeg warnings/errors without a thread-local
 file capture are recorded at scan scope, never guessed to belong to a track. Record-level non-fatal diagnostics
-remain in the corresponding catalog record; a failed scan writes the report separately without installing staged
-catalog JSON. The report contract is
+remain in the corresponding catalog record; a failed extraction writes the report separately without publishing partial SQLite rows. The report contract is
 `docs/schemas/scan-report-v2.schema.json`. Version 2 omits `albumPath` for library-level diagnostics;
 the version 1 schema remains available for older reports. `Tools.FFmpeg.Analysis` configures the silence threshold
 and true-peak measurement. Cached analysis is reused only when these settings match the recorded measurement
@@ -557,8 +561,8 @@ indicators; older records lacking them are reanalyzed. Turning off true peak ret
 `AlbumsSplitThreshold` limits metadata batches. `JsonBatchTargetBytes` defaults to 0 (disabled); when positive,
 staged JSON files never exceed the limit, including array and fragment wrappers. Albums that do not fit are serialized
 as indexed, scan-set-identified, single-track fragments. If a track and its required envelope cannot fit, the scan
-fails without installing staged output. Duplicate detection, database import and incremental cache loading validate
-the manifest's batch inventory and hashes, then reassemble and validate complete fragment sets; missing, altered,
+fails without installing staged output. Incremental cache loading validates the manifest's batch inventory and hashes,
+then reassembles and validates complete fragment sets; missing, altered,
 duplicate, inconsistent or mixed batches/fragments are rejected before use. With the limit enabled, the writer buffers
 at most one fitting album or one track fragment at a time; with it disabled, it streams the album wrapper and one
 track record at a time. Preflight
@@ -567,31 +571,23 @@ libraries, with its path logged. If the temporary location is unsafe or unavaila
 
 ### Duplicates (menu 3, `duplicates`)
 
-`catalogInventory` reports configured collections and orphan catalog folders. `resolveConfiguredCatalogs` maps each
-configured entry to `catalog-json/<mediaName>` (or its legacy folder) when present; otherwise it claims, in
-configuration order, an unclaimed folder whose `scan-report.json` `sourceRoot` matches the entry's source, preferring
-the folder named after the source. This resolves folder-named CLI/worker scans to their configured collection; the
-same resolution scopes duplicate quarantine/move roots. Unclaimed folders with JSON are orphans. A collection is `ready` only after its
-manifest, complete batch set and hashes, completed scan report, reassembled album records and required audio
-properties validate; an unfinished scan job, missing source, invalid/incomplete catalog or legacy catalog remains
-non-ready. Inventory hashes the same batch bytes it parses, avoiding a second read of every batch, and moves loaded
-records into the combined catalog rather than copying their metadata. Archive integrity remains checked.
-Worker operation `listCatalogs` serializes this inventory as JSON-lines for clients. Its structured progress counts
-inspected collections and, within a collection, batches and
-album records being read; discovery and other validation work can leave counters temporarily unchanged.
-These progress phases do not declare a catalog ready or rescan source audio.
-Menu option 3 lists
-all entries, defaults to ready collections active in configuration, and lets the user toggle any ready set before
-matching; non-ready collections are visible but cannot be selected. A new scan becomes available the next time option 3
-is opened. Worker `duplicates` accepts either one explicit `jsonDirectory` or a non-empty `jsonDirectories` array;
-each selected catalog is validated independently before matching, and duplicate move validation is scoped to the
-selected configured collection roots. Worker `removeCatalog` (`removeOrphanCatalog`) deletes an orphan folder only
-when it is unclaimed, not targeted by an unfinished scan, outside every configured source and contains only generated
-catalog files; it is an output-tree cleanup and never touches a source library.
+The interactive menu reads `CatalogDatabase::ListLibraries` and offers only libraries with a committed full run,
+matching stable `LibraryId`, and an unchanged configured root. It loads the selected library IDs through
+`CatalogDatabase::ReadAlbums` and matches those records in memory. The album read verifies the selected root and
+generation within the same SQLite read transaction; a publication or relink between selection and reading requires
+reselection rather than mixing inventory with newer albums. Catalogs with changed roots, incomplete runs, or
+no configured library are shown as unavailable. The menu duplicate path does not depend on JSON files.
 
-`ScanFolderProcessJSONAndFindDuplicates`: load batches grouped by their input directory and validate each group's
-manifest against only its own batches and albums, then combine all libraries for cross-library matching, reassemble
-fragments, then call `DuplicateMatcher::FindDuplicates` (pure in-memory; no I/O or settings lookup). Per-album track
+CLI `catalogs` and worker `listCatalogs` use `ListSharedCatalogs` to serialize SQLite inventory as JSON lines.
+Records use stable library IDs and a generation-based content key. They never discover, parse, or delete export
+folders, and do not rescan audio. Configured libraries without a committed catalog appear as not scanned; forgotten
+libraries are omitted.
+
+Worker `duplicates` accepts one or more committed `libraryIds`; optional JSON exports are not matching inputs.
+Inventory does not delete export folders.
+
+`ProcessCatalogDuplicateAlbums`: consume records read from one consistent SQLite snapshot, reassemble fragments,
+then call `DuplicateMatcher::FindDuplicates` (pure in-memory; no I/O or settings lookup). Per-album track
 pairing uses a deterministic augmenting-path bipartite matcher: it maximizes matched-track cardinality before
 searching alternatives in preference order (MD5, unique track number, unique title, closer compatible durations).
 Albums whose
@@ -624,7 +620,8 @@ duration/bytes over readable scanned tracks, and scan-only artwork/integrity/fin
 In the console recap, other immediate files/folders are listed as uncompared companions; no recursive or non-audio content comparison is
 implied, even though a whole-folder quarantine copy includes them.
 The recap repeats each direct pair's confidence, rationale, coverage and hash agreement without repeating track
-details. Exact confidence means equal stored FLAC MD5s, not byte-identical files or fresh decoded-audio verification.
+details. Exact confidence means every pair has equal recorded PCM SHA-256 or declared FLAC MD5 (K-119), not
+byte-identical files or fresh decoded-audio verification at match time.
 Properties are not source-quality scores; no automatic keep/delete recommendation or signal-quality analysis is made.
 Missing tracks retain their positions;
 new immediate files are reported but not substituted. For v2 records, changed size or available modification time
@@ -639,9 +636,9 @@ sibling `.partial` and atomic no-overwrite publication; an
 existing report or a path inside any source library is refused. Report generation fails for legacy input without a
 trusted library root, and a failed or stopped run still records its status.
 Current reports also carry a descriptive top-level `context` (creation time, matcher settings and, per compared
-catalog directory, its source library root when known plus JSON-file, album, track, albums-in-groups and group counts),
-built in `ScanFolderProcessJSONAndFindDuplicates` and written by `writeDuplicateReport`. It is optional for readers,
-absent in older reports, and never authorizes moving albums.
+library, its source root plus album, track, albums-in-groups and group counts), built in
+`ProcessCatalogDuplicateAlbums` and written by `writeDuplicateReport`. It is optional for readers,
+absent in older reports, and never authorizes changing source albums.
 Groups optionally carry `albumDetails`, serialized by `DuplicateComparison::AlbumDetailsJson` from the same
 read-only re-probes used for console comparison. Report generation additionally inventories every nested directory
 without following links, using album-relative entry names/types/sizes/available modification times.
@@ -653,7 +650,7 @@ frames/encodings, hashes, integrity and findings in `scan` remain scan-time evid
 Added immediate audio remains an unprobed folder entry. Optional `recursive: true` and `nestedTracks` distinguish
 full inventories from older immediate-only reports. Nested CD/bonus audio is probed with bounded metadata workers
 without extra signal analysis; its `scan` is null. It is comparison-only, not added to candidate matching, confidence,
-or removal authorization. Consumers may align nested tracks by relative path only when labelled as such, never as
+or source-write authorization. Consumers may align nested tracks by relative path only when labelled as such, never as
 matcher evidence. Console-only runs do not perform this extra recursive inspection.
 Stopped/failed reports may contain details only for albums already probed. Older reports omit the optional field.
 Menu option 3 warns about overlapping active libraries, opens only the current group's folders and calls
@@ -664,8 +661,9 @@ shows exact paths and requires `COPY`; any other confirmation cancels. Afterward
 quarantined albums marked; later pairs involving a quarantined folder or its descendants are skipped.
 The summary distinguishes user-stopped review and counts completed comparisons, quarantined albums, and skipped pairs.
 
-Source libraries are read-only, so menu and CLI quarantine is copy-only: the toolkit never modifies, renames or deletes
-the original album; the user deletes reviewed originals. Copies use a unique
+Source libraries are read-only, so all duplicate quarantine is copy-only: the toolkit never modifies, renames or deletes
+the original album; the user deletes reviewed originals if desired. Worker requests that include the retired
+`duplicateSelectionAction` field are rejected. Copies use a unique
 `OutDirectory/quarantine/album-<time>-<sequence>/<original-folder-name>` destination, with a sibling `move.json`
 receipt (historical name). They copy regular files and directory structure (including artwork and empty/nested
 folders), restore file modification times on the copy, verify the complete inventory and each file byte-for-byte
@@ -673,55 +671,99 @@ folders), restore file modification times on the copy, verify the complete inven
 Receipts progress through `copying` and `completed`. Interrupted/failed copies are retained for inspection rather
 than silently retried or erased.
 Library roots/ancestors, albums outside configured active libraries, identical/aliased/nested pair folders, links and
-reparse points inside an album, and output roots overlapping any configured source library are refused.
+reparse points inside an album, and output roots overlapping any configured source library are refused. Configured
+paths are used for I/O and canonical paths only for safety comparisons; output publication uses a
+`ScopedCurrentDirectory` anchor. Folder opening is explicit: type `OPEN` during interactive group review or use the CLI `--open` flag.
+Scan JSON, manifests, archives, and SQLite are not rewritten; scan again after review
+to refresh the catalog.
 
-The single sanctioned source-removal path (K-083) is the worker `duplicates` request with
-`duplicateSelectionAction: "move"` and non-empty `duplicateQuarantinePaths`; the CLI and menu have no move mode.
-`ScanFolderProcessJSONAndFindDuplicates` refuses the whole request before any filesystem action if any group would
-lose every album (`duplicate-selection-invalid`); connectivity is still validated per group, so a later group can be
-refused after earlier groups were moved. `ReviewGroup(..., moveSources=true)` accepts only `MOVE` as confirmation,
-copies and verifies the album exactly as above into `OutDirectory/removed-duplicates/album-<time>-<sequence>/`, records
-`mode: "move"` in `move.json`, sets state `removing-source`, then `removeVerifiedSource` deletes only inventoried files
-whose size and modification time are unchanged and removes directories bottom-up without recursion, so unexpected new
-content stops removal. Success records `moved`; a failure keeps the verified copy and reports
-`duplicate-move-failed` with the partially retained source.
-Configured paths are used for I/O and canonical paths only for safety comparisons; output publication uses a
-`ScopedCurrentDirectory` anchor. Moves are not transactional filesystem snapshots: do not modify either folder
-concurrently. Scan JSON, manifests, archives, and SQLite are not rewritten; run option 2 after review to refresh the
-catalog. Option 4 reimports current albums but does not purge database albums absent from the import (see Database import).
+### Shared SQLite catalog (menu 2, `catalog`)
 
-### Database import (menu 4, `db import`)
+The menu, CLI, and worker `catalog` operation use `ScanFolderAndCreateJSON` as their extraction engine and publish
+complete in-memory records through `CatalogDatabase::Import` before installing optional exports. The default is
+SQLite only. `catalog-json/library-<identity-digest>` contains optional JSON batches; per-run FLAC archives and
+reports use `catalog-archives/library-<identity-digest>/<run-id>` and `catalog-reports/library-<identity-digest>/<run-id>`.
+An export error does not roll back SQLite; reports distinguish this case with `sqliteCommitted: true` and `status: failed`.
+Each library uses a `catalog` job with its own checkpoint journal. Resuming it runs extraction through SQLite publication
+and rejects a changed job fingerprint. Other selected libraries that did not start are not part of that job.
+A catalog job reserves its physical source and the canonical database/library ID pair through running, paused and
+interrupted states in the local job registry. A second run must first resume or dismiss the holder.
 
-`ExportJSONToDB` (menu, per library, all JSON batches in one transaction) or `ImportJsonDirectoryToDatabase` (CLI,
-one transaction): `CatalogDatabase::Import` writes catalog schema v2 to
-`OutDirectory/catalog-sqlite/<name>/catalog-v2.sqlite`, leaving any prior `.db` database untouched. File identity is
-`(library_id, relative_path)` (K-040); records upsert without duplicating files, and missing tracks are deleted only from
-albums included in the import. Albums absent from the import remain untouched. Imports require schema-v2 JSON with a
-consistent `"Library Root"`; database paths inside that library are rejected before directory creation. Existing
-version-2 databases must have the application-defined table and view definitions; incompatible databases are rejected
-before catalog writes. The transaction
-includes all imported albums and rolls back completely on any failure. `schema_docs`, `enum_docs`, and
-`catalog_meta.ai_guide` describe the schema and safe interpretation of measured versus claimed data.
-CLI import reads through the supplied directory path and names the output after that directory, without resolving
-directory aliases; a trailing separator does not change the name.
+`CatalogConfiguredLibraries` previews all selected libraries, then runs the same catalog workflow as the CLI and
+worker. The menu defaults to SQLite only and offers independent JSON and native FLAC archive exports. The interactive
+duplicate menu reads this shared database. The default database is `catalog.sqlite` in the versioned per-user
+configuration directory; `Catalog.DatabasePath` can select another supported local-storage path, while
+`Catalog.StorageKind=network` refuses the live database.
+
+The catalog menu defaults to active sources; `LIBRARIES` can select other configured roots for the current run
+without changing their configured active state. It offers Standard, Verify and Analyze, mapped to the metadata-only,
+integrity and signal-analysis scan tiers. Incremental menu cataloging loads current records from committed SQLite runs,
+not from the JSON export.
+Every record includes G1 identity, G2 technical properties, G3 normalized tags and G5 structure for duplicate
+matching. Standard also selects G4 raw tags and G6 findings; Verify adds G7 integrity; Analyze adds G7 and G8 signal
+measurements. Per-run overrides can change only those optional groups, and G8 requires G7. `extractionGroups` records
+actual coverage in each media record; cache reuse requires a superset of the groups selected for the new run.
+Discovery counts accepted audio and skipped regular files separately by lowercase extension in the preview and
+scan report. This inventory covers only traversed directories and does not imply a tag or decode attempt on skipped files.
+Native FLAC pictures and ID3 attached pictures include SHA-256 of the embedded image payload in JSON and SQLite.
+Linked artwork is not fetched or hashed. Image bytes are not stored in the catalog.
+The database lookup matches the stable library ID, canonical root and extraction fingerprint (reader revision,
+probe budgets and signal-analysis settings); the metadata reader then checks tier, selected-group coverage, size
+and full-precision mtime.
+
+The database uses schema version 3 and stable configured library GUIDs. Roots are mutable attributes, not identity;
+each successful full-library run is published in a transaction and updates the library's committed-run status.
+A normal publication cannot change the root of a registered ID. After changing the configured path, explicitly
+confirm `RELINK` in Manage catalogs. Relink rejects overlapping roots and verifies current relative paths, sizes,
+full-precision modification times, and available file SHA-256 values. It updates the root, root history, album paths
+and generation in one transaction without rewriting file identities or touching audio.
+Publication also rejects registering an overlapping root under another ID. Menu and `catalog` publication compare
+the generation observed before extraction with the live generation inside the write transaction; a changed catalog
+requires a new run. A `catalog` job persists its original baseline and uses its job ID as the SQLite run ID:
+replaying the same committed run does not republish rows or increment the generation. A newer generation
+prevents replay of the old publication. Reports and FLAC archive directories use the same run ID; recovery
+checks for changed extraction records and validates any existing archive before reusing it.
+Only a completed full-library catalog run can reconcile absences. CLI and worker requests catalog the source directly;
+they do not import JSON exports. A currently reachable, listable source root is required. An unreadable or
+unreachable root fails closed. An unseen file is soft-removed only after checking for filesystem absence; unseen
+paths still on disk are retained as excluded and are not used in current matching. Before menu publication, the user sees the number of currently cataloged files that
+would be removed; removals over 20% of currently present files or over 500 files require typing `REMOVE` after the
+ordinary `RUN` confirmation. CLI `catalog --allow-mass-removal` and worker `catalog` with
+`allowMassRemoval: true` explicitly authorize the same threshold. `CatalogDatabase::Import` recalculates
+current-file and removal counts inside its `BEGIN IMMEDIATE` transaction and rolls back an unapproved mass removal.
+`CatalogDatabase::ListLibraries` exposes status and counts; `ReadAlbums` filters by stable library ID. JSON export
+remains an optional catalog artifact and can be regenerated from a committed snapshot without reopening source audio.
+
+Manage catalogs lists SQLite library status and counts and can validate the database, committed records and counts
+without rereading source audio. If present, it also verifies the current JSON export's run ID, complete batch
+inventory, hashes, record schemas and album fragments, and the latest run's archive manifest and hashes; absent
+optional exports are not errors. It can regenerate a manifest-backed JSON export from a read snapshot under
+`catalog-json-reexports/library-<id>/`, after confirmation. This does not reopen audio or replace scan-time
+exports and native archives.
+`FORGET` changes an active library's lifecycle state
+without deleting rows or exports; matching and incremental reuse exclude it until a new run commits. The update
+requires the generation displayed to the user to still be current.
+
+SQLite uses WAL with `synchronous=FULL`; imports update the live database under a transaction rather than replacing
+the whole file or manually deleting journal sidecars (K-111). Unsupported or network storage is refused before live
+catalog writes. Schema documentation and interpretation guidance remain queryable from the database.
 
 ### Operation-based output layout
 
-`OutputLayout` appends the operation category and library name to the configured `OutDirectory` or CLI
-`--output-dir` base root. It is shared by menu and CLI conversion, scan, repair, database import and quarantine.
+`OutputLayout` appends the operation category and library identity to the configured `OutDirectory` or CLI
+`--output-dir` base root. It is shared by menu and CLI conversion, scan, repair and quarantine.
 The category names and artifact locations are listed in Files and schemas. Library naming and relative source paths
 are unchanged; lower-level conversion and repair APIs still accept an exact library destination.
 
-`configuredCatalogDirectory` routes menu options 3 and 4 to `catalog-json/<library-name>`. Only when that path is
-absent does it select the previous `<root>/<library-name>` scan directory and log a warning. It never combines
-directories or falls back when current output is empty, corrupt or inaccessible. CLI readers use the explicitly
-supplied JSON directory, including catalogs in previous locations. Manifest validation and fragment reassembly still
-run before matching or importing. Scan staging paths remain independent of the published operation category.
+Optional scan-time JSON exports use `catalog-json/library-<identity-digest>`; duplicate matching reads committed
+SQLite snapshots and does not consume JSON batches. Manage catalogs can separately regenerate an export from a
+committed snapshot under `catalog-json-reexports/library-<id>`. Scan staging paths remain independent of the
+published operation category.
 
-Previous conversion, repair, quarantine, scan and database outputs are left untouched. Scan replacement owns only
-generated files in the new catalog directory. Database import creates or updates the new operation-specific database,
-not a database at the previous location. Source-safety checks, output overwrite policy and quarantine confirmation
-remain unchanged (K-065).
+Conversion, repair and quarantine outputs are independent of catalog publication. Cataloging updates the shared
+per-user SQLite catalog (or the configured local `Catalog.DatabasePath`) transactionally, then installs selected
+JSON and archive exports independently; export failures do not roll back committed rows. Source-safety checks,
+output overwrite policy and quarantine confirmation remain unchanged.
 
 ### Output-directory anchoring
 
@@ -752,12 +794,15 @@ database integration fixtures cover the corresponding output paths.
   transaction against that adversary.
 - **Install only after success.** Output is written to a unique temporary, verified and audited, then moved into place
   (`installFile`: `MoveFileExW` on Windows; rename or hard-link/copy elsewhere). Repair output follows the same
-  temporary/verification/install rule. Without overwrite an existing
-  target is never replaced (K-041). Update mode (`--update`, worker `update`, or the menu's `UPDATE` answer when
-  existing outputs block a run) is the only other exception: a destination whose modification time is not older than
-  its source (a companion must also match in size) is kept and audited as up to date; an older one is replaced
-  through the same temporary/verify/install path. Only timestamps and sizes are compared, so a changed FFmpeg profile
-  or setting does not mark outputs stale (use `--overwrite`). Outputs without a source are never deleted.
+  temporary/verification/install rule. Without overwrite an existing target is never replaced (K-041). Update mode
+  (`--update`, worker `update`, or the menu's `UPDATE` answer when existing outputs block a run) trusts only a
+  completed schema-v2 conversion audit matching the source/output roots and target, the effective profile fingerprint,
+  and per-file source/output snapshots. Matching outputs remain untouched; changed snapshots are rebuilt through the
+  same temporary/verify/install path. An absent or untrusted manifest, including outputs created under a different
+  profile, requires an explicit run-wide `rebuild` or `keep` choice (`--unverified-output` in CLI,
+  `unverifiedOutputPolicy` in worker requests). Kept-unverified outputs are not made trusted by that choice. Source
+  snapshots are rechecked before audio or companion installation. Update reports but never deletes outputs without a
+  source. Snapshots compare size and modification time, not file contents; edits preserving both are not detected.
 - **Configured paths for I/O, canonical paths for safety checks only** (K-032). Known exception:
   `ConvertConfiguredLibraries` validates each library with `fs::is_directory` on its canonical path.
 - **Stops at the first error by default**; earlier outputs remain; no batch rollback (K-024). With
@@ -789,11 +834,14 @@ database integration fixtures cover the corresponding output paths.
 
 ## Configuration
 
-`AppSettingsJson::LoadForCommandLine` selects an explicit `--config` or the per-user `config.json`; the working,
-executable and old shared directories are not searched automatically (K-061). `--config` must name an existing file.
-`PlatformUtils::UserConfigDirectory` selects `%LOCALAPPDATA%/AudioLibraryToolkit` on Windows,
-`$XDG_CONFIG_HOME/AudioLibraryToolkit` (or `~/.config/AudioLibraryToolkit`) on Linux, and
-`~/Library/Application Support/AudioLibraryToolkit` on macOS. When the per-user file is missing, an operational run
+`AppSettingsJson::LoadForCommandLine` selects an explicit `--config` or the versioned per-user `config.json`.
+An unversioned prototype configuration is detected only to print a notice; it is never read, changed or migrated
+(K-110). The working, executable and old shared directories are not searched for active settings.
+`--config` must name an existing file.
+`PlatformUtils::UserConfigDirectory` selects `%LOCALAPPDATA%/AudioLibraryToolkit/v1` on Windows,
+`$XDG_CONFIG_HOME/AudioLibraryToolkit/v1` (or `~/.config/AudioLibraryToolkit/v1`) on Linux, and
+`~/Library/Application Support/AudioLibraryToolkit/v1` on macOS. The previous unversioned prototype config is
+reported if present but is never read, changed or migrated. When the per-user file is missing, an operational run
 uses `AppSettingsJson::CreateInitialConfiguration`: if stdin and stdout are terminals, it prompts for an output
 directory and an existing input library, resolving entered paths to absolute paths before saving; without a terminal
 or when input ends before setup is complete, it writes an empty template and exits
@@ -862,7 +910,8 @@ The template and worker snapshots use the following groups. Leaf names below are
 Configuration patches recursively merge objects and replace lists/scalars. `ExtraEncoderOptions` is an intentional
 whole-map replacement: `{}` clears prior tuning rather than inheriting old options. Legacy flat patches are routed
 into the existing group. Removed legacy argument strings are not runtime overrides.
-| `MediaDirectoryList[]` | empty | Menu requires at least one active `{ isActive, mediaPath, mediaName }`; `mediaName` must be a single directory name; active entries require a non-empty `mediaPath` |
+| `MediaDirectoryList[]` | empty | Menu requires at least one active `{ LibraryId, isActive, mediaPath, mediaName }`; `LibraryId` must be a unique GUID; a non-empty `mediaName` must be a single directory name (missing or empty names use the source folder name); active entries require a non-empty `mediaPath` |
+| `Catalog.DatabasePath`, `Catalog.StorageKind` | empty, `auto` | Empty path selects the per-user shared catalog; storage kind rejects network or unclassified storage unless explicitly classified local |
 
 `DatabaseFileName`, `resultPath` and `dbPath` are not used for output naming.
 
@@ -876,26 +925,30 @@ into the existing group. Removed legacy argument strings are not runtime overrid
 | Audit report | `<library output>/conversion-audit.json` | `writeAudit` in `FolderConvert.cpp` |
 | Session log | `%LOCALAPPDATA%\AudioLibraryToolkit\logs\afc-<timestamp>_<pid>_<sequence>.log` (Windows); XDG/HOME state directory elsewhere | `RunLogging::Start` / `RunLogging::Finish` |
 | In-progress marker | `<library output>/.conversion-in-progress/` (directory) | `FolderConvert::ExecuteConversion` |
-| Job state | Registry: `%LOCALAPPDATA%\AudioLibraryToolkit\jobs\<id>\job.json` (Windows), `$XDG_STATE_HOME/AudioLibraryToolkit/jobs/<id>/` (else `~/.local/state/...`), or `AUDIOLIBRARYTOOLKIT_STATE_DIR`. Convert/repair: `run.json` (job identity), CRC-protected append-only `journal.jsonl` and `lock` inside the output's `.conversion-in-progress` / `.repair-in-progress` marker, removed before the marker on completion. Scan: journal, lock and batch checkpoints in the registry directory. Job records retain output-relative `failedItems` and `retryItems` identities for exact failed-target retry and recovery | `Jobs::JobRun`, `Jobs::Journal`, `Jobs::JournalDirectory` |
+| Job state | Registry: `%LOCALAPPDATA%\AudioLibraryToolkit\jobs\<id>\job.json` (Windows), `$XDG_STATE_HOME/AudioLibraryToolkit/jobs/<id>/` (else `~/.local/state/...`), or `AUDIOLIBRARYTOOLKIT_STATE_DIR`. Convert/repair: `run.json` (job identity), CRC-protected append-only `journal.jsonl` and `lock` inside the output's `.conversion-in-progress` / `.repair-in-progress` marker, removed before the marker on completion. Catalog: journal, lock and extraction checkpoints in the registry directory. Job records retain output-relative `failedItems` and `retryItems` identities for exact failed-target retry and recovery | `Jobs::JobRun`, `Jobs::Journal`, `Jobs::JournalDirectory` |
 | Repair reports | `repaired-metadata/<library>/repair-report.json` (default schema 2; non-default categories schema 3) and `repair-summary.html` alongside it | `AudioRepair::Execute` |
-| Album JSON | `OutDirectory/catalog-json/<name>/media_out_<name>[_<n>].json` (schema v2; see `docs/schemas/media-catalog-v2.schema.json`) | `AlbumCollection::SaveAlbumsToJSON` |
-| Scan manifest | `OutDirectory/catalog-json/<name>/scan-manifest.json` (schema v1; batch inventory, SHA-256 integrity and archive references) | `writeScanManifest` |
-| FLAC metadata archive | Optional `OutDirectory/catalog-json/<name>/scan_metadata_<source-path-sha256>.flac-metadata` (native metadata blocks only; referenced by manifest) | `FlacMetadata::Save` / `FlacMetadata::Verify` |
+| Album JSON | Optional `OutDirectory/catalog-json/library-<identity-digest>/media_out_<name>[_<n>].json` (schema v2; includes selected `extractionGroups`; see `docs/schemas/media-catalog-v2.schema.json`) | `AlbumCollection::SaveAlbumsToJSON` |
+| JSON export manifest | Optional `OutDirectory/catalog-json/library-<identity-digest>/scan-manifest.json` (schema v1; JSON batch inventory and SHA-256 integrity) | `writeScanManifest` |
+| Catalog run report | `OutDirectory/catalog-reports/library-<identity-digest>/<run-id>/scan-report.json` (schema v2; SQLite commit and export outcomes) | `installScanReport` |
+| FLAC metadata archive | Optional `OutDirectory/catalog-archives/library-<identity-digest>/<run-id>/` (native metadata blocks and a separate manifest; no audio frames) | `FlacMetadata::Save` / `FlacMetadata::Verify` |
 | Quarantined duplicate album | `OutDirectory/quarantine/album-<time>-<sequence>/<original-folder-name>/` plus sibling `move.json` | `DuplicateReview::ReviewGroup` after explicit `COPY` confirmation (source unchanged) |
-| Moved duplicate album | `OutDirectory/removed-duplicates/album-<time>-<sequence>/<original-folder-name>/` plus sibling `move.json` (`mode: "move"`; `copying` -> `removing-source` -> `moved`) | `DuplicateReview::ReviewGroup` for worker `duplicateSelectionAction: "move"` (source album removed after verification) |
 | JSON diagnostic reports | `<album json>_ffmpeg_error.json` when captured (excluded from inputs); legacy `_error.json` reports are also excluded | `AlbumCollection` |
-| SQLite catalog | `OutDirectory/catalog-sqlite/<name>/catalog-v2.sqlite` (`user_version=2`) | `CatalogDatabase::Import` |
+| SQLite catalog | `<versioned user config directory>/catalog.sqlite` by default; `Catalog.DatabasePath` override (`user_version=3`) | `CatalogDatabase::Import` |
 
 **Sidecar:** original leading ID3, `fLaC` marker and every metadata block byte-for-byte, plus trailing APE/ID3v1;
 no audio. Describes the source, not the output.
 
-**`conversion-audit.json` (`schemaVersion` 1):** `source`, `output`, `target` (`FLAC`/`MP3`/`Opus`/`AAC`), `status`
+**`conversion-audit.json` (`schemaVersion` 2):** `source`, `output`, `target` (`FLAC`/`MP3`/`Opus`/`AAC`),
+`profileFingerprint`, `metadataSidecars`, `status`
 (`completed`/`completed-with-errors`/`failed`), `errorType` (`""`, `AUDIO`, `PRESERVATION`, `COPY`, `IO`,
 `INCOMPLETE`), `updateMode`, `continueOnError`, `parallelJobs`, `playlists`, `counts`
 {`plannedAudio`, `plannedCompanions`, `installedAudio`, `installedCompanions`, `skippedAudio`,
 `plannedDirectories`, `skippedUnchangedDirectories`, `failed`, `upToDateAudio`, `upToDateCompanions`,
+`unverifiedOutputs`, `keptUnverifiedOutputs`, `profileMismatches`, `orphanOutputs`,
 `plannedPlaylists`, `installedPlaylists`, `upToDatePlaylists`},
-`upToDate[]` (relative sources kept in update mode), `skippedUnchangedDirectories[]` {`source` (relative
+`unverifiedOutputPolicy` when explicitly chosen, `unverifiedOutputs[]`, `profileMismatches[]`, and
+`orphanOutputs[]` (relative output paths), `upToDate[]` (relative sources kept in update mode),
+`skippedUnchangedDirectories[]` {`source` (relative
 directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: `counts.skippedByTagIssue`,
 `tagIssueResolutions` {issue key → chosen action label}, `skippedByTagIssue[]` (relative sources), `lossySources`, `replayGain`, `splitCueSheets`, `maxArtworkSize` (0 = original artwork),
 `counts.splitCueImages`, `counts.copiedLossyAudio`, `copiedLossyAudio[]` (relative lossy sources copied as companions),
@@ -903,7 +956,8 @@ FLAC only: `splitCueSheets`, `embedCueSheets`, `counts.embeddedCueSheets`, `repl
 `flacOverrides` (the validated session override object, when one was supplied),
 `files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
 (`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,
-`resources[]` {`status`, `resource`, `name`, `detail`, `fatal`}}. Resource statuses are
+`resources[]` {`status`, `resource`, `name`, `detail`, `fatal`}, and trusted update records' source/output size and
+modification-time snapshots plus associated cue-sheet snapshot when applicable}. Resource statuses are
 `PreservationAudit::Status`: `Preserved`, `Normalized`, `SidecarOnly`, `MissingOrChanged`, `NotVerified`, `SourceOnly`.
 `companion`/`*Companions` denote unchanged file copies and include unsupported audio for FLAC; MP3 still skips
 other audio. `plannedDirectories` is zero for MP3; `skippedUnchangedDirectories` applies to both targets. Skipped
@@ -917,9 +971,10 @@ case-insensitively (default `.flac` and `.mp3`); TagLib properties are also avai
 Ogg/Opus, WavPack/APE, WAV and AIFF files. The scan rejects the whole batch if an accepted track cannot be serialized
 as usable audio metadata.
 
-**SQLite catalog schema v2:** normalized `libraries`, `albums`, `files`, `tags`, `raw_tags`, `pictures`, `chapters`,
+**SQLite catalog schema v3:** normalized `libraries`, `albums`, `files`, `tags`, `raw_tags`, `pictures`, `chapters`,
 `chapter_tags`, `measurements` and `findings` tables, with `v_tracks`, `v_findings` and `v_albums` views.
-`files.record_json` preserves the complete schema-v2 record; file identity is `(library_id, relative_path)`.
+`files.record_json` preserves the complete schema-v2 record; file identity is `(library_id, relative_path)`, where
+`library_id` is the stable configured library GUID.
 `schema_docs`, `enum_docs` and `catalog_meta` provide queryable descriptions, units, examples and AI interpretation hints.
 
 ## Threading and process lifetime
@@ -1067,5 +1122,5 @@ rows above. Other CLI options use their owning command's options, not the conver
 
 ## Knowledge links
 
-Conversion safety: K-041, K-048, K-056, K-029, K-097, K-032, K-038. Format tuning: K-084. Output layout and compatibility: K-065. Manual menu: K-024, K-072. Catalog/DB: K-051, K-042, K-040, K-050. Platform/build: K-006, K-061, K-069, K-062, K-033.
+Conversion safety: K-041, K-048, K-056, K-029, K-097, K-032, K-038. Format tuning: K-084. Manual menu: K-024. Catalog/DB: K-042, K-118, K-115, K-120, K-121, K-050, K-111. Platform/build: K-006, K-110, K-069, K-062, K-033.
 Only live entries are listed; superseded history is in `docs/knowledge/index.md` under "Closed".

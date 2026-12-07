@@ -37,6 +37,11 @@ namespace Jobs {
 namespace {
 namespace fs = std::filesystem;
 
+bool usesScanCheckpoint(std::string_view operation)
+{
+    return operation == "scan" || operation == "catalog";
+}
+
 // Job files may sit in a marker near MAX_PATH inside the output tree.
 fs::path native(const fs::path& path)
 {
@@ -128,6 +133,7 @@ void writeRecord(Writer& writer, const JobRecord& record, bool derived)
     text("input", record.input);
     text("output", record.output);
     text("fingerprint", record.fingerprint);
+    if (!derived && !record.catalogReservation.empty()) text("catalogReservation", record.catalogReservation);
     text("created", record.created);
     text("updated", record.updated);
     text("pauseReason", record.pauseReason);
@@ -178,6 +184,7 @@ std::optional<JobRecord> parseRecord(const std::string& text)
     record.input = stringMember(document, "input");
     record.output = stringMember(document, "output");
     record.fingerprint = stringMember(document, "fingerprint");
+    record.catalogReservation = stringMember(document, "catalogReservation");
     record.created = stringMember(document, "created");
     record.updated = stringMember(document, "updated");
     record.pauseReason = stringMember(document, "pauseReason");
@@ -311,7 +318,7 @@ void derive(JobRecord& record)
     std::error_code ec;
     // A scan publishes nothing before it completes; it stays resumable from its checkpoint (or from scratch).
     const auto marker = CommonUtils::path_from_utf8(record.output) / MarkerName(record.operation);
-    if (record.operation != "scan" && !fs::is_directory(marker, ec)) {
+    if (!usesScanCheckpoint(record.operation) && !fs::is_directory(marker, ec)) {
         record.status = "stale";
         return;
     }
@@ -534,7 +541,7 @@ const char* MarkerName(const std::string& operation)
 
 fs::path JournalDirectory(const std::string& operation, const fs::path& output, const std::string& id)
 {
-    if (operation == "scan" || output.empty()) return jobDirectory(id);
+    if (usesScanCheckpoint(operation) || output.empty()) return jobDirectory(id);
     return output / MarkerName(operation);
 }
 
@@ -1069,8 +1076,41 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
         return false;
     }
     const auto directory = JournalDirectory(operation, output, binding.id);
-    const bool usesMarker = operation != "scan";
+    const bool usesMarker = !usesScanCheckpoint(operation);
     std::error_code ec;
+    ScopedJobLock reservationUpdate;
+    if (operation == "catalog") {
+        const auto root = jobsDirectory();
+        fs::create_directories(native(root), ec);
+        if (ec) {
+            error = "cannot create the catalog reservation directory: " + ec.message();
+            return false;
+        }
+        // Serialize the registry check and write; the persisted job keeps the reservation while paused.
+        if (!reservationUpdate.Open(root / "catalog-reservations.lock", error)) {
+            error = "cannot update catalog reservations: " + error;
+            return false;
+        }
+        for (fs::directory_iterator entry(native(root), ec), end; !ec && entry != end; entry.increment(ec)) {
+            if (!entry->is_directory(ec)) continue;
+            const auto id = utf8(entry->path().filename());
+            if (id == binding.id) continue;
+            const auto other = LoadRecord(id);
+            if (!other || other->operation != "catalog" ||
+                (other->status != "running" && other->status != "paused" && other->status != "interrupted")) continue;
+            const auto previousRoot = CommonUtils::path_from_utf8(other->input);
+            std::error_code identityError;
+            if ((!binding.catalogReservation.empty() && binding.catalogReservation == other->catalogReservation) ||
+                previousRoot == input || fs::equivalent(native(previousRoot), native(input), identityError)) {
+                error = "catalog source is reserved by job " + other->id + "; resume or dismiss that job first";
+                return false;
+            }
+        }
+        if (ec) {
+            error = "cannot inspect catalog reservations: " + ec.message();
+            return false;
+        }
+    }
     if (usesMarker && binding.resume) {
         // Never adopt (or write into) a marker left by a different run.
         const auto owner = markerJobId(directory);
@@ -1097,6 +1137,11 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
             _journal.Close();
             return false;
         }
+        if (!existing->catalogReservation.empty() && existing->catalogReservation != binding.catalogReservation) {
+            error = "the recorded catalog reservation does not match the current database and library identity";
+            _journal.Close();
+            return false;
+        }
         _record = *existing;
     }
     _record.id = binding.id;
@@ -1105,6 +1150,7 @@ bool JobRun::Begin(const JobBinding& binding, const std::string& operation, cons
     _record.output = utf8(output);
     if (!binding.invocation.empty()) _record.invocation = binding.invocation;
     if (!binding.fingerprint.empty()) _record.fingerprint = binding.fingerprint;
+    _record.catalogReservation = binding.catalogReservation;
     if (!binding.retryItems.empty()) _record.retryItems = binding.retryItems;
     if (_record.created.empty()) _record.created = NowUtc();
     _record.state = "running";
@@ -1243,7 +1289,7 @@ bool JobRun::Finished(const std::string& status)
         if (!SaveLocked()) return false;
         _journal.Close();
         _active = false;
-        if (status == "failed-items" && _record.operation != "scan") {
+        if (status == "failed-items" && !usesScanCheckpoint(_record.operation)) {
             RemoveMarkerJobFiles(CommonUtils::path_from_utf8(_record.output) / MarkerName(_record.operation));
         }
         return true;
@@ -1258,7 +1304,7 @@ bool JobRun::Finished(const std::string& status)
 
     _journal.CloseFile();
     std::string error;
-    if (!removeRecordContents(_record.id, _record.operation == "scan", error)) {
+    if (!removeRecordContents(_record.id, usesScanCheckpoint(_record.operation), error)) {
         spdlog::error("Cannot remove terminal job state '{}': {}", _record.id, error);
         _record.state = "failed";
         SaveLocked();
@@ -1274,13 +1320,13 @@ bool JobRun::Finished(const std::string& status)
         for (const auto& other : ListRecords()) {
             if (other.operation != _record.operation || other.status != "failed-items") continue;
             const auto recorded = fs::weakly_canonical(CommonUtils::path_from_utf8(other.output), ec);
-            if (!ec && recorded == output && !removeRecordContents(other.id, other.operation == "scan", error)) {
+            if (!ec && recorded == output && !removeRecordContents(other.id, usesScanCheckpoint(other.operation), error)) {
                 spdlog::warn("Cannot remove superseded failed job state '{}': {}", other.id, error);
             }
         }
     }
     _journal.Close();
-    if (_record.operation == "scan") {
+    if (usesScanCheckpoint(_record.operation)) {
         fs::remove_all(native(jobDirectory(_record.id)), ec);
         if (ec) spdlog::warn("Cannot remove completed scan state '{}': {}", _record.id, ec.message());
     }

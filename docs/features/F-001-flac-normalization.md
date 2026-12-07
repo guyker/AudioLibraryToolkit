@@ -33,10 +33,16 @@ before any conversion output is written. The diagnostic identifies the file and 
 source tree; it does not delete or silently skip potentially recoverable output. This also applies to worker previews
 and MP3 conversion. Other dotfiles and similar names without the generated numeric structure remain normal inputs.
 Without `--overwrite`, existing targets are never replaced. Exit code 0 only if every planned item was preserved.
-`--update` (worker `update`; the menu offers `UPDATE` when only existing destinations block a run) converts new and
-changed sources and keeps destinations whose modification time is not older than their source; companions must also
-match in size. Older destinations are replaced through the normal verify-then-install path; the preview and audit
-list kept files as up to date. Audio is encoded by `ParallelJobs` workers (`--jobs 0-16`, 0 automatic: hardware
+`--update` (worker `update`; the menu offers `UPDATE` when only existing destinations block a run) trusts only a
+completed schema-v2 audit matching the source/output roots and target, with a matching conversion-profile
+fingerprint and per-file source/output snapshots. Matching outputs stay untouched; changed source, associated cue,
+or output snapshots are stale and rebuilt. An absent, invalid, or profile-mismatched manifest requires one explicit
+run-wide choice: `--unverified-output rebuild` replaces those existing destinations, while `keep` preserves them
+without treating them as trusted on a later run. The menu asks the same choice. Removed-source destinations are
+reported as orphans and never deleted. Source snapshots are rechecked before installing converted audio or copied
+companions, so a source changed after planning fails instead of producing a trusted audit entry. The preview and
+audit list kept, unverified, mismatched-profile, and orphan destinations. Audio is encoded by `ParallelJobs` workers
+(`--jobs 0-16`, 0 automatic: hardware
 threads, at most 8). By default the first failed file stops the run; with `ContinueOnError` or `--continue-on-error`
 failed audio or companion files are recorded and the rest are converted, ending `completed-with-errors` with exit
 code 1.
@@ -73,13 +79,13 @@ check (F-003).
 ## Entry points
 - `AudioLibraryToolkit convert <input> [--output-dir] [--overwrite|--update] [--jobs N] [--continue-on-error|--stop-on-error] [--flac-set Key=Value]...` → `app/AudioLibraryToolkitMain.cpp#RunWithArguments` →
   `conversion/FolderConvert.cpp#FolderConvert::ConvertAudioFolderToOutput`
-- Menu option 1 → `app/AudioLibraryToolkitMain.cpp#ConvertFLACToFLAC` → `app/AudioLibraryToolkitMain.cpp#ConvertConfiguredLibraries`
+- Menu option 1 (Convert library) → `app/AudioLibraryToolkitMain.cpp#ConvertConfiguredLibraries`
 - Per file → `conversion/MediaConversionTask.cpp#MediaConversionTask::ConvertFile`, `conversion/MediaConversionTask.cpp#conversionArguments`
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Key flows / Conversion; Contracts and invariants
 - K-041 install after success, K-048 codec-aware AAC quality gate, K-056 FFmpeg argument vector, K-038 sidecar policy,
-  K-032 configured vs canonical paths, K-065 operation-based output layout, K-089 complete folders, K-058 source link rejection,
+  K-032 configured vs canonical paths, K-089 complete folders, K-058 source link rejection,
   K-084 configurable profiles with protected safety arguments
 
 ## Acceptance checks
@@ -120,6 +126,8 @@ check (F-003).
 - [ ] Explicit `--overwrite` writes a formerly skipped folder completely once it gains a conversion.
 - [x] `--update` keeps current outputs untouched, replaces a destination older than its source, and a second update
       succeeds without touching kept outputs; `--update --overwrite` is rejected.
+- [x] Update trusts only completed, matching schema-v2 audits; profile changes require an explicit rebuild/keep
+      policy, and orphans are reported without deletion.
 - [x] `--jobs 4` installs and audits every file; values outside 0-16 are rejected before output creation.
 - [x] `--flac-set` / worker `flac` overrides (rate and depth modes, stereo downmix, frame size, extra formats, lossy
       skip, HDCD, tag edits, `copy-matching`, cue embed/split, artwork resize and folder art) produce the stated
@@ -130,8 +138,8 @@ check (F-003).
 ## Known limitations
 - Stops at the first error unless continue mode is chosen; earlier outputs remain (K-024). Structural, I/O and
   unexpected errors always abort.
-- Update mode compares modification times (and companion sizes) only: changing the FFmpeg profile or other settings
-  does not make outputs stale; use `--overwrite`. Outputs whose source was removed are never deleted.
+- Update snapshots compare file sizes and modification times, not content hashes. A same-size edit that preserves
+  modification time can therefore evade stale detection. Outputs whose source was removed are reported, never deleted.
 - Lossy `.m4a` (AAC) sources are re-encoded to FLAC without quality gain unless `Sources.LossySources` is `skip`;
   other lossy audio (MP3, Ogg, ...) is copied unchanged or skipped, never transcoded. The source-rate gate still applies.
 - `ExistingFlac: copy-matching` does not apply encoder settings to copied files (tag options still do), and artwork

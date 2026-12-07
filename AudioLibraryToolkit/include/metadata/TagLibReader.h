@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MediaRecord.h"
+#include "catalog/CatalogExtractionSelection.h"
 
 #include <filesystem>
 #include <optional>
@@ -17,5 +18,6 @@ class TagLibReader
 {
 public:
     static TagLibReadResult Read(const std::filesystem::path& filePath,
-        const std::string& relativePath);
+        const std::string& relativePath,
+        const CatalogExtractionSelection& selection = {});
 };

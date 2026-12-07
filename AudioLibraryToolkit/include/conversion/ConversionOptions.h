@@ -2,6 +2,7 @@
 
 #include "Mp3TagIssues.h"
 #include "JobJournal.h"
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -77,6 +78,32 @@ inline const char* AudioTargetEncoder(AudioTarget target)
 
 // Effective sidecar format for one conversion run, resolved from MetadataSidecars settings.
 enum class MetadataSidecarFormat { None, Binary, Json };
+
+enum class UpdateUnverifiedOutputPolicy { Unspecified, Rebuild, Keep };
+
+inline bool ParseUpdateUnverifiedOutputPolicy(std::string_view text,
+    UpdateUnverifiedOutputPolicy& policy)
+{
+    if (text == "rebuild") policy = UpdateUnverifiedOutputPolicy::Rebuild;
+    else if (text == "keep") policy = UpdateUnverifiedOutputPolicy::Keep;
+    else return false;
+    return true;
+}
+
+inline const char* UpdateUnverifiedOutputPolicyName(UpdateUnverifiedOutputPolicy policy)
+{
+    switch (policy) {
+    case UpdateUnverifiedOutputPolicy::Rebuild: return "rebuild";
+    case UpdateUnverifiedOutputPolicy::Keep: return "keep";
+    default: return "";
+    }
+}
+
+struct ConversionFileSnapshot
+{
+    std::uint64_t sizeBytes{ 0 };
+    std::int64_t modifiedTicks{ 0 };
+};
 
 // Lossy-target handling of lossy sources: skip them, copy them unchanged, or re-encode them
 // (sources already in the target codec are copied rather than re-encoded).
@@ -249,6 +276,8 @@ struct ConversionOptions
     FFmpegToolSettings ffmpeg{};
     // Skip destinations that are up to date with their source and replace outdated ones.
     bool updateExisting{ false };
+    // Update mode requires an explicit run-wide choice for destinations without a trusted manifest.
+    UpdateUnverifiedOutputPolicy updateUnverifiedOutputPolicy{ UpdateUnverifiedOutputPolicy::Unspecified };
     // Unset runtime choices use Conversion.ContinueOnError / Conversion.ParallelJobs.
     std::optional<bool> continueOnError{};
     int jobs{ -1 }; // -1 configured; 0 automatic; otherwise 1-16 parallel audio encodes.

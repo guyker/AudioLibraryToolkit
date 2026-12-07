@@ -25,12 +25,19 @@ for (const report of [eligible, reviewOnly]) {
 function installBridge(reports, profiles) {
   let runs = 0;
   let result;
-  window.movePrompts = [];
-  window.moveAttempts = 0;
+  window.copyPrompts = [];
+  window.copyRequests = [];
+  window.copyAttempts = 0;
+  window.rejectNextCopy = false;
   window.findRuns = 0;
   window.confirm = (message) => {
-    if (message.startsWith("Move ")) window.movePrompts.push(message);
-    return message.includes("No album is copied, moved or deleted");
+    if (message.startsWith("Copy ")) window.copyPrompts.push(message);
+    if (message.startsWith("Copy ") && window.rejectNextCopy) {
+      window.rejectNextCopy = false;
+      return false;
+    }
+    return message.includes("No album is copied, moved or deleted") ||
+      message.includes("Source albums are never moved or deleted");
   };
   window.audioLibrary = {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
@@ -38,15 +45,21 @@ function installBridge(reports, profiles) {
       window.finishLoadingProfile = () => resolve(profiles);
     }),
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
-    listCatalogCollections: async () => ({ supported: false, collections: [] }),
+    listCatalogCollections: async () => ({ supported: true, collections: [{
+      libraryId: "catalog-A", name: "Music", sourcePath: "source", catalogPath: "catalog.sqlite",
+      status: "ready", contentKey: "catalog-A:1", albumCount: 4, trackCount: 4,
+    }] }),
+    listUnfinishedWork: async () => [],
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: () => () => {}, onOperationEvent: () => () => {}, onOperationError: () => () => {},
     onOperationResult: (handler) => { result = handler; return () => { result = undefined; }; },
     startOperation: async ({ requestId, parameters }) => {
       if (parameters.duplicateSelectionAction || parameters.duplicateQuarantinePaths) {
-        window.moveAttempts++;
-        throw Error("Unexpected move");
+        window.copyAttempts++;
+        window.copyRequests.push(parameters);
+        result({ requestId, status: "succeeded", exitCode: 0 });
+        return requestId;
       }
       runs++;
       window.findRuns = runs;
@@ -70,7 +83,12 @@ async function exercise() {
   const until = async (probe, description) => {
     const start = performance.now();
     while (!probe()) {
-      if (performance.now() - start > 5000) throw Error(`Timed out: ${description}`);
+      if (performance.now() - start > 5000) throw Error(
+        `Timed out: ${description}; summary=${summary()?.textContent ?? "none"}; ` +
+        `selection=${document.querySelector(".selection-origin")?.textContent ?? "none"}; ` +
+        `alert=${document.querySelector('[role="alert"]')?.textContent ?? "none"}; ` +
+        `runs=${window.findRuns}; status=${document.querySelector(".run-status")?.textContent ?? "none"}; ` +
+        `body=${document.body.innerText.slice(0, 1000)}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return probe();
@@ -82,6 +100,8 @@ async function exercise() {
   button("Find duplicates").click();
   const find = () => [...document.querySelectorAll(".duplicate-results-status button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
   await until(find, "Find screen");
+  await until(() => document.querySelector('input[name="duplicate-catalog"]'), "ready catalog");
+  document.querySelector('input[name="duplicate-catalog"]').click();
   const waitingForProfile = find().disabled;
   window.finishLoadingProfile();
   await until(() => !find().disabled, "saved profile ready");
@@ -89,7 +109,7 @@ async function exercise() {
   workbench.scrollTop = 0;
   const initialScroll = workbench.scrollTop;
   find().click();
-  await until(() => summary()?.textContent.includes("1 auto-selected to move"), "automatic check after Find");
+  await until(() => summary()?.textContent.includes("1 auto-selected for review"), "automatic check after Find");
   await until(() => button("View results"), "results availability notice");
   await new Promise((resolve) => setTimeout(resolve, 50));
   const initialResultsDoNotScroll = Math.abs(workbench.scrollTop - initialScroll) <= 1;
@@ -118,7 +138,8 @@ async function exercise() {
   await until(() => checks().length === 2, "album checkboxes");
   const initial = checks();
   const label = document.querySelector(".duplicate-album-choice").textContent;
-  const lastCopyProtected = document.querySelector(".duplicate-album-choice input:not(:checked)").disabled;
+  const allAlbumsCanBeSelected = [...document.querySelectorAll(".duplicate-album-choice input")]
+    .every((input) => !input.disabled);
   document.querySelector(".duplicate-album-choice input:checked").click();
   await until(() => summary().textContent.includes("0 auto-selected"), "manual override");
   const afterUncheck = checks();
@@ -143,27 +164,34 @@ async function exercise() {
   document.querySelectorAll(".duplicate-group-summary")[1].click();
   await until(() => checks().length === 4, "legacy group expanded alongside detailed group");
   document.querySelectorAll(".duplicate-album-choice input")[2].click();
-  await until(() => button("Move 2 selected across groups"), "global selection count");
-  button("Move 1 selected in this group").click();
+  await until(() => button("Copy 2 selected for review across groups"), "global selection count");
+  const groupCopy = button("Copy 1 selected for review in this group");
+  window.rejectNextCopy = true;
+  groupCopy.click();
+  const declinedCopyWasNotStarted = window.copyAttempts === 0;
+  groupCopy.click();
+  await until(() => document.querySelector(".run-status")?.textContent.includes("Copied 1 album(s) for review"),
+    "copy-for-review completion status");
+  const copyCompletionSafe = document.querySelector(".run-status").textContent.includes("source albums and catalog data are unchanged") &&
+    document.querySelector(".duplicate-group-summary").textContent.includes("1 copied for review");
   const filter = document.querySelector(".duplicate-review-filter select");
   filter.value = "auto-decided";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
   await until(() => !document.querySelector(".duplicate-group:not([hidden])"), "groups hidden by filter");
-  const scopeVisible = document.querySelector(".duplicate-move-footer").textContent.includes("hidden by the filter");
-  button("Move 2 selected across groups").click();
+  const scopeVisible = document.querySelector(".duplicate-copy-footer").textContent.includes("hidden by the filter");
+  button("Copy 1 selected for review across groups").click();
   window.deferNextReport = true;
   find().click();
   await until(() => window.releaseReport && document.querySelector(".duplicate-preparation"), "report loading state");
   const loadingProtected = find().disabled && [...document.querySelectorAll(".duplicate-album-choice input")]
     .every((input) => input.disabled);
-  const catalog = document.querySelector(".duplicate-search input");
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(catalog, "another-catalog");
-  catalog.dispatchEvent(new Event("input", { bubbles: true }));
-  await until(() => !document.querySelector(".duplicate-review") && !document.querySelector(".duplicate-preparation"),
-    "changing the catalog cancels preparation");
+  const previousReport = summary()?.textContent;
+  button("Stop loading").click();
+  await until(() => !document.querySelector(".duplicate-preparation"), "cancel report preparation");
   window.releaseReport();
   await new Promise((resolve) => setTimeout(resolve, 50));
-  const staleReportIgnored = !summary() && !document.querySelector(".duplicate-preparation") && !document.querySelector(".alert");
+  const staleReportIgnored = summary()?.textContent === previousReport &&
+    !document.querySelector(".duplicate-preparation") && !document.querySelector(".alert");
   window.deferNextReport = false;
   window.deferNextResult = true;
   find().click();
@@ -193,12 +221,13 @@ async function exercise() {
   await new Promise((resolve) => setTimeout(resolve, 50));
   const navigationDoesNotScroll = workbench.scrollTop <= 1;
   const retainedWithoutSearch = !!summary() && window.findRuns === runsBeforeNavigation;
-  return { waitingForProfile, findBeforeResults, tooltipVisible, keptFocus, initial, label, lastCopyProtected,
+  return { waitingForProfile, findBeforeResults, tooltipVisible, keptFocus, initial, label, allAlbumsCanBeSelected,
     afterUncheck, review, evidenceDeferred, differenceText, dates, scopeVisible, loadingProtected, staleReportIgnored,
     resultSurvivesNavigation, retainedWithoutSearch, noSavedFileLoading,
     initialResultsDoNotScroll, availabilityNotice, manualScrollingWorks, viewResultsWorks,
     replacementResultsDoNotScroll, navigationDoesNotScroll,
-    prompts: window.movePrompts, attempts: window.moveAttempts };
+    prompts: window.copyPrompts, attempts: window.copyAttempts, requests: window.copyRequests,
+    declinedCopyWasNotStarted, copyCompletionSafe };
 
 }
 
@@ -228,8 +257,8 @@ app.whenReady().then(async () => {
   assert.equal(ui.tooltipVisible, true);
   assert.equal(ui.keptFocus, true);
   assert.deepEqual(ui.initial, [true, false]); // The saved portable profile keeps the MP3.
-  assert.match(ui.label, /Auto-selected to move/);
-  assert.equal(ui.lastCopyProtected, true);
+  assert.match(ui.label, /Auto-selected for review/);
+  assert.equal(ui.allAlbumsCanBeSelected, true);
   assert.deepEqual(ui.afterUncheck, [false, false]);
   assert.deepEqual(ui.review, [false, false]);
   assert.equal(ui.evidenceDeferred, true);
@@ -237,10 +266,17 @@ app.whenReady().then(async () => {
   assert.match(ui.differenceText, /Audio & file: sample rate/);
   assert.match(ui.differenceText, /Booklet\.pdf/);
   assert.equal(ui.scopeVisible, true);
-  assert.equal(ui.prompts.length, 2);
-  assert.match(ui.prompts[0], /Move 1 selected album folder\(s\) from Group 1 only/);
-  assert.match(ui.prompts[1], /Move 2 selected album folder\(s\) out of your library/);
-  assert.equal(ui.attempts, 0);
+  assert.equal(ui.prompts.length, 3);
+  assert.match(ui.prompts[0], /Copy 1 selected album folder\(s\) from Group 1 only for review/);
+  assert.match(ui.prompts[1], /Copy 1 selected album folder\(s\) from Group 1 only for review/);
+  assert.match(ui.prompts[2], /Copy 1 selected album folder\(s\) for review/);
+  assert.ok(ui.prompts.every((prompt) => prompt.includes("Source albums are never moved or deleted")));
+  assert.equal(ui.declinedCopyWasNotStarted, true);
+  assert.equal(ui.copyCompletionSafe, true);
+  assert.equal(ui.attempts, 2);
+  assert.deepEqual(ui.requests.map(({ duplicateSelectionAction }) => duplicateSelectionAction), ["copy", "copy"]);
+  assert.deepEqual(ui.requests.map(({ duplicateQuarantinePaths }) => duplicateQuarantinePaths.length), [1, 1]);
+  assert.deepEqual(ui.requests.map(({ libraryIds }) => libraryIds), [["catalog-A"], ["catalog-A"]]);
   assert.equal(ui.loadingProtected, true);
   assert.equal(ui.staleReportIgnored, true);
   assert.equal(ui.resultSurvivesNavigation, true);
@@ -259,22 +295,19 @@ app.whenReady().then(async () => {
     const layout = await window.webContents.executeJavaScript(`(() => {
       const panel = document.querySelector(".page-head").getBoundingClientRect();
       const fields = [...document.querySelectorAll(".duplicate-search .path-control")];
-      const [a, b] = fields.map(field => field.querySelector("input").getBoundingClientRect());
-      const [browse, choose] = fields.map(field => field.querySelector("button").getBoundingClientRect());
-      const gap = parseFloat(getComputedStyle(fields[0]).columnGap);
-      return { stacked: b.top > a.bottom, inputMin: Math.min(a.width, b.width),
-        unusedInputSpace: Math.max(browse.left - a.right, choose.left - b.right) - gap,
-        firstStart: a.left - panel.left, lastEnd: panel.right - choose.right,
-        firstEnd: panel.right - browse.right, secondStart: b.left - panel.left };
+      const [field] = fields;
+      const input = field.querySelector("input").getBoundingClientRect();
+      const choose = field.querySelector("button").getBoundingClientRect();
+      const gap = parseFloat(getComputedStyle(field).columnGap);
+      return { count: fields.length, inputMin: input.width, unusedInputSpace: choose.left - input.right - gap,
+        firstStart: input.left - panel.left, lastEnd: panel.right - choose.right };
     })()`);
-    const stacked = width <= 1280;
-    assert.equal(layout.stacked, stacked, `path layout at ${width}px`);
+    assert.equal(layout.count, 1, `only the report path is editable at ${width}px`);
     assert.ok(Math.abs(layout.firstStart) <= 1 && Math.abs(layout.lastEnd) <= 1, `fill the panel at ${width}px`);
     assert.ok(Math.abs(layout.unusedInputSpace) <= 1, `inputs stretch to their buttons at ${width}px`);
-    if (stacked) assert.ok(Math.abs(layout.firstEnd) <= 1 && Math.abs(layout.secondStart) <= 1, `full-width rows at ${width}px`);
-    else assert.ok(layout.inputMin >= 416, `both path inputs have enough reading space at ${width}px`);
+    if (width > 1280) assert.ok(layout.inputMin >= 416, `the report path has enough reading space at ${width}px`);
   }
-  console.log("Duplicate review: selection, keyboard help, side-by-side differences, move scopes and responsive paths passed.");
+  console.log("Duplicate review: selection, keyboard help, side-by-side differences, copy confirmation and responsive paths passed.");
   clearTimeout(timeout);
   app.exit(0);
 }).catch((error) => {

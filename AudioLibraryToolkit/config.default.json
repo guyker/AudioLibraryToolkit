@@ -1,5 +1,5 @@
 {
-  "Version": "1.11.0",
+  "Version": "1.12.0",
   "Library": {
     "OutDirectory": "",
     // Sources are read-only. Each entry has mediaPath, optional mediaName and isActive (default true).
@@ -16,6 +16,12 @@
     "AlbumsSplitThreshold": 2000,
     // Optional hard JSON batch size limit in bytes; 0 disables it.
     "JsonBatchTargetBytes": 0
+  },
+  "Catalog": {
+    // Empty selects the persistent per-user application-data catalog. Overrides must resolve to supported local storage.
+    "DatabasePath": "",
+    // auto rejects network and unclassified filesystems; network always refuses the live SQLite catalog.
+    "StorageKind": "auto"
   },
   "Conversion": {
     "MetadataSidecars": {

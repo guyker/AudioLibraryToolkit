@@ -40,8 +40,10 @@ export function DuplicateReportSummary({ report, reportPath }: {
           </thead>
           <tbody>
             {context.collections.map((collection) => (
-              <tr key={collection.catalogPath}>
-                <td title={collection.catalogPath}>{folderName(collection.catalogPath)}</td>
+              <tr key={collection.libraryId ?? collection.catalogPath}>
+                <td title={collection.catalogPath}>
+                  {folderName(collection.libraryId && collection.sourcePath ? collection.sourcePath : collection.catalogPath)}
+                </td>
                 <td>{collection.sourcePath ?? "Not recorded"}</td>
                 <td>{collection.albums}</td>
                 <td>{collection.tracks}</td>

@@ -3,8 +3,9 @@ id: K-072
 kind: decision
 title: "Preserve menu numbers when removing unused option 5"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-049]
+superseded_by: K-112
 created: 2026-11-24
 reviewed: 2026-12-03
 cites:

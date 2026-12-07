@@ -3,18 +3,24 @@
 Status: active
 
 ## Behaviour
-Version `1.3.0` groups settings under `Library`, `Scan`, `Conversion`, `Repair`, `Duplicates`, `Performance`,
-`Logging` and `Tools`; `Version` alone stays top-level. Leaf names below are relative to their functional group.
+Version `1.12.0` groups settings under `Library`, `Scan`, `Catalog`, `Conversion`, `Repair`, `Duplicates`,
+`Performance`, `Logging` and `Tools`; `Version` alone stays top-level. Leaf names below are relative to their
+functional group.
 Legacy flat files remain loadable; grouped values win if both layouts specify the same field. The shipped
 commented template and Desktop tabs show the current layout.
 
-Settings come from `config.json` in the per-user configuration directory: `%LOCALAPPDATA%\AudioLibraryToolkit` on
-Windows, `$XDG_CONFIG_HOME/AudioLibraryToolkit` (or `~/.config/AudioLibraryToolkit`) on Linux, and
-`~/Library/Application Support/AudioLibraryToolkit` on macOS, or an explicitly selected CLI `--config <file>`.
+Settings come from `config.json` in the versioned per-user configuration directory:
+`%LOCALAPPDATA%\AudioLibraryToolkit\v1` on Windows, `$XDG_CONFIG_HOME/AudioLibraryToolkit/v1`
+(or `~/.config/AudioLibraryToolkit/v1`) on Linux, and
+`~/Library/Application Support/AudioLibraryToolkit/v1` on macOS, or an explicitly selected CLI `--config <file>`.
+The previous unversioned prototype `config.json` is detected but never read, changed or migrated; the new version
+starts with a fresh configuration.
 Startup logs the absolute path and notes that it can be opened and edited. The working, executable and old shared directories
 are not searched. On a first operational run with interactive stdin and stdout, setup asks for an output directory and
 an existing input library, saves absolute paths, then creates the file; without an interactive terminal or when input
-ends before setup is complete, it creates an empty template and exits with editing instructions. The created file is a
+ends before setup is complete, it creates an empty template and exits with editing instructions. Each configured
+`MediaDirectoryList` entry requires a unique `LibraryId` GUID; native setup and the Desktop Library Editor assign one
+when a library is added. The created file is a
 copy of the commented `config.default.json` shipped beside the executable or in `share/AudioLibraryToolkit`, with
 setup answers filled in; if that template is missing or unusable, a warning is shown and built-in defaults are written
 without comments. Help/version print the
@@ -35,7 +41,7 @@ JSON comments to explain these options. `disabled` never writes a sidecar; `opti
 be disabled for a run; `required` always writes and rejects disable requests. The menu and CLI apply the same
 built-in defaults and validation to a found file (`AppSettingsJson::LoadWithDefaults`). In `MediaDirectoryList`,
 `isActive` must be boolean and `mediaPath` a string when present, and active
-entries require a non-empty `mediaPath`; otherwise loading fails.
+entries require a non-empty `mediaPath`. Every entry also requires a unique `LibraryId` GUID; otherwise loading fails.
 `Conversion.ParallelJobs` (integer 0-16, default `0` = hardware threads capped at 8) sets concurrent conversion
 encodes, and `Conversion.ContinueOnError` (default `false`) records failed files and continues instead of stopping;
 CLI `--jobs`, `--continue-on-error`/`--stop-on-error` and worker `jobs`/`continueOnError` override them per run (F-001).
@@ -45,7 +51,7 @@ worker `playlists` override it.
 conversion treats lossy sources (F-002); `--lossy-sources` and worker `lossySources` override it per run.
 `TagIssueResolution` (`ask`|`auto`, default `ask`; other values fail loading) controls MP3 tag issues (F-002): `ask`
 prompts in the menu and fails the CLI before writing; `auto` applies the recommended fixes.
-`RepairCategories` sets option 7 defaults per member: `metadata=fix`, `integrity=off`, `container=off`,
+`RepairCategories` sets Inspect & repair files defaults per member: `metadata=fix`, `integrity=off`, `container=off`,
 `decode=off`. A run can override one member without replacing the others; see F-011 for valid modes and their cost.
 `UseAsyncMetadataReads` controls parallel TagLib reads during scan; the previous `UseAsyncFFmpegCalls` key remains
 accepted as an alias when the new key is absent. `CatalogExtensions` defaults to `.flac` and `.mp3`; additional supported TagLib formats can be
@@ -54,6 +60,10 @@ saved. `ScanFlacMetadataArchives` is a boolean, default `false`, setting the def
 archives independently of conversion `MetadataSidecars`; menu and CLI choices can override it for one scan.
 `JsonBatchTargetBytes` is a non-negative integer, default `0` (disabled); a positive value sets a hard JSON batch
 size limit. Large albums split into track fragments; a track that cannot fit fails the scan.
+`Catalog.DatabasePath` defaults to empty, selecting the shared `catalog.sqlite` in the versioned per-user
+configuration directory. A configured override selects the shared SQLite catalog location. `Catalog.StorageKind`
+defaults to `auto`; network and unclassified storage are rejected, and explicit `network` always refuses live catalog
+use.
 
 `Tools.FFmpeg.Executable` defaults to `"bundled"`. Omitted/empty values and legacy `"ffmpeg"` / `"ffmpeg.exe"`
 values select the app-relative encoder, not PATH. Absolute external paths remain supported with a warning;
@@ -171,7 +181,7 @@ An invalid or newer file is not downgraded. Normal startup does not migrate file
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Configuration
-- K-061 per-user configuration and explicit required paths
+- K-110 versioned configuration and no prototype-config import
 - K-084 configurable format profiles without configurable safety arguments
 
 ## Acceptance checks

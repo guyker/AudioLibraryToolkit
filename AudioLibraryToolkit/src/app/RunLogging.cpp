@@ -412,9 +412,9 @@ void RunLogging::ConfigureOperationProgress(const std::string& operation, bool p
             ? std::map<std::string, double>{{"conversion.discovery", .2}, {"conversion.planning", .79}}
             : std::map<std::string, double>{{"conversion.discovery", .05}, {"conversion.planning", .05},
                 {"conversion.execution", .85}, {"conversion.finalization", .04}};
-    } else if (operation == "scan") {
+    } else if (operation == "catalog") {
         progressWeights = {{"scan.discovery", .05}, {"scan.collection", .05},
-            {"scan.metadata", .7}, {"scan.publication", .19}};
+            {"scan.metadata", .7}, {"database.records", .14}, {"scan.publication", .05}};
     } else if (operation == "duplicates") {
         const double scale = quarantineAlbums ? .4 : 1;
         progressWeights = {{"catalog.loading", .1 * scale}, {"catalog.validation", .1 * scale},
@@ -424,9 +424,6 @@ void RunLogging::ConfigureOperationProgress(const std::string& operation, bool p
         if (quarantineAlbums) progressWeights["quarantine.copy"] = .594;
     } else if (operation == "listCatalogs") {
         progressWeights = {{"catalog.inventory", .99}};
-    } else if (operation == "databaseImport") {
-        progressWeights = {{"catalog.loading", .15}, {"catalog.validation", .1},
-            {"database.records", .6}, {"database.publication", .14}};
     } else if (operation == "repair") {
         progressWeights = preview
             ? std::map<std::string, double>{{"repair.discovery", .1}, {"repair.inspection", .7},

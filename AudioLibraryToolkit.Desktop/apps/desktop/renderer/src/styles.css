@@ -172,18 +172,18 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .duplicate-group { border: 1px solid var(--line); border-radius: 6px; background: #1b2c31; }
 /* Keep native disclosure/focus behavior while skipping offscreen collapsed-row layout and painting. */
 .duplicate-group:not([open]) { content-visibility: auto; contain-intrinsic-block-size: auto 66px; }
-.duplicate-group-tools, .duplicate-group-actions, .duplicate-edition-head, .duplicate-move-footer {
+.duplicate-group-tools, .duplicate-group-actions, .duplicate-edition-head, .duplicate-copy-footer {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
 }
 .duplicate-group-tools h4 { font-size: 15px; }
 .duplicate-group-actions { justify-content: flex-end; margin-bottom: 14px; }
 .group-retained { margin-right: auto; color: var(--muted); font-size: 12px; }
-.duplicate-move-footer { border-top: 1px solid var(--line); padding-top: 16px; }
-.duplicate-move-footer > div { flex: 1 1 300px; }
-.duplicate-move-footer p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.duplicate-move-footer p strong { color: var(--mist); font-weight: 500; }
-.duplicate-review .move-button:not(:disabled) { color: var(--brass); border-color: var(--brass); }
-.duplicate-review .move-button:hover:not(:disabled) { background: rgba(213, 167, 79, .1); }
+.duplicate-copy-footer { border-top: 1px solid var(--line); padding-top: 16px; }
+.duplicate-copy-footer > div { flex: 1 1 300px; }
+.duplicate-copy-footer p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.duplicate-copy-footer p strong { color: var(--mist); font-weight: 500; }
+.duplicate-review .copy-button:not(:disabled) { color: var(--brass); border-color: var(--brass); }
+.duplicate-review .copy-button:hover:not(:disabled) { background: rgba(213, 167, 79, .1); }
 .duplicate-edition-head { color: var(--muted); font-size: 12px; }
 .duplicate-edition h5 { margin: 8px 0 2px; font-size: 15px; overflow-wrap: anywhere; }
 .duplicate-album-choice { display: flex; align-items: center; gap: 9px; min-height: 32px; font-size: 13px; cursor: pointer; }

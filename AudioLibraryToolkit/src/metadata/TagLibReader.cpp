@@ -33,6 +33,7 @@
 #include <spdlog/spdlog.h>
 
 #include "CommonUtils.h"
+#include "DecodeAnalyzer.h"
 #include "FFmpeg.h"
 
 namespace {
@@ -435,7 +436,16 @@ void readProperties(MediaRecord& record, const TagLib::PropertyMap& properties,
     }
 }
 
-void readId3v2(MediaRecord& record, const TagLib::ID3v2::Tag* tag)
+void addPicture(MediaRecord& record, CatalogPicture picture, const TagLib::ByteVector& bytes)
+{
+    if (!bytes.isEmpty() && picture.mime != "-->") {
+        picture.sha256 = DecodeAnalyzer::BytesSha256({ bytes.data(), bytes.size() });
+        if (!picture.sha256) spdlog::warn("Cannot calculate SHA-256 for embedded artwork in '{}'.", record.relativePath);
+    }
+    record.pictures.push_back(std::move(picture));
+}
+
+void readId3v2(MediaRecord& record, const TagLib::ID3v2::Tag* tag, bool includeRawTags)
 {
     if (tag == nullptr) return;
     const auto* header = tag->header();
@@ -460,29 +470,31 @@ void readId3v2(MediaRecord& record, const TagLib::ID3v2::Tag* tag)
             language = std::string(code.data(), code.size());
             encoding = static_cast<int>(comment->textEncoding());
         }
-        addRawTag(record, scope, id, value, id, std::move(description),
-            std::move(language), encoding, false);
+        if (includeRawTags) {
+            addRawTag(record, scope, id, value, id, std::move(description),
+                std::move(language), encoding, false);
+        }
 
         if (const auto* picture =
             dynamic_cast<const TagLib::ID3v2::AttachedPictureFrame*>(frame)) {
             const auto pictureBytes = picture->picture();
-            record.pictures.push_back({
+            addPicture(record, {
                 static_cast<int>(picture->type()),
                 toUtf8(picture->mimeType()),
                 toUtf8(picture->description()),
                 std::nullopt,
                 std::nullopt,
                 static_cast<std::uint64_t>(pictureBytes.size())
-            });
+            }, pictureBytes);
         }
     }
 }
 
-void readFlac(MediaRecord& record, TagLib::FileRef& file)
+void readFlac(MediaRecord& record, TagLib::FileRef& file, bool includeRawTags)
 {
     auto* flac = dynamic_cast<TagLib::FLAC::File*>(file.file());
     if (flac == nullptr) return;
-    if (flac->hasXiphComment()) {
+    if (includeRawTags && flac->hasXiphComment()) {
         auto* comments = flac->xiphComment();
         if (comments != nullptr) {
             record.tagVendor = toUtf8(comments->vendorID());
@@ -515,8 +527,8 @@ void readFlac(MediaRecord& record, TagLib::FileRef& file)
             record.flacMd5 = std::move(digest);
         }
     }
-    if (flac->hasID3v2Tag()) readId3v2(record, flac->ID3v2Tag());
-    if (flac->hasID3v1Tag()) {
+    if (flac->hasID3v2Tag()) readId3v2(record, flac->ID3v2Tag(), includeRawTags);
+    if (includeRawTags && flac->hasID3v1Tag()) {
         const auto* tag = flac->ID3v1Tag();
         if (tag != nullptr) {
             const auto add = [&](const char* key, const TagLib::String& value) {
@@ -538,25 +550,26 @@ void readFlac(MediaRecord& record, TagLib::FileRef& file)
         }
     }
     for (const auto* picture : flac->pictureList()) {
-        record.pictures.push_back({
+        const auto bytes = picture->data();
+        addPicture(record, {
             static_cast<int>(picture->type()),
             toUtf8(picture->mimeType()),
             toUtf8(picture->description()),
             picture->width(),
             picture->height(),
-            static_cast<std::uint64_t>(picture->data().size())
-        });
+            static_cast<std::uint64_t>(bytes.size())
+        }, bytes);
     }
 }
 
-void readMp3(MediaRecord& record, TagLib::FileRef& file)
+void readMp3(MediaRecord& record, TagLib::FileRef& file, bool includeRawTags)
 {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file.file());
     if (mpeg == nullptr) return;
     if (mpeg->hasID3v2Tag()) {
-        readId3v2(record, mpeg->ID3v2Tag());
+        readId3v2(record, mpeg->ID3v2Tag(), includeRawTags);
     }
-    if (mpeg->hasID3v1Tag()) {
+    if (includeRawTags && mpeg->hasID3v1Tag()) {
         const auto* tag = mpeg->ID3v1Tag();
         if (tag != nullptr) {
             const auto add = [&](const char* key, const TagLib::String& value) {
@@ -603,15 +616,16 @@ std::optional<double> parseSeconds(const std::optional<std::string>& value)
 }
 
 TagLibReadResult TagLibReader::Read(const std::filesystem::path& filePath,
-    const std::string& relativePath)
+    const std::string& relativePath, const CatalogExtractionSelection& selection)
 {
     const auto extension = extensionFor(filePath);
     MediaRecord record;
     record.relativePath = relativePath;
     record.format = formatName(extension);
     record.tagSupport = "supported";
-    record.nativeInventorySupport = extension == ".flac" || extension == ".mp3" ?
-        "partial" : "unsupported";
+    record.nativeInventorySupport = !selection.rawTags ? "not_requested" :
+        extension == ".flac" || extension == ".mp3" ? "partial" : "unsupported";
+    record.extractionGroups = selection.GroupIds();
     record.decodeSupport = "not_run";
     record.chapterSupport = "unsupported";
 
@@ -644,7 +658,7 @@ TagLibReadResult TagLibReader::Read(const std::filesystem::path& filePath,
                 "TagLib could not identify or read the audio file.");
         }
         readProperties(record, file.properties(), tagScope(extension),
-            extension != ".flac" && extension != ".mp3");
+            selection.rawTags && extension != ".flac" && extension != ".mp3");
         if (const auto* properties = file.audioProperties()) {
             const auto durationMs = properties->lengthInMilliseconds();
             if (durationMs >= 0) record.durationSeconds = durationMs / 1000.0;
@@ -652,8 +666,8 @@ TagLibReadResult TagLibReader::Read(const std::filesystem::path& filePath,
             if (properties->sampleRate() > 0) record.sampleRateHz = properties->sampleRate();
             if (properties->channels() > 0) record.channels = properties->channels();
         }
-        if (extension == ".flac") readFlac(record, file);
-        if (extension == ".mp3") readMp3(record, file);
+        if (extension == ".flac") readFlac(record, file, selection.rawTags);
+        if (extension == ".mp3") readMp3(record, file, selection.rawTags);
     }
     if (extension == ".flac" && !record.totalSamples &&
         record.durationSeconds && *record.durationSeconds == 0) {
@@ -684,16 +698,16 @@ TagLibReadResult TagLibReader::Read(const std::filesystem::path& filePath,
             if (extension == ".flac" || extension == ".mp3") {
                 return { std::nullopt, message, std::move(record.diagnostics) };
             }
-            validateTagValues(record);
+            if (selection.findings) validateTagValues(record);
             return { std::move(record), std::nullopt, {} };
         }
-        if (probe.format.tags) {
+        if (selection.rawTags && probe.format.tags) {
             for (const auto& [key, value] : *probe.format.tags) {
                 addRawTag(record, "ffmpeg.format", key, value,
                     std::nullopt, std::nullopt, std::nullopt, std::nullopt, false);
             }
         }
-        for (const auto& stream : probe.streams) {
+        if (selection.rawTags) for (const auto& stream : probe.streams) {
             if (!stream.tags || !stream.index) continue;
             const auto scope = "ffmpeg.stream." + std::to_string(*stream.index);
             for (const auto& [key, value] : *stream.tags) {
@@ -701,7 +715,7 @@ TagLibReadResult TagLibReader::Read(const std::filesystem::path& filePath,
                     std::nullopt, std::nullopt, std::nullopt, std::nullopt, false);
             }
         }
-        record.metadataInventoryVersion = 1;
+        record.metadataInventoryVersion = 3;
         if ((extension == ".flac" || extension == ".mp3") &&
             probe.format.format_name && !probe.format.format_name->empty()) {
             record.format = *probe.format.format_name;
@@ -747,6 +761,6 @@ TagLibReadResult TagLibReader::Read(const std::filesystem::path& filePath,
     if (record.totalSamples && record.sampleRateHz && *record.sampleRateHz > 0) {
         record.durationSeconds = static_cast<double>(*record.totalSamples) / *record.sampleRateHz;
     }
-    validateTagValues(record);
+    if (selection.findings) validateTagValues(record);
     return { std::move(record), std::nullopt, {} };
 }

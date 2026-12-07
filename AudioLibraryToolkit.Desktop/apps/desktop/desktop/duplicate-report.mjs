@@ -205,12 +205,13 @@ export function reportContext(value) {
   const collections = [];
   for (const item of value.collections) {
     if (!object(item) || typeof item.catalogPath !== "string" || !item.catalogPath ||
-        !(item.sourcePath === null || typeof item.sourcePath === "string") ||
-        !["jsonFiles", "albums", "tracks", "albumsInGroups", "groups"].every((key) => count(item[key]))) {
+        typeof item.libraryId !== "string" || !item.libraryId ||
+        typeof item.sourcePath !== "string" || !item.sourcePath ||
+        !["albums", "tracks", "albumsInGroups", "groups"].every((key) => count(item[key]))) {
       return undefined;
     }
     collections.push({
-      catalogPath: item.catalogPath, sourcePath: item.sourcePath || null, jsonFiles: item.jsonFiles,
+      catalogPath: item.catalogPath, sourcePath: item.sourcePath, libraryId: item.libraryId,
       albums: item.albums, tracks: item.tracks, albumsInGroups: item.albumsInGroups, groups: item.groups,
     });
   }

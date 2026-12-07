@@ -1,6 +1,9 @@
 #include "MediaRecordJson.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <ranges>
 #include <stdexcept>
 
 #include <rapidjson/document.h>
@@ -75,6 +78,12 @@ std::string SerializeMediaRecord(const MediaRecord& record)
     writer.Int(record.schemaVersion);
     writer.Key("metadataInventoryVersion");
     writer.Int(record.metadataInventoryVersion);
+    writer.Key("extractionGroups");
+    writer.StartArray();
+    for (const auto& group : record.extractionGroups) {
+        writer.String(group.data(), static_cast<rapidjson::SizeType>(group.size()));
+    }
+    writer.EndArray();
     writer.Key("file");
     writer.StartObject();
     writeString(writer, "relativePath", record.relativePath);
@@ -170,6 +179,10 @@ std::string SerializeMediaRecord(const MediaRecord& record)
             [&writer](std::uint32_t value) { writer.Uint(value); });
         writer.Key("sizeBytes");
         writer.Uint64(picture.sizeBytes);
+        writeOptional(writer, "sha256", picture.sha256,
+            [&writer](const std::string& value) {
+                writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
+            });
         writer.EndObject();
     }
     writer.EndArray();
@@ -324,6 +337,39 @@ std::optional<MediaRecord> ParseMediaRecord(const rapidjson::Value& value, std::
             return std::nullopt;
         }
         record.metadataInventoryVersion = inventoryVersion->value.GetInt();
+    }
+    const auto extractionGroups = value.FindMember("extractionGroups");
+    if (extractionGroups == value.MemberEnd() || !extractionGroups->value.IsArray()) {
+        fail(error, "Media record extractionGroups must be an array.");
+        return std::nullopt;
+    }
+    record.extractionGroups.clear();
+    static const std::array<std::string_view, 8> validGroups{
+        "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"
+    };
+    for (const auto& group : extractionGroups->value.GetArray()) {
+        if (!group.IsString()) {
+            fail(error, "Media record extractionGroups must contain strings.");
+            return std::nullopt;
+        }
+        const std::string groupId(group.GetString(), group.GetStringLength());
+        if (std::ranges::find(validGroups, groupId) == validGroups.end() ||
+            std::ranges::find(record.extractionGroups, groupId) != record.extractionGroups.end()) {
+            fail(error, "Media record extractionGroups contains an unknown or duplicate group.");
+            return std::nullopt;
+        }
+        record.extractionGroups.push_back(groupId);
+    }
+    for (const auto* required : { "G1", "G2", "G3", "G5" }) {
+        if (std::ranges::find(record.extractionGroups, required) == record.extractionGroups.end()) {
+            fail(error, "Media record extractionGroups omits mandatory identity or duplicate evidence.");
+            return std::nullopt;
+        }
+    }
+    if (std::ranges::find(record.extractionGroups, "G8") != record.extractionGroups.end() &&
+        std::ranges::find(record.extractionGroups, "G7") == record.extractionGroups.end()) {
+        fail(error, "Media record signal group G8 requires integrity group G7.");
+        return std::nullopt;
     }
     const auto file = value.FindMember("file");
     const auto technical = value.FindMember("technical");
@@ -629,7 +675,12 @@ std::optional<MediaRecord> ParseMediaRecord(const rapidjson::Value& value, std::
             !optionalMemberHasType(item, "width",
                 [](const rapidjson::Value& member) { return member.IsUint(); }) ||
             !optionalMemberHasType(item, "height",
-                [](const rapidjson::Value& member) { return member.IsUint(); })) {
+                [](const rapidjson::Value& member) { return member.IsUint(); }) ||
+            !optionalMemberHasType(item, "sha256", [](const rapidjson::Value& member) {
+                return member.IsString() && member.GetStringLength() == 64 &&
+                    std::string_view(member.GetString(), member.GetStringLength()).find_first_not_of(
+                        "0123456789abcdef") == std::string_view::npos;
+            })) {
             fail(error, "Picture descriptor contains an invalid property type.");
             return std::nullopt;
         }
@@ -664,6 +715,7 @@ std::optional<MediaRecord> ParseMediaRecord(const rapidjson::Value& value, std::
             return std::nullopt;
         }
         picture.sizeBytes = *pictureSize;
+        picture.sha256 = stringMember(item, "sha256");
         record.pictures.push_back(std::move(picture));
     }
     for (const auto& item : chapters->value.GetArray()) {
@@ -756,7 +808,7 @@ std::optional<MediaRecord> ParseMediaRecord(const rapidjson::Value& value, std::
     }
     if ((record.tagSupport != "supported" && record.tagSupport != "unsupported") ||
         (record.nativeInventorySupport != "complete" && record.nativeInventorySupport != "partial" &&
-            record.nativeInventorySupport != "unsupported") ||
+            record.nativeInventorySupport != "unsupported" && record.nativeInventorySupport != "not_requested") ||
         (record.chapterSupport != "supported" && record.chapterSupport != "unsupported") ||
         (record.decodeSupport != "verified" && record.decodeSupport != "failed" &&
             record.decodeSupport != "unsupported" && record.decodeSupport != "not_run") ||
@@ -774,6 +826,20 @@ std::optional<MediaRecord> ParseMediaRecord(const rapidjson::Value& value, std::
     if (record.scanTier != "catalog" && record.scanTier != "integrity" &&
         record.scanTier != "analysis") {
         fail(error, "Media record scan tier is invalid.");
+        return std::nullopt;
+    }
+    const bool hasIntegrity = std::ranges::find(record.extractionGroups, "G7") !=
+        record.extractionGroups.end();
+    const bool hasSignal = std::ranges::find(record.extractionGroups, "G8") !=
+        record.extractionGroups.end();
+    const bool hasRawTags = std::ranges::find(record.extractionGroups, "G4") !=
+        record.extractionGroups.end();
+    if ((record.scanTier == "catalog" && (hasIntegrity || hasSignal)) ||
+        (record.scanTier == "integrity" && (!hasIntegrity || hasSignal)) ||
+        (record.scanTier == "analysis" && (!hasIntegrity || !hasSignal)) ||
+        (record.nativeInventorySupport == "not_requested" && hasRawTags) ||
+        (!hasRawTags && !record.rawTags.empty())) {
+        fail(error, "Media record extraction groups do not match its scan tier or support status.");
         return std::nullopt;
     }
     const auto measurements = analysis->value.FindMember("measurements");

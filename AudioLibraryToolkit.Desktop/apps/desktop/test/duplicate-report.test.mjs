@@ -13,7 +13,8 @@ import { createAlbumFolderGate } from "../desktop/album-folders.mjs";
 
 test("keeps descriptive report context and drops a malformed one", () => {
   const base = { schemaVersion: 1, status: "completed", statistics: {}, groups: [] };
-  const collection = { catalogPath: "C:\\out\\catalog-json\\A", sourcePath: null, jsonFiles: 1, albums: 3,
+  const collection = { catalogPath: "C:\\out\\catalog.sqlite", libraryId: "library-a",
+    sourcePath: "C:\\Music\\A", albums: 3,
     tracks: 9, albumsInGroups: 0, groups: 0 };
   const context = { createdUtc: "2025-01-02T03:04:05Z", collections: [collection], matching: { fuzzyNames: true } };
   assert.deepEqual(validateDuplicateReport({ ...base, context }).context,

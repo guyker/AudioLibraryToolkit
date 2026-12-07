@@ -50,6 +50,10 @@ void writeConversion(JsonWriter& writer, const CommandLineOptions& options)
     writer.Key("downmixToStereo"); writer.Bool(conversion.downmixToStereo);
     writer.Key("overwrite"); writer.Bool(options.overwrite);
     writer.Key("update"); writer.Bool(conversion.updateExisting);
+    if (conversion.updateUnverifiedOutputPolicy != UpdateUnverifiedOutputPolicy::Unspecified) {
+        writeString(writer, "unverifiedOutputPolicy",
+            UpdateUnverifiedOutputPolicyName(conversion.updateUnverifiedOutputPolicy));
+    }
     writer.Key("noMetadataSidecar"); writer.Bool(options.noMetadataSidecar);
     bool resolutions = false;
     for (const auto kind : Mp3TagIssues::AllKinds) {
@@ -101,12 +105,26 @@ void writeRepair(JsonWriter& writer, const CommandLineOptions& options)
     }
 }
 
-void writeScan(JsonWriter& writer, const CommandLineOptions& options)
+void writeCatalog(JsonWriter& writer, const CommandLineOptions& options)
 {
     writer.Key("fullRescan"); writer.Bool(options.fullRescan);
-    if (options.scanTierSpecified) writeString(writer, "tier", options.scanTier);
-    if (options.archiveFlacMetadata || options.noArchiveFlacMetadata) {
+    if (options.scanTierSpecified) {
+        writeString(writer, "profile", options.scanTier == "integrity" ? "verify" :
+            options.scanTier == "analysis" ? "analyze" : "standard");
+    }
+    if (options.archiveFlacMetadata) {
         writer.Key("archiveFlacMetadata"); writer.Bool(options.archiveFlacMetadata);
+    }
+    writer.Key("exportJson"); writer.Bool(options.exportCatalogJson);
+    writer.Key("allowMassRemoval"); writer.Bool(options.allowMassRemoval);
+    if (!options.catalogGroupOverrides.empty()) {
+        writer.Key("groupOverrides");
+        writer.StartObject();
+        for (const auto& [group, enabled] : options.catalogGroupOverrides) {
+            writer.Key(group.c_str());
+            writer.Bool(enabled);
+        }
+        writer.EndObject();
     }
 }
 
@@ -122,21 +140,25 @@ std::string JobInvocation::Serialize(const CommandLineOptions& options, const fs
     const fs::path& configPath)
 {
     const bool convert = options.action == CommandAction::Convert;
-    const bool scan = options.action == CommandAction::Scan;
+    const bool catalog = options.action == CommandAction::Catalog;
     rapidjson::StringBuffer buffer;
     JsonWriter writer(buffer);
     writer.StartObject();
-    writeString(writer, "operation", convert ? "convert" : scan ? "scan" : "repair");
+    writeString(writer, "operation", convert ? "convert" : catalog ? "catalog" : "repair");
     writer.Key("parameters");
     writer.StartObject();
-    writeString(writer, "inputPath", absoluteUtf8(CommonUtils::path_from_utf8(options.inputPath)));
+    writeString(writer, "inputPath", catalog ? options.inputPath : absoluteUtf8(CommonUtils::path_from_utf8(options.inputPath)));
     writeString(writer, "outputDirectory", absoluteUtf8(outputRoot));
     if (!configPath.empty()) writeString(writer, "configPath", absoluteUtf8(configPath));
     if (!options.outputName.empty()) writeString(writer, "outputName", options.outputName);
     if (convert) writeConversion(writer, options);
-    else if (scan) writeScan(writer, options);
+    else if (catalog) writeCatalog(writer, options);
     else writeRepair(writer, options);
     writer.EndObject();
+    if (catalog && options.catalogBaseGeneration) {
+        writer.Key("catalogBaseGeneration");
+        writer.Uint64(*options.catalogBaseGeneration);
+    }
     writer.EndObject();
     return buffer.GetString();
 }
@@ -165,9 +187,17 @@ bool JobInvocation::Parse(const std::string& invocation, CommandLineOptions& opt
     }
     if (!WorkerProtocol::MakeOptions(request, options, error)) return false;
     if (options.action != CommandAction::Convert && options.action != CommandAction::Repair &&
-        options.action != CommandAction::Scan) {
-        error = "The recorded job is not a convert, repair or scan request.";
+        options.action != CommandAction::Catalog) {
+        error = "The recorded job is not a convert, catalog or repair request.";
         return false;
+    }
+    if (options.action == CommandAction::Catalog) {
+        if (!document.IsObject() || !document.HasMember("catalogBaseGeneration") ||
+            !document["catalogBaseGeneration"].IsUint64()) {
+            error = "This catalog job has no valid base generation. Start a new catalog run.";
+            return false;
+        }
+        options.catalogBaseGeneration = document["catalogBaseGeneration"].GetUint64();
     }
     const auto name = CommonUtils::path_from_utf8(outputName);
     if (!outputName.empty() && (name.has_root_path() || name.has_parent_path() || name == "." || name == "..")) {
@@ -188,6 +218,7 @@ std::string JobInvocation::Fingerprint(const std::string& invocation, const AppS
     request.Parse(invocation.c_str(), invocation.size());
     if (!request.HasParseError() && request.IsObject()) {
         copyMember(identity, request, "operation", allocator);
+        copyMember(identity, request, "catalogBaseGeneration", allocator);
         if (request.HasMember("parameters") && request["parameters"].IsObject()) {
             rapidjson::Value parameters(request["parameters"], allocator);
             parameters.RemoveMember("jobs");
@@ -210,15 +241,22 @@ std::string JobInvocation::Fingerprint(const std::string& invocation, const AppS
             }
             return nullptr;
         };
-        const bool scanJob = request.IsObject() && request.HasMember("operation") &&
-            request["operation"].IsString() && std::string(request["operation"].GetString()) == "scan";
-        const auto keys = scanJob
+        const std::string_view operation = request.IsObject() && request.HasMember("operation") &&
+            request["operation"].IsString() ? request["operation"].GetString() : "";
+        const auto keys = operation == "catalog"
             ? std::vector<const char*>{ "ScanTier", "ScanFlacMetadataArchives", "RecursionDirectorySearchDepth" }
             : std::vector<const char*>{ "FFmpeg", "MetadataSidecars", "TagIssueResolution", "Playlists",
                   "SplitCueSheets", "LossySources", "ReplayGain", "Presets", "RepairCategories" };
         for (const auto* key : keys) {
             if (const auto* value = find(key)) {
                 shaping.AddMember(rapidjson::Value(key, allocator), rapidjson::Value(*value, allocator), allocator);
+            }
+        }
+        if (operation == "catalog") {
+            for (const auto* key : { "Catalog", "MediaDirectoryList", "CatalogExtensions", "FFmpeg", "JsonBatchTargetBytes" }) {
+                if (const auto* value = find(key)) {
+                    shaping.AddMember(rapidjson::Value(key, allocator), rapidjson::Value(*value, allocator), allocator);
+                }
             }
         }
         identity.AddMember("configuration", shaping, allocator);

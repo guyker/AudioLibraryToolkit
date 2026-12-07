@@ -217,7 +217,7 @@ void checkStructuredProgress()
     }
     require(events.back().overallFraction > .59 && events.back().overallFraction < .6,
         "Quarantine progress did not accumulate across albums.");
-    RunLogging::ConfigureOperationProgress("scan");
+    RunLogging::ConfigureOperationProgress("catalog");
     {
         RunLogging::PhaseProgress discovery("Discovery", std::nullopt, "entries", "", "scan.discovery");
         require(events.back().overallFraction == 0 && !events.back().total && events.back().sequence == 1,
@@ -471,7 +471,7 @@ int main(int argc, char** argv)
             "An off threshold did not suppress file-only warning details.");
 
         const char* arguments[] = {
-            "AudioLibraryToolkit", "scan", "library", "--log-level", "trace"
+            "AudioLibraryToolkit", "catalog", "library", "--log-level", "trace"
         };
         CommandLineOptions options;
         require(ParseCommandLine(5, arguments, options) == 1 && options.logLevel == "trace",

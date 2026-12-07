@@ -3,7 +3,7 @@
 Status: active
 
 ## Behaviour
-The `repair` command and menu option 7 inspect `.flac` and `.mp3` files against a catalog of metadata rules (see
+The `repair` command and menu option 4 (Inspect & repair files) inspect `.flac` and `.mp3` files against a catalog of metadata rules (see
 DESIGN → Metadata repair). Fixable defects include redundant ID3/APE tags, duplicate or empty tags/frames,
 fully redundant extra FLAC comment blocks, wrong picture MIME types or FLAC picture dimensions/depth, invalid FLAC seek tables and ID3v2.3 frames using
 v2.4-only text encodings. Lyrics3 tags are reported, not removed. Tags are removed only when empty, exact duplicates,
@@ -19,7 +19,7 @@ preserved and metadata shrinkage is absorbed into padding when possible.
 With default settings repair writes only to a separate destination tree; source files are read-only and the inferred
 audio bytes are copied unchanged, never decoded or re-encoded. Repaired files are written to
 `<output-root>/repaired-metadata/<library-name>` (`--output-dir`, else `OutDirectory` for the CLI); only folders with a repair are
-copied, retaining all other files unchanged. In menu option 7, repair outputs of different active libraries may not
+copied, retaining all other files unchanged. In menu option 4, repair outputs of different active libraries may not
 overlap each other or another library's source; the run fails before installing anything. Existing nested output
 symlinks/junctions that redirect destinations are rejected and checked again before staging and installation. The
 source root and every discovered source entry must also be free of symlinks and reparse points, including
@@ -32,7 +32,9 @@ some of its tracks have the issue, and each track links its other issues. "Album
 findings, highest severity first, with affected/total tracks, the issues present and tracks having more than one issue. Each issue states once
 the risk of leaving it unchanged and of applying its fix. The report distinguishes verified installed repairs from failures, repairs not
 attempted and findings left for review; audio byte verification does not imply equal player compatibility.
-Before `RUN`, option 7 shows only finding statistics in the console and saves a searchable HTML preview per library
+Option 4 defaults to **Inspect only**: configured fix modes become detect modes, and no repaired files are written.
+Choose **Create repaired copies** to preview fixes and authorize installation with `RUN`. Both modes show finding
+statistics in the console and save a searchable HTML preview per library
 outside the source libraries. It includes every finding, with proposed edits, reasons and separate unchanged/fix
 risks. Cancellation
 keeps the preview without creating repair output. Existing
@@ -62,11 +64,11 @@ of terminal control sequences. Phase boundaries are retained in the session log 
   Built-ins are `fix/off/off/off`. Rule filters narrow modes; they do not enable a disabled category.
 - `repair <input> [--output-dir <directory>] [--overwrite] [--rules <ids>] [--remove-id3v1] [--dry-run] [--jobs <1-16>]` → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RunWithArgumentsImpl`
   → `AudioLibraryToolkit/src/repair/AudioRepair.cpp#AudioRepair::Prepare`, `AudioLibraryToolkit/src/repair/AudioRepair.cpp#AudioRepair::Execute`
-- Menu option 7 → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RepairConfiguredLibraries`
+- Menu option 4 → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RepairConfiguredLibraries`
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Metadata repair; rules in `AudioLibraryToolkit/src/repair/RepairRules.cpp#RepairRules::Analyze`
-- Knowledge: K-065 operation-based output layout; K-080 explains FLAC source witnesses; K-081 records MP3 edge-cut proof and gapless limits.
+- Knowledge: K-080 explains FLAC source witnesses; K-081 records MP3 edge-cut proof and gapless limits.
 
 ## Acceptance checks
 - [ ] Identical duplicate CDTOC comments are reduced to one in the output; source bytes remain unchanged.
@@ -82,7 +84,7 @@ of terminal control sequences. Phase boundaries are retained in the session log 
 - [ ] Conflicting, joined CDTOC, non-redundant tags and unreadable files are reported without changing source files.
 - [ ] Re-running repair on repaired output finds nothing to repair; unknown `--rules` ids are rejected.
 - [ ] Only affected folders are copied and companion files remain byte-identical.
-- [ ] Menu option 7 requires `RUN` and reports the output and completed repair count.
+- [ ] Menu option 4 requires `RUN` and reports the output and completed repair count.
 - [ ] A preview with more than 25 findings reports all of them in HTML without printing individual findings to the
       console. Cancelling leaves sources and `repaired-metadata` untouched, and an unsafe temporary location blocks repair.
 - [ ] The HTML summary groups track findings by folder, shows compatibility cautions and never claims a failed or

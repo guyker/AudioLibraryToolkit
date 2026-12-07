@@ -113,16 +113,16 @@ async function runIntegration() {
       if (failures.length) throw Error(JSON.stringify(failures));
       const converted = results.at(-1);
       document.querySelectorAll(".nav-item").forEach((item) => {
-        if (item.textContent.includes("Build a catalog")) item.click();
+        if (item.textContent.includes("Catalog library")) item.click();
       });
       requested = false;
-      await until(() => button("Start scan") && !button("Start scan").disabled);
+      await until(() => button("Start catalog") && !button("Start catalog").disabled);
       const tier = [...document.querySelectorAll(".operation-form select")]
         .find((item) => [...item.options].some((option) => option.value === "analysis"));
       tier.value = "analysis";
       tier.dispatchEvent(new Event("change", { bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 10));
-      button("Start scan").click();
+      button("Start catalog").click();
       await until(() => results.at(-1)?.status === "paused" || failures.length);
       if (failures.length) throw Error(JSON.stringify(failures));
       await until(() => button("Resume") && !button("Resume").disabled);
@@ -136,7 +136,7 @@ async function runIntegration() {
       const fullRescan = [...document.querySelectorAll("label")].find((item) =>
         item.textContent.includes("Read every file again"));
       fullRescan?.querySelector("input")?.click();
-      button("Start scan").click();
+      button("Start catalog").click();
       await until(() => requested);
       await until(() => results.at(-1)?.status === "cancelled" || failures.length);
       if (failures.length) throw Error(JSON.stringify(failures));

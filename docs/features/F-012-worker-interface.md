@@ -4,23 +4,27 @@ Status: experimental
 
 ## Behaviour
 External applications and automation launch the executable with `--worker` and exchange versioned UTF-8 JSON Lines.
-The toolkit supports conversion, scan, duplicate detection/quarantine, SQLite import, repair, template-based default
+The toolkit supports conversion, cataloging, duplicate detection/quarantine, repair, template-based default
 configuration initialization, revision-checked configuration read/validate/save, and explicit configuration
 upgrade checks and migration (F-007). It validates requests and remains
 authoritative for filesystem safety, audio verification and output
 installation. It has no graphical, client-source or JavaScript runtime dependency.
 The worker uses the same bundled FFmpeg policy as CLI/menu (F-013); startup library diagnostics stay on stderr.
-No protocol fields are added: explicit encoder overrides remain configuration settings subject to F-007 validation.
-`listCatalogs` exposes configured and orphan scan catalogs with readiness state; `duplicates` accepts one catalog
-directory or a selected array of catalog directories, validating each before cross-catalog matching. `removeCatalog`
-deletes an unused orphan catalog folder containing only generated catalog files.
+Encoder overrides remain configuration settings subject to F-007 validation; conversion requests may additionally
+set `unverifiedOutputPolicy` when `update: true`.
+`listCatalogs` exposes SQLite catalog readiness by stable library ID, without discovering or parsing export folders.
+`duplicates` accepts ready library IDs for SQLite matching; optional JSON exports are not inputs.
+Catalog `groupOverrides` can opt in or out of raw tags, validation findings, integrity decoding and signal analysis
+for one run. `ready.features` advertises `catalog.group-overrides.v1`; clients relying on the field must check it
+because older v1 workers may ignore unknown parameters. The mandatory duplicate-matching groups remain selected,
+signal requires integrity, and records declare their actual extraction coverage.
 
 Worker requests and CLI commands share typed application-service dispatch. Conversion and repair offer non-mutating
 previews; execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature
 and supply per-request categories; older requests work unchanged. With `integrity: "fix"`, the existing repair
 category selection enables proof-gated MP3 edge-junk removal without adding a wire field or changing protocol v1.
-Clients supply explicit MP3 tag choices and album paths for quarantine, or for a confirmed duplicate move
-(`duplicateSelectionAction: "move"`, feature `duplicates.move.v1`), the only request that changes a source library.
+Clients supply explicit MP3 tag choices and album paths for confirmed duplicate quarantine copies. Duplicate review
+never changes source libraries; the obsolete `duplicateSelectionAction` request field is rejected.
 Configuration initialization uses supplied paths or creates an editable blank config from its shipped template and
 refuses to overwrite an existing config. Configuration snapshots and validation do not create missing files. Saving
 edits from a missing snapshot creates a file from built-in defaults without a backup; explicit default initialization
@@ -38,6 +42,9 @@ Failed completions include optional typed diagnostics with the actual error, aff
 Configuration errors retain their ordinary CLI stderr text and also become worker diagnostics. The public protocol
 owns the additive schema; clients need not parse log wording. Recovery hints authorize only selecting a different
 output root followed by a fresh preview, never deleting or moving source/output content.
+Conversion `update` trusts only completed schema-v2 audits matching source/output roots, target and profile; it
+requires `unverifiedOutputPolicy: "rebuild"|"keep"` when existing outputs cannot be verified and reports orphans
+without deleting them (F-001, F-003).
 
 ## Entry points
 - `AudioLibraryToolkit --worker` → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RunWithArguments`
@@ -54,6 +61,8 @@ output root followed by a fresh preview, never deleting or moving source/output 
 - [x] The worker announces protocol version 1 and supported operations; clients reject unadvertised operations before
       sending requests. Malformed requests and incompatible versions return explicit errors without starting work.
 - [x] Worker requests and CLI commands use the same typed application-service dispatch without synthesizing CLI arguments.
+- [x] Conversion worker requests validate the update-only `unverifiedOutputPolicy` field and pass rebuild/keep choices
+      into the shared conversion planner.
 - [x] MP3 worker conversion validates explicit tag-issue choices; supported choices are applied, while invalid values
       return an explicit request error.
 - [x] CTest `worker-protocol` (`tests/worker_protocol.py`) verifies request validation, initial config creation/refusal to overwrite,
@@ -65,8 +74,8 @@ output root followed by a fresh preview, never deleting or moving source/output 
 - [x] Conversion and repair expose non-mutating previews; execution rebuilds its plan before writing.
 - [x] Failure diagnostics distinguish source-state and incomplete-output conversion blockers, survive configuration
       failures, and do not leak into the next request. Source/previous-output contents remain unchanged.
-- [x] Only explicitly selected album folders are quarantined or, with `duplicateSelectionAction: "move"`, moved
-      through worker requests; a move selecting every album of a group is refused before any change.
+- [x] Worker duplicate requests reject the obsolete `duplicateSelectionAction` field and can only copy explicitly
+      selected albums to quarantine; selection validation and copy leave all source files unchanged.
 - [x] Windows conversion integration verifies tag resolution, preview non-mutation, and selected duplicate quarantine.
 - [x] Windows configure/build/test/install work with client source absent.
 - [x] Generated-fixture worker integration consumes events while stdin remains open for conversion/repair previews
@@ -79,8 +88,8 @@ output root followed by a fresh preview, never deleting or moving source/output 
 ## Known limitations
 - Conversion and repair previews are textual summaries, not persisted plan tokens; execution re-runs preflight before
   writing. Duplicate quarantine recomputes the groups and verifies selections against current results.
-- Duplicate quarantine and move require source-library roots in `MediaDirectoryList`; catalog-only configurations
-  without active library roots can still detect and report duplicates, but cannot quarantine or move albums.
+- Duplicate quarantine requires source-library roots in `MediaDirectoryList`; catalog-only configurations without
+  active library roots can still detect and report duplicates, but cannot quarantine albums.
 - Unspecified MP3 tag choices still obey `TagIssueResolution` (`"ask"` stops before writing; `"auto"` applies
   recommendations).
 - The process protocol is not a C++ ABI. The internal static target is not an installed public SDK.

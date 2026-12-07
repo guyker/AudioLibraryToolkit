@@ -408,13 +408,13 @@ DuplicateMatcher::AlbumProfile DuplicateMatcher::BuildProfile(const MediaAlbum& 
             auto [entry, inserted] = albumNames.try_emplace(name, 0, index);
             ++entry->second.first;
         }
-        for (const auto& [keys, destination] : {
-                std::pair{ std::initializer_list<const char*>{ "albumartists", "albumartist" }, &albumArtists },
-                std::pair{ std::initializer_list<const char*>{ "artists", "artist" }, &trackArtists } }) {
+        const auto appendArtists = [&](std::initializer_list<const char*> keys, std::vector<std::string>& destination) {
             if (const auto* values = findTag(tags, keys)) {
-                for (const auto& value : *values) destination->push_back(NormalizeText(value));
+                for (const auto& value : *values) destination.push_back(NormalizeText(value));
             }
-        }
+        };
+        appendArtists({ "albumartists", "albumartist" }, albumArtists);
+        appendArtists({ "artists", "artist" }, trackArtists);
         if (const auto id = canonicalKey(firstValue(tags, { "musicbrainzalbumid", "musicbrainzreleaseid" }));
             !id.empty()) {
             musicBrainzIds.insert(id);
@@ -428,7 +428,12 @@ DuplicateMatcher::AlbumProfile DuplicateMatcher::BuildProfile(const MediaAlbum& 
         trackProfile.track = leadingInteger(firstValue(tags, { "tracknumber", "track" }));
         trackProfile.disc = leadingInteger(firstValue(tags, { "discnumber", "disc" }));
         trackProfile.title = NormalizeText(firstValue(tags, { "title" }));
-        if (track.catalogRecord && track.catalogRecord->flacMd5) trackProfile.flacMd5 = *track.catalogRecord->flacMd5;
+        if (track.catalogRecord && track.catalogRecord->decodeSupport != "failed") {
+            if (track.catalogRecord->flacMd5) trackProfile.flacMd5 = *track.catalogRecord->flacMd5;
+            if (track.catalogRecord->decodeSupport == "verified" && track.catalogRecord->integrity.pcmSha256) {
+                trackProfile.pcmSha256 = *track.catalogRecord->integrity.pcmSha256;
+            }
+        }
         profile.tracks.push_back(std::move(trackProfile));
     }
     const auto best = std::ranges::max_element(albumNames, [](const auto& left, const auto& right) {
@@ -521,7 +526,12 @@ DuplicateMatcher::PairEvaluation DuplicateMatcher::EvaluatePair(
             int priority = 0;
             const char* method = nullptr;
             double durationDifference = 0;
-            if (!left.flacMd5.empty() && left.flacMd5 == right.flacMd5) {
+            const bool havePcmPair = !left.pcmSha256.empty() && !right.pcmSha256.empty();
+            if (havePcmPair && left.pcmSha256 == right.pcmSha256) {
+                priority = -1;
+                method = "pcm-sha256";
+            }
+            else if (!havePcmPair && !left.flacMd5.empty() && left.flacMd5 == right.flacMd5) {
                 priority = 0;
                 method = "flac-md5";
             }
@@ -603,10 +613,15 @@ DuplicateMatcher::PairEvaluation DuplicateMatcher::EvaluatePair(
     if (matched == 0 || matched < options.minMatchingTracks) return result;
 
     std::size_t md5Pairs = 0;
+    std::size_t pcmPairs = 0;
     bool durationsUnknown = false;
     for (const auto& pair : result.trackPairs) {
         if (std::string_view(pair.method) == "flac-md5") {
             ++md5Pairs;
+            continue;
+        }
+        if (std::string_view(pair.method) == "pcm-sha256") {
+            ++pcmPairs;
             continue;
         }
         const auto& left = *std::ranges::find(tracksA, pair.first, &TrackProfile::index);
@@ -623,7 +638,8 @@ DuplicateMatcher::PairEvaluation DuplicateMatcher::EvaluatePair(
     const bool fuzzy = options.fuzzyNames && !nameMatch && artists == ArtistMatch::Match &&
         FuzzyNameMatch(first.name, second.name);
 
-    if (!(nameMatch || musicBrainzMatch || md5Pairs != 0 || fuzzy)) return result;
+    const auto hashPairs = pcmPairs + md5Pairs;
+    if (!(nameMatch || musicBrainzMatch || hashPairs != 0 || fuzzy)) return result;
 
     auto& evidence = result.evidence;
     if (nameMatch) evidence.push_back(first.nameFromFolder || second.nameFromFolder ?
@@ -636,18 +652,19 @@ DuplicateMatcher::PairEvaluation DuplicateMatcher::EvaluatePair(
     evidence.push_back(std::to_string(matched) + "/" + std::to_string((std::max)(tracksA.size(), tracksB.size())) +
         " tracks matched");
     if (md5Pairs) evidence.push_back(std::to_string(md5Pairs) + " tracks with equal stored FLAC MD5");
+    if (pcmPairs) evidence.push_back(std::to_string(pcmPairs) + " tracks with equal recorded decoded PCM SHA-256");
     if (durationsUnknown) evidence.push_back("some track durations unknown");
     if (tracksA.size() != tracksB.size()) {
         evidence.push_back("track counts differ: " + std::to_string(tracksA.size()) + " vs " +
             std::to_string(tracksB.size()));
     }
 
-    if (allMatched && md5Pairs == matched) {
+    if (allMatched && hashPairs == matched) {
         result.duplicate = true;
         result.confidence = Confidence::Exact;
         return result;
     }
-    if (artists == ArtistMatch::Mismatch && !musicBrainzMatch && md5Pairs == 0) return result;
+    if (artists == ArtistMatch::Mismatch && !musicBrainzMatch && hashPairs == 0) return result;
     if (allMatched) {
         result.duplicate = true;
         result.confidence = (musicBrainzMatch || (nameMatch && artists == ArtistMatch::Match)) &&
@@ -697,7 +714,7 @@ DuplicateMatcher::Result DuplicateMatcher::FindDuplicates(const std::vector<Medi
     }
 
     std::vector<AlbumProfile> profiles(albums.size());
-    std::unordered_map<std::string, std::vector<std::size_t>> byMd5, byMusicBrainz, byName, byArtist;
+    std::unordered_map<std::string, std::vector<std::size_t>> byMd5, byPcm, byMusicBrainz, byName, byArtist;
     for (std::size_t index = 0; index < albums.size(); ++index) {
         if (!active[index]) continue;
         ++stats.considered;
@@ -706,6 +723,11 @@ DuplicateMatcher::Result DuplicateMatcher::FindDuplicates(const std::vector<Medi
         std::set<std::string> md5s;
         for (const auto& track : profile.tracks) if (!track.flacMd5.empty()) md5s.insert(track.flacMd5);
         for (const auto& md5 : md5s) byMd5[md5].push_back(index);
+        std::set<std::string> pcmHashes;
+        for (const auto& track : profile.tracks) {
+            if (!track.pcmSha256.empty()) pcmHashes.insert(track.pcmSha256);
+        }
+        for (const auto& hash : pcmHashes) byPcm[hash].push_back(index);
         if (!profile.musicBrainzId.empty()) byMusicBrainz[profile.musicBrainzId].push_back(index);
         if (!profile.name.empty()) byName[profile.name].push_back(index);
         if (options.fuzzyNames) {
@@ -737,6 +759,9 @@ DuplicateMatcher::Result DuplicateMatcher::FindDuplicates(const std::vector<Medi
         if (bucket.size() > options.maxMd5BucketAlbums) {
             ++stats.skippedMd5Buckets;
             continue;
+        }
+        for (const auto& [hash, bucket] : byPcm) {
+            if (bucket.size() <= options.maxMd5BucketAlbums) addBucket(bucket);
         }
         addBucket(bucket);
     }

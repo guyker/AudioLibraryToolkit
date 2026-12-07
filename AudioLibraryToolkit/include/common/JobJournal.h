@@ -72,6 +72,7 @@ struct JobBinding
     bool skipSuspects{ false };
     // Output-relative targets restricted to by a failed-items retry.
     std::vector<std::string> retryItems;
+    std::string catalogReservation;
 };
 
 struct JobRecord
@@ -83,6 +84,7 @@ struct JobRecord
     std::string output;      // output folder holding the in-progress marker (UTF-8)
     std::string invocation;  // JSON object text: the original request, replayed on resume
     std::string fingerprint; // configuration + invocation fingerprint; resume refuses a mismatch
+    std::string catalogReservation; // Canonical database and stable library identity.
     std::string created;
     std::string updated;
     std::string pauseReason;

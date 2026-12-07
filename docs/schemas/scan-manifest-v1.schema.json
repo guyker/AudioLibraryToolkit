@@ -13,6 +13,11 @@
     "archives",
     "unsupportedFormats"
   ],
+  "anyOf": [
+    { "properties": { "batches": { "minItems": 1 } } },
+    { "properties": { "archives": { "minItems": 1 } } },
+    { "properties": { "unsupportedFormats": { "minItems": 1 } } }
+  ],
   "properties": {
     "schema": {
       "const": "AudioFormatConverter.ScanManifest"
@@ -33,7 +38,6 @@
     },
     "batches": {
       "type": "array",
-      "minItems": 1,
       "items": {
         "type": "object",
         "required": ["file", "sizeBytes", "sha256"],

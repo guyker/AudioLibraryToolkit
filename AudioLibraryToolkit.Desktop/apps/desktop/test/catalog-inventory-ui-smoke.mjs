@@ -70,11 +70,11 @@ async function exercise() {
   };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
   const idle = () => new Promise((resolve) => setTimeout(resolve, 700));
-  const ready = { name: "Ready collection", catalogPath: "catalog-A", sourcePath: "source",
+  const ready = { name: "Ready collection", libraryId: "catalog-A", catalogPath: "shared.sqlite", sourcePath: "source",
     active: true, status: "ready", contentKey: "content-A", albumCount: 12000, trackCount: 100000 };
-  const readyB = { ...ready, name: "Second collection", catalogPath: "catalog-B", contentKey: "content-B" };
-  const unavailable = { ...ready, name: "Incomplete collection", catalogPath: "catalog-incomplete",
-    status: "incomplete", reason: "Missing manifest" };
+  const readyB = { ...ready, name: "Second collection", libraryId: "catalog-B", contentKey: "content-B" };
+  const unavailable = { ...ready, name: "Incomplete collection", libraryId: "catalog-incomplete",
+    status: "not-scanned", reason: "No committed run" };
   const inventory = { supported: true, collections: [ready, readyB, unavailable] };
   const finishFind = (request) => window.completeFind({
     requestId: request.requestId, status: "succeeded", exitCode: 0, stdout: "", stderr: "",
@@ -97,13 +97,9 @@ async function exercise() {
     !("openDuplicateReportPath" in window.audioLibrary), "Saved-file loading is not exposed");
   check(!button("Open last completed session") && !button("Skip automatic loading") &&
     !button("Resume automatic loading"), "No saved-session or automatic-loading controls");
-  window.inventoryRequests[0].progress({ phase: "catalog.inventory.batches", label: "Checking batches",
-    detail: "Collection A", completed: 3, total: 10, unit: "batches" });
-  await until(() => document.querySelector(".duplicate-session").textContent.includes("3 / 10 batches"), "batch counts");
-  window.inventoryRequests[0].progress({ phase: "catalog.inventory.albums", label: "Reading album records",
-    detail: "Collection A", completed: 10, total: 10, unit: "album records", state: "finished" });
-  await until(() => document.querySelector(".duplicate-session").textContent.includes("(current batch): 10 / 10 album records"),
-    "batch-scoped album counts");
+  window.inventoryRequests[0].progress({ phase: "catalog.inventory", label: "Reading SQLite catalog inventory",
+    completed: 3, total: null, unit: "collections" });
+  await until(() => document.querySelector(".duplicate-session").textContent.includes("3 collections"), "collection count");
   check(find().disabled && !document.querySelector(".duplicate-session").textContent.includes("100%"),
     "Finishing one batch must not imply readiness");
   window.inventoryRequests[0].progress({ phase: "catalog.inventory.discovery", label: "Discovering catalogs",
@@ -116,10 +112,11 @@ async function exercise() {
   button("Reload collection list").click();
   await until(() => window.inventoryRequests.length === 2, "inventory retry");
   window.inventoryRequests[1].resolve({ supported: false, collections: [] });
-  await until(() => catalogPath() && !find().disabled, "legacy inputs enabled without session lookup");
+  await until(() => alerts().includes("The selected backend does not provide SQLite catalog inventory."), "unsupported backend");
+  check(!catalogPath() && find().disabled, "Unsupported backend cannot search a prototype JSON folder");
   button("Reload collection list").click();
-  await until(() => window.inventoryRequests.length === 3, "legacy recheck");
-  check(find().disabled && catalogPath().disabled, "Recheck blocks legacy controls");
+  await until(() => window.inventoryRequests.length === 3, "inventory recheck");
+  check(find().disabled && !catalogPath(), "Recheck keeps Find disabled without exposing a JSON path");
   window.inventoryRequests[2].reject(Error("Inventory unavailable"));
   await until(() => alerts().includes("Inventory unavailable"), "recheck failure");
   check(find().disabled, "Inventory failure blocks Find");
@@ -147,12 +144,12 @@ async function exercise() {
   find().click();
   await until(() => window.findRequests.length === 1, "explicit first search");
   const first = window.findRequests[0];
-  check(JSON.stringify(first.parameters.jsonDirectories) === JSON.stringify(["catalog-A"]),
+  check(JSON.stringify(first.parameters.libraryIds) === JSON.stringify(["catalog-A"]) && !first.parameters.jsonDirectories,
     "Find uses the submitted collection set");
   checks()[1].click();
   await idle();
   check(window.findRequests.length === 1 && window.cancelledFinds.length === 0 &&
-    JSON.stringify(first.parameters.jsonDirectories) === JSON.stringify(["catalog-A"]),
+    JSON.stringify(first.parameters.libraryIds) === JSON.stringify(["catalog-A"]),
     "Changing draft selection must not cancel or change the in-flight search");
   finishFind(first);
   await until(() => window.reportRequests.length === 1, "first report loading");
@@ -167,15 +164,15 @@ async function exercise() {
     button("Update results (1 collection)") && document.querySelector(".duplicate-results-outdated") &&
     !document.querySelector(".duplicate-group-summary") &&
     [...document.querySelectorAll(".catalog-picker-row")][0].textContent.includes("In results") &&
-    [...document.querySelectorAll(".move-button")].every((item) => item.disabled),
-    "Out-of-date results explain selection drift, collapse and disable moves");
+    [...document.querySelectorAll(".copy-button")].every((item) => item.disabled),
+    "Out-of-date results explain selection drift, collapse and disable copies");
   check(document.querySelector(".duplicate-results-notice")?.textContent.includes("(out of date)") &&
     button("View results"), "The results notice distinguishes a stale search");
   const originalPath = resultPath();
 
   find().click();
   await until(() => window.findRequests.length === 2, "explicit updated search");
-  check(JSON.stringify(window.findRequests[1].parameters.jsonDirectories) === JSON.stringify(["catalog-B"]) &&
+  check(JSON.stringify(window.findRequests[1].parameters.libraryIds) === JSON.stringify(["catalog-B"]) &&
     resultPath() === originalPath, "Only the final selected set runs; previous results stay visible");
   finishFind(window.findRequests[1]);
   await until(() => window.reportRequests.length === 2, "replacement preparation");
@@ -192,7 +189,7 @@ async function exercise() {
   window.holdGroups = false;
   find().click();
   await until(() => window.findRequests.length === 3, "explicit retry");
-  check(JSON.stringify(window.findRequests[2].parameters.jsonDirectories) === JSON.stringify(["catalog-B"]),
+  check(JSON.stringify(window.findRequests[2].parameters.libraryIds) === JSON.stringify(["catalog-B"]),
     "The retry submits the current selected collection");
   finishFind(window.findRequests[2]);
   await until(() => window.reportRequests.length === 3, "retry report");
@@ -208,15 +205,15 @@ async function exercise() {
   document.querySelector(".duplicate-group-summary").click();
   const choice = await until(() => document.querySelector(".duplicate-album-choice input:not(:disabled)"), "current report choices");
   if (!choice.checked) choice.click();
-  await until(() => [...document.querySelectorAll(".move-button")].some((item) => !item.disabled), "current moves allowed");
+  await until(() => [...document.querySelectorAll(".copy-button")].some((item) => !item.disabled), "current copies allowed");
   checks()[1].click();
   await idle();
   check(report() && find().disabled && window.findRequests.length === 3 && window.cancelledFinds.length === 0,
     "Deselecting everything retains the report without running an empty search");
-  check([...document.querySelectorAll(".move-button")].every((item) => item.disabled), "Empty draft cannot move albums");
+  check([...document.querySelectorAll(".copy-button")].every((item) => item.disabled), "Empty draft cannot copy albums");
   checks()[1].click();
   await settle();
-  check([...document.querySelectorAll(".move-button")].some((item) => !item.disabled), "Returning to the report's set needs no search");
+  check([...document.querySelectorAll(".copy-button")].some((item) => !item.disabled), "Returning to the report's set needs no search");
   button("Repair metadata").click();
   await until(() => !find(), "leave Find");
   button("Find duplicates").click();
@@ -269,7 +266,8 @@ async function exercise() {
   window.reportRequests[4].resolve({ id: ++snapshotId, status: window.resultReport.status,
     statistics: window.resultReport.statistics, groupCount: window.groupData.length,
     context: { createdUtc: "2025-01-02T03:04:05Z", collections: [{ catalogPath: ready.catalogPath,
-      sourcePath: ready.sourcePath, jsonFiles: 1, albums: ready.albumCount, tracks: 140, albumsInGroups: 2, groups: 1 }] } });
+      sourcePath: ready.sourcePath, libraryId: ready.libraryId, albums: ready.albumCount,
+      tracks: 140, albumsInGroups: 2, groups: 1 }] } });
   await until(() => report() && !button("Stop loading") &&
     document.querySelector(".duplicate-results-status")?.textContent.includes("Up to date"),
     "search report displayed");
@@ -288,7 +286,7 @@ async function exercise() {
   await until(() => alerts().includes("Generated report could not be read") && !button("Stop loading"),
     "report loading error");
   check(resultPath() === successfulPath && document.body.textContent.includes("Run the search again from the status panel above") &&
-    [...document.querySelectorAll(".move-button")].every((item) => item.disabled),
+    [...document.querySelectorAll(".copy-button")].every((item) => item.disabled),
     "Reader failures keep prior results inert and explain search-only recovery");
 
   window.groupData = Array.from({ length: 80 }, () => window.resultReport.groups[0]);

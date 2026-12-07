@@ -10,6 +10,7 @@
 #include <iostream>
 #include <fstream>
 #include <string>
+#include <map>
 #include <vector>
 #include <filesystem>
 #include <optional>
@@ -17,7 +18,6 @@
 
 #include "CommonUtils.h"
 #include "ConversionOptions.h"
-#include "OutputLayout.h"
 #include "RepairCategoryOptions.h"
 // RapidJSON headers
 #include "rapidjson/document.h"
@@ -104,6 +104,7 @@ struct MediaDirectoryElement
 	bool isActive{ true };
 	std::string mediaPath{};
 	std::optional<std::string> mediaName{};
+	std::string libraryId{};
 
 	std::string outputName() const
 	{
@@ -131,12 +132,6 @@ struct MediaDirectoryElement
 		return outDir / CommonUtils::path_from_utf8(mediaName.value_or("")) /
 			CommonUtils::path_from_utf8(std::string("media_out_") + fileName);
 	}
-
-	std::filesystem::path getMediaDBPath(const std::filesystem::path& outDir) const
-	{
-		return OutputLayout::Database(outDir, CommonUtils::path_from_utf8(outputName())) /
-			CommonUtils::path_from_utf8("catalog-v2.sqlite");
-	}
 };
 
 
@@ -148,7 +143,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.11.0";
+	static constexpr const char* ConfigVersion = "1.12.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -163,6 +158,10 @@ struct AppSettingsJson
 	bool Incremental{ true };
 	bool ScanFlacMetadataArchives{ false };
 	std::string ScanTier{ "catalog" };
+	// Per-run catalog overrides; not serialized into the user configuration.
+	std::map<std::string, bool> CatalogGroupOverrides{};
+	std::string CatalogDatabasePath{};
+	std::string CatalogStorageKind{ "auto" };
 	int MetadataScanMaxThreads{ 0 };
 	int DecodeWorkers{ 0 };
 	int MinMatchingTracksForDuplicate{ 1 };

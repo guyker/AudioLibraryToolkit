@@ -19,12 +19,6 @@ inline std::filesystem::path Catalog(const std::filesystem::path& root,
     return root / "catalog-json" / library;
 }
 
-inline std::filesystem::path Database(const std::filesystem::path& root,
-    const std::filesystem::path& library)
-{
-    return root / "catalog-sqlite" / library;
-}
-
 inline std::filesystem::path Repair(const std::filesystem::path& root,
     const std::filesystem::path& library)
 {
@@ -36,9 +30,4 @@ inline std::filesystem::path Quarantine(const std::filesystem::path& root)
     return root / "quarantine";
 }
 
-// Albums moved out of a source library by an explicit duplicate-removal request.
-inline std::filesystem::path RemovedDuplicates(const std::filesystem::path& root)
-{
-    return root / "removed-duplicates";
-}
 }

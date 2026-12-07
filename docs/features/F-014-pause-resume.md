@@ -3,7 +3,7 @@
 Status: experimental
 
 ## Behaviour
-Every executed (non-preview) convert, repair and scan run is a persistent **job**. A job id is printed at start
+Every executed (non-preview) convert, repair, catalog and scan run is a persistent **job**. A job id is printed at start
 (`Job <id>: if this run is paused or interrupted, continue with: AudioLibraryToolkit resume <id>`). Nothing is
 written to source libraries. Job state has two parts:
 
@@ -22,6 +22,9 @@ written to source libraries. Job state has two parts:
   3 (worker status `paused`); its completed outputs and the conversion in-progress marker remain, and nothing is
   renamed. A paused scan publishes nothing; completed tracks are journaled and finished batches checkpointed.
   Resume reuses unchanged tracks at the requested scan tier, including those from a partially processed album.
+  A paused catalog job retains its source and database/library reservation and does not publish SQLite. Resume
+  retains the original generation, rejects stale publication and reuses the run ID if SQLite already committed.
+  Resuming through Unfinished work can still ask for `REMOVE` before a mass removal.
   Scan jobs are registered before folder discovery; pause is checked between entries in the combined folder/track
   inventory walk, metadata reads and decode claims. Pausing during discovery publishes nothing; resume repeats
   the inventory walk, then reuses valid checkpointed track records. Resume progress uses the original
@@ -31,11 +34,11 @@ written to source libraries. Job state has two parts:
   Job-state write failures also stop new work and log the cause (`job-state-write-failed`); initial persistence
   failure refuses to start media work rather than running without recoverable state.
 - **Abnormal stop.** A crash, kill or power loss leaves the job `interrupted`, detected by the job's lock not being held.
-- **Indication.** The interactive menu lists unfinished work at start and offers option 8 *Unfinished work*.
+- **Indication.** The interactive menu lists unfinished work at start and offers *More tools → Unfinished work*.
   `AudioLibraryToolkit jobs list [--all] [--json]` lists it in the CLI, and the desktop client shows an
   *Unfinished work* panel. Each entry shows its status (`paused`, `interrupted`, `failed`, `failed-items`, `running`,
   `stale`), progress, output, last update and the item that will be redone first.
-- **Resume.** `AudioLibraryToolkit resume <id>` (menu option 8, desktop *Resume*) replays the original request. Items
+- **Resume.** `AudioLibraryToolkit resume <id>` (menu *More tools → Unfinished work*, desktop *Resume*) replays the original request. Items
   whose installation is journaled and whose output still matches are kept. The item that was active when the job
   stopped is processed again, so at most one item per active worker is redone. Resume refuses a changed
   output-shaping configuration unless `--accept-changes` is given, refuses a marker whose `run.json` names another
@@ -56,7 +59,7 @@ written to source libraries. Job state has two parts:
 ## Entry points
 - CLI `resume`, `jobs list|dismiss|retry` → `AudioLibraryToolkit/src/app/CommandLine.cpp#ParseCommandLine`,
   `AudioLibraryToolkit/src/app/ApplicationServices.cpp#resumeJob`
-- Menu start banner and option 8 → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#ShowUnfinishedWorkBanner`,
+- Menu start banner and More tools → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#ShowUnfinishedWorkBanner`,
   `#ManageUnfinishedWork`
 - Worker control line, `job`/`pauseRequested` events and unfinished-work operations →
   `AudioLibraryToolkit/src/app/WorkerProtocol.cpp`; [worker protocol](../api/worker-protocol-v1.md#pause-and-unfinished-work)
@@ -67,7 +70,7 @@ written to source libraries. Job state has two parts:
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Persistent jobs (pause/resume)
-- K-097 (pause preserves verified output and its job journal); K-083 (source libraries read-only)
+- K-097 (pause preserves verified output and its job journal); K-109 (source libraries read-only)
 
 ## Acceptance checks
 - [ ] `ctest --preset windows-debug` passes, including `test_job_*` in `tests/audio_library_integration.py`.
@@ -89,7 +92,7 @@ written to source libraries. Job state has two parts:
       repaired output.
 
 ## Known limitations
-- Duplicate detection and database import are not jobs; they are short or transactional and are rerun instead.
+- Catalog extraction is resumable; duplicate detection is not a job and must be rerun after completion.
 - When a desktop multi-source batch is paused, later sources are not started and are not part of the job; rerun them
   after resuming.
 - An item is redone rather than resumed mid-file; long single files restart from the beginning.

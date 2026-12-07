@@ -63,7 +63,7 @@ bool bindJob(Jobs::JobBinding& job, const CommandLineOptions& options, const fs:
         const auto configPath = AppSettingsJson::ResolveConfigPath(explicitConfigPath, error);
         job.invocation = JobInvocation::Serialize(options, outputRoot, configPath);
         job.id = Jobs::NewJobId(options.action == CommandAction::Convert ? "convert"
-            : options.action == CommandAction::Scan ? "scan" : "repair");
+            : options.action == CommandAction::Catalog ? "catalog" : "repair");
         job.fingerprint = JobInvocation::Fingerprint(job.invocation, settings);
         job.resume = false;
         return true;
@@ -71,6 +71,11 @@ bool bindJob(Jobs::JobBinding& job, const CommandLineOptions& options, const fs:
     if (!job.resume) return true;
     const auto current = JobInvocation::Fingerprint(job.invocation, settings);
     if (current == job.fingerprint) return true;
+    if (options.action == CommandAction::Catalog) {
+        jobFailure("Catalog job " + job.id + " was started with different settings. "
+            "Restore them before resuming, or start a new catalog run.");
+        return false;
+    }
     if (!options.acceptJobChanges) {
         jobFailure("Job " + job.id + " was started with a different configuration (output-shaping settings changed). "
             "Resuming would mix outputs made with different settings. Restore the configuration, or resume with "
@@ -128,7 +133,7 @@ int resumeJob(const CommandLineOptions& options)
         return jobFailure("Job " + record->id + " has an unreadable request: " + error);
     }
     auto& binding = resumed.action == CommandAction::Convert ? resumed.conversion.job
-        : resumed.action == CommandAction::Scan ? resumed.scanJob : resumed.repairJob;
+        : resumed.action == CommandAction::Catalog ? resumed.catalogJob : resumed.repairJob;
     binding.id = record->id;
     binding.invocation = record->invocation;
     binding.fingerprint = record->fingerprint;
@@ -136,6 +141,7 @@ int resumeJob(const CommandLineOptions& options)
     binding.skipSuspects = options.skipSuspect;
     binding.retryItems = record->retryItems;
     resumed.acceptJobChanges = options.acceptJobChanges;
+    resumed.interactiveCatalogResume = options.interactiveCatalogResume;
     resumed.logLevel = options.logLevel;
     if (options.resumeJobs != -1) {
         if (resumed.action == CommandAction::Convert) resumed.conversion.jobs = options.resumeJobs;
@@ -317,7 +323,6 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             RunLogging::SetConsoleToStderr(!(options.legacyRepairProgress && settings->RepairCategories.Legacy()));
 
         if (options.action != CommandAction::Duplicates && options.action != CommandAction::ListCatalogs &&
-            options.action != CommandAction::RemoveCatalog &&
             !options.outputDirectorySpecified &&
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
                 [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
@@ -336,10 +341,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         const fs::path outputRoot = options.outputDirectorySpecified
             ? pathFromUtf8(options.outputDirectory)
             : pathFromUtf8(settings->OutDirectory);
-        const bool catalogInput = options.action == CommandAction::Duplicates ||
-            options.action == CommandAction::DatabaseImport;
-        if (!inputPath.empty()) {
-            spdlog::info("Source folder{}: '{}'.", catalogInput ? " (catalog JSON)" : "",
+        if (!inputPath.empty() && options.action != CommandAction::Catalog) {
+            spdlog::info("Source folder: '{}'.",
                 pathToUtf8(fs::absolute(inputPath).lexically_normal()));
         }
 
@@ -399,6 +402,13 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 if (plan.update) {
                     std::cout << "  Up to date (kept): " << plan.upToDateAudio.size() << " audio, "
                         << plan.upToDateCompanions.size() << " companion\n";
+                    std::cout << "  Unverified outputs: " << plan.unverifiedOutputs.size()
+                        << " (profile mismatches: " << plan.profileMismatches.size()
+                        << "); orphan outputs, never deleted: " << plan.orphanOutputs.size() << '\n';
+                    if (!plan.unverifiedOutputs.empty() &&
+                        conversion.updateUnverifiedOutputPolicy == UpdateUnverifiedOutputPolicy::Unspecified) {
+                        std::cout << "  Choose --unverified-output rebuild or keep before execution.\n";
+                    }
                 }
                 if (IsLossyTarget(conversion.target)) {
                     const auto counts = FolderConvert::CountTagIssues(plan);
@@ -520,69 +530,25 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             return result == 0 ? 0 : result == AudioRepair::PausedResult ? PausedExitCode : 1;
         }
 
-        case CommandAction::Scan: {
-            if (options.scanTierSpecified) {
-                settings->ScanTier = options.scanTier;
-            }
-            const bool archiveFlacMetadata = options.archiveFlacMetadata ||
-                (!options.noArchiveFlacMetadata && settings->ScanFlacMetadataArchives);
-            auto job = options.scanJob;
-            if (!bindJob(job, options, outputRoot, explicitConfigPath, *settings)) return 1;
-            // Scan returns 2 when its job paused at a batch boundary.
-            const int result = ApplicationServiceOperations::Scan(
-                inputPath, outputRoot, archiveFlacMetadata, options.fullRescan, job, options.outputName);
+        case CommandAction::Catalog: {
+            const int result = ApplicationServiceOperations::Catalog(options, outputRoot,
+                [&](Jobs::JobBinding& job, const CommandLineOptions& single) {
+                    return bindJob(job, single, outputRoot, explicitConfigPath, *settings);
+                });
             return result == 2 ? PausedExitCode : result;
         }
-
         case CommandAction::ListCatalogs:
-            return ApplicationServiceOperations::ListCatalogs(
-                outputRoot, settings->MediaDirectoryList, std::cout);
+            return ApplicationServiceOperations::ListSharedCatalogs(std::cout);
 
-        case CommandAction::RemoveCatalog:
-            return ApplicationServiceOperations::RemoveCatalog(
-                outputRoot, settings->MediaDirectoryList, inputPath, std::cout);
 
         case CommandAction::Duplicates:
         {
-            std::vector<fs::path> jsonDirectories;
-            if (options.duplicateJsonDirectories.empty()) {
-                jsonDirectories.push_back(inputPath);
-            }
-            else {
-                for (const auto& directory : options.duplicateJsonDirectories) {
-                    jsonDirectories.push_back(pathFromUtf8(directory));
-                }
-            }
-            for (const auto& directory : jsonDirectories) {
-                if (!fs::is_directory(directory)) {
-                    spdlog::error("JSON input path is not a directory: {}", pathToUtf8(directory));
-                    return 1;
-                }
-            }
             if (!options.duplicateQuarantinePaths.empty() && outputRoot.empty()) {
-                return configurationFailure(options.duplicateMoveSources ?
-                    "Configuration error: moving duplicate albums requires an output directory." :
+                return configurationFailure(
                     "Configuration error: duplicate quarantine requires an output directory.");
             }
-            {
-                std::vector<fs::path> quarantinePaths;
-                quarantinePaths.reserve(options.duplicateQuarantinePaths.size());
-                for (const auto& path : options.duplicateQuarantinePaths) {
-                    quarantinePaths.push_back(pathFromUtf8(path));
-                }
-                return ApplicationServiceOperations::FindDuplicates(
-                    jsonDirectories, options.openDuplicateFolders,
-                    options.reportPath.empty() ? fs::path{} : pathFromUtf8(options.reportPath),
-                    quarantinePaths, outputRoot, settings->MediaDirectoryList, options.duplicateMoveSources);
-            }
+            return ApplicationServiceOperations::FindCatalogDuplicates(options, outputRoot);
         }
-
-        case CommandAction::DatabaseImport:
-            if (!fs::is_directory(inputPath)) {
-                spdlog::error("JSON input path is not a directory: {}", pathToUtf8(inputPath));
-                return 1;
-            }
-            return ApplicationServiceOperations::ImportDatabase(inputPath, outputRoot);
 
         default:
             return 2;

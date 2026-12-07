@@ -56,7 +56,9 @@ export function LibraryEditor({ value, onChange }: {
         </fieldset>
       ))}
       <button type="button" className="quiet-button"
-        onClick={() => onChange([...libraries, { mediaPath: "", mediaName: null, isActive: true }])}>
+        onClick={() => onChange([...libraries, {
+          LibraryId: crypto.randomUUID(), mediaPath: "", mediaName: null, isActive: true,
+        }])}>
         Add source library
       </button>
       <p>Changes are saved with backend settings. Removing an entry does not delete its folder.</p>

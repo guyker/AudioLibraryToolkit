@@ -60,6 +60,7 @@
       "type": "object",
       "required": [
         "schemaVersion",
+        "extractionGroups",
         "file",
         "technical",
         "tags",
@@ -80,6 +81,14 @@
           "type": "integer",
           "minimum": 0,
           "description": "Version of the decoded metadata inventory; older cached records are rescanned."
+        },
+        "extractionGroups": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]
+          },
+          "description": "Groups actually present in this record. G1, G2, G3, and G5 are mandatory duplicate-matching evidence; G8 requires G7."
         },
         "file": {
           "type": "object",
@@ -172,7 +181,8 @@
               "description": { "type": "string" },
               "width": { "type": "integer", "minimum": 0 },
               "height": { "type": "integer", "minimum": 0 },
-              "sizeBytes": { "type": "integer", "minimum": 0 }
+              "sizeBytes": { "type": "integer", "minimum": 0 },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
             },
             "additionalProperties": false
           }
@@ -278,7 +288,7 @@
               "description": "Whether TagLib exposed a metadata tag interface for the file."
             },
             "nativeInventory": {
-              "enum": ["complete", "partial", "unsupported"],
+              "enum": ["complete", "partial", "unsupported", "not_requested"],
               "description": "Whether every native metadata block/frame was enumerated; partial is not lossless."
             },
             "decode": {
@@ -335,6 +345,25 @@
           "description": "Reader diagnostic when the record is retained despite incomplete extraction."
         }
       },
+      "allOf": [
+        {
+          "if": { "properties": { "audioAnalysis": { "required": ["tier"], "properties": { "tier": { "const": "integrity" } } } } },
+          "then": { "properties": { "extractionGroups": { "contains": { "const": "G7" } } } }
+        },
+        {
+          "if": { "properties": { "audioAnalysis": { "required": ["tier"], "properties": { "tier": { "const": "analysis" } } } } },
+          "then": {
+            "properties": {
+              "extractionGroups": {
+                "allOf": [
+                  { "contains": { "const": "G7" } },
+                  { "contains": { "const": "G8" } }
+                ]
+              }
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "diagnostic": {

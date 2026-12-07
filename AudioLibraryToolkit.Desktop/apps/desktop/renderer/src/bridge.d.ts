@@ -52,8 +52,6 @@ interface AudioLibraryBridge {
   }>;
   listCatalogCollections(requestId: string, onProgress: (progress: WorkerProgressSnapshot) => void):
     Promise<{ supported: boolean; collections: CatalogCollection[] }>;
-  /** Deletes an orphan catalog folder (generated files only); rejects with the backend's reason. */
-  removeCatalogCollection(catalogPath: string): Promise<{ catalogPath: string; removed: boolean; reason: string }>;
   estimateSourceAlbums(paths: string[]): Promise<{ path: string; count?: number; error?: string }[]>;
   pickDirectory(): Promise<string | null>;
   pickFile(kind: "backend" | "config"): Promise<string | null>;

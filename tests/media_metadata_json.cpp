@@ -1,4 +1,5 @@
 #include "MediaTrack.h"
+#include "TestAppSettings.h"
 
 #include <chrono>
 #include <filesystem>
@@ -12,7 +13,13 @@ static void require(bool condition, const char* message) {
 }
 
 int main() {
+    const auto testSettingsDirectory = std::filesystem::temp_directory_path() /
+        ("afc-media-metadata-settings-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
+        std::string settingsError;
+        require(loadTestAppSettings(testSettingsDirectory, testSettingsDirectory, settingsError),
+            "Could not initialize isolated test settings");
         constexpr auto input = R"({
             "format": {
                 "nb_stream_groups": 3,
@@ -84,7 +91,6 @@ int main() {
             controlDocument["audio_analysis"]["status"] == "not_run",
             "Audio analysis status was not explicitly marked as not run");
 
-        std::string settingsError;
         auto settings = AppSettingsJson::LoadWithDefaults({}, settingsError);
         require(settings != nullptr, "Could not initialize test settings");
         require(settings->toJsonString().find("UseFFmpegLibraryAPI") == std::string::npos,
@@ -112,8 +118,11 @@ int main() {
         require(failedRead.error.has_value(), "Metadata read error was discarded");
         require(failedRead.error->find("Failed to open input") != std::string::npos,
             "Metadata read did not preserve the FFmpeg failure reason");
+        std::filesystem::remove_all(testSettingsDirectory);
         return 0;
     } catch (const std::exception& error) {
+        std::error_code ignored;
+        std::filesystem::remove_all(testSettingsDirectory, ignored);
         std::cerr << error.what() << '\n';
         return 1;
     }

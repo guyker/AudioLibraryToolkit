@@ -3,8 +3,9 @@ id: UI-K-005
 kind: decision
 title: "Keep duplicate auto-selection advisory and profile-based"
 area: [Desktop]
-status: active
+status: superseded
 supersedes: [UI-K-004]
+superseded_by: UI-K-010
 created: 2026-12-01
 reviewed: 2026-12-02
 cites:

@@ -42,9 +42,14 @@ Same-path entries can be selected independently; selecting both warns about repe
 Each selected source shows an approximate album-folder count, calculated in the background without reading audio.
 Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
-lets you open each matching album's folder, select duplicate albums and confirm moving them out of the library to
-`<output root>/removed-duplicates` (verified copy first; at least one album per group is always kept).
-Find duplicates lists configured and discovered catalogs, showing incomplete or legacy catalogs as unavailable.
+lets you open each matching album's folder, select duplicate albums and explicitly confirm copying them for review to
+`<output root>/quarantine`. Duplicate review never moves or deletes source albums, and every album in a group can be
+selected because the originals stay in the library.
+**Catalog library** publishes directly to shared SQLite through the worker. Advanced extraction groups can disable
+raw tags, findings, integrity decoding or signal measurements per run; identity, technical properties, normalized
+tags and structure remain required. JSON and byte-exact native FLAC metadata are optional exports, not prerequisites.
+**Find duplicates** lists committed libraries and sends their
+stable IDs to the worker; it does not open SQLite or read catalog exports directly.
 On first opening the page, every collection is unchecked. Choose the collections to compare, then click
 **Find duplicates (N collections)** in the **Not searched yet** status panel; afterwards the same panel offers
 **Search again** or **Update results**. Checkbox changes do not start or cancel searches, even while a search is running.
@@ -58,18 +63,18 @@ Catalog inputs and Find wait for those checks; inventory errors stay visible wit
 The single-catalog form appears only after the backend reports that inventory is unsupported.
 The search uses the selected catalog data without rescanning audio. Desktop keeps the previous
 report visible during replacement and marks whether search results still match the selected collections, catalog
-contents and settings. Out-of-date results explain why, appear dimmed with their groups collapsed, and disable moves;
+contents and settings. Out-of-date results explain why, appear dimmed with their groups collapsed, and disable copy actions;
 the **Update results** action reruns matching for the current selection. Each collection row identifies whether it
 appears in the displayed results. Results are loaded only from a search performed in this Desktop session;
 existing duplicate-results JSON files cannot be opened in the Find duplicates panel. Only one report is displayed at
 a time, with its filename, creation time and the compared collections, source folders and album counts when recorded.
 **Close results** unloads the displayed results without deleting the file. Previous searches are not automatically
 reopened or tracked; after restarting, select collections and run Find again. Results remain available when navigating
-between Library work pages. Review changed albums before confirming a move.
+between Library work pages. Review changed albums before confirming a copy.
 When results are ready, the page stays at your current scroll position. A notice beside the search action shows
 how many duplicate groups are available below; click **View results** or scroll manually to inspect them.
 After loading the report, Desktop can pre-check candidates using a configurable profile; each suggestion explains its
-evidence, and you can change selections before separately confirming a move. Weak matches, edition differences,
+evidence, and you can change selections before separately confirming a copy for review. Weak matches, edition differences,
 incomplete evidence and unique companion files stay for review. The toolkit CLI/menu do not perform this automatic
 selection.
 The group list and individual groups collapse. **Match evidence & differences** separates matcher signals from

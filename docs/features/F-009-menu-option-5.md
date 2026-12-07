@@ -1,10 +1,10 @@
-# F-009: Menu option 5
+# F-009: Removed standalone menu option 5
 
 Status: removed
 
 ## Behaviour
-Option 5 has been removed from the legacy menu and its help. Selecting 5 is rejected as an invalid selection.
-Options 6 and 7 retain their existing numbers.
+The former standalone option 5 was removed. The current menu reuses the number for the **More tools** submenu;
+current menu behavior is defined by F-008.
 
 ## Entry points
 - `app/AudioLibraryToolkitMain.cpp#RunLegacyMenu`
@@ -13,7 +13,7 @@ Options 6 and 7 retain their existing numbers.
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Entry points
 
 ## Acceptance checks
-- [ ] Option 5 is not listed; selecting 5 is rejected without preparing an operation.
+- [ ] The retired standalone option is not a current menu operation.
 
 ## Known limitations
 - None.

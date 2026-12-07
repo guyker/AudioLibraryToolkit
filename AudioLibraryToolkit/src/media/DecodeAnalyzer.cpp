@@ -644,6 +644,16 @@ DecodeAnalyzer::ScopedProgress::~ScopedProgress()
     proveProgress = std::move(_previous);
 }
 
+std::optional<std::string> DecodeAnalyzer::BytesSha256(std::string_view bytes)
+{
+    std::unique_ptr<AVSHA, decltype(&av_free)> hash(av_sha_alloc(), &av_free);
+    if (!hash || av_sha_init(hash.get(), 256) < 0) return std::nullopt;
+    updateHash(hash.get(), reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+    std::array<std::uint8_t, 32> digest{};
+    av_sha_final(hash.get(), digest.data());
+    return hexDigest(digest.data(), digest.size());
+}
+
 std::optional<std::string> DecodeAnalyzer::FileSha256(const std::filesystem::path& path)
 {
 #ifdef _WIN32
