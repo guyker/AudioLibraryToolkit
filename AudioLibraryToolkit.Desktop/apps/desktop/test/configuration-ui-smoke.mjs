@@ -30,7 +30,7 @@ function installBridge(profiles, repeatedSources = false) {
       { LibraryId: "d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841", mediaPath: "C:\\fixture\\Second",
         mediaName: "Second", isActive: false, custom: 7 },
     ] },
-    Scan: { ScanTier: "analysis", ScanFlacMetadataArchives: true },
+    Scan: { ScanTier: "analysis", ScanFlacMetadataArchives: "binary" },
     Tools: { FFmpeg: { Flac: flacSettings({ lpc_type: 2 }),
       Mp3: { VbrQuality: 6 } } },
   } };
@@ -93,7 +93,7 @@ function installBridge(profiles, repeatedSources = false) {
       if (window.failDefaults) throw Error("Fixture backend defaults unavailable");
       return {
         Library: { OutDirectory: "", MediaDirectoryList: [] },
-        Scan: { ScanTier: "catalog", ScanFlacMetadataArchives: false },
+        Scan: { ScanTier: "catalog", ScanFlacMetadataArchives: "none" },
         Tools: { FFmpeg: { Flac: flacSettings({}), Mp3: { VbrQuality: 0 } } },
       };
     },
@@ -210,7 +210,7 @@ async function exercisePauseSettings() {
   target().dispatchEvent(new Event("change", { bubbles: true }));
   const sessionCompression = await until(() => document.getElementById("session-Tools.FFmpeg.Flac.CompressionLevel"));
   input(sessionCompression, "8");
-  await until(() => document.querySelector(".session-settings-status")?.textContent.startsWith("1 settings differ"));
+  await until(() => document.querySelector(".session-settings-status")?.textContent.startsWith("1 setting differs"));
   document.querySelector(".settings-link").click();
   await until(() => button("Library work"));
   button("Scanning").click();
@@ -488,9 +488,8 @@ async function exercise() {
   button("Catalog library").click();
   await until(() => button("Start catalog"));
   const selectors = [...document.querySelectorAll(".operation-form select")];
-  const tier = selectors.find((select) => select.textContent.includes("Audio analysis"));
-  const archive = [...document.querySelectorAll(".operation-form label")]
-    .find((label) => label.textContent.includes("Archive original FLAC metadata")).querySelector("input").checked;
+  const tier = selectors.find((select) => select.textContent.includes("Analyze"));
+  const archive = document.querySelector(".catalog-outputs select").value;
   const sources = readSources();
   const savesBeforeSelecting = window.saveCount;
   await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
@@ -759,7 +758,7 @@ app.whenReady().then(async () => {
   assert.equal(result.sources.length, 2);
   assert.ok(result.sources.every((source) => !source.disabled));
   assert.equal(result.restoredTier, "catalog");
-  assert.equal(result.archive, false);
+  assert.equal(result.archive, "none");
   assert.deepEqual(result.scanBatch.inputLibraryIds, [
     "d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841",
     result.libraryPatch.Library.MediaDirectoryList[1].LibraryId,
@@ -798,8 +797,10 @@ app.whenReady().then(async () => {
   const repeated = await repeatedWindow.webContents.executeJavaScript(`(${exerciseRepeatedSources})()`);
   assert.deepEqual(repeated.initialChecks, [true, false]);
   assert.ok(repeated.secondOnly && repeated.warning.includes("may repeat work"));
-  for (const request of [repeated.preview, repeated.execution, repeated.scan])
+  for (const request of [repeated.preview, repeated.execution])
     assert.deepEqual(request.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\First"]);
+  assert.equal(repeated.scan.inputLibraryIds.length, 2);
+  assert.equal(repeated.scan.parameters.archiveFlacMetadata, "binary");
   assert.equal(repeated.saved, 0);
   assert.ok(repeated.confirmations.some((prompt) => prompt.includes("Each entry will run separately")));
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({

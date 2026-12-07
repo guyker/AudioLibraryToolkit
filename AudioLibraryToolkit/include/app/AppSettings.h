@@ -152,7 +152,7 @@ struct AppSettingsJson
 	static constexpr const char* DefaultConfigFileName = "config.json";
 	// Commented template copied to the per-user configuration on first run.
 	static constexpr const char* DefaultConfigTemplateFileName = "config.default.json";
-	static constexpr const char* ConfigVersion = "1.12.0";
+	static constexpr const char* ConfigVersion = "1.13.0";
 	static constexpr const char* DefaultDatabaseFileName = "all_albums.db";
 
 	//APP Setting properties - START
@@ -165,7 +165,8 @@ struct AppSettingsJson
 	int LogLevel { 1 };
 	bool UseAsyncMetadataReads { true };
 	bool Incremental{ true };
-	bool ScanFlacMetadataArchives{ false };
+	// Default original FLAC metadata archive format for catalog runs; legacy booleans map to none/binary.
+	MetadataSidecarFormat ScanFlacMetadataArchives{ MetadataSidecarFormat::None };
 	std::string ScanTier{ "catalog" };
 	// Per-run catalog overrides; not serialized into the user configuration.
 	std::map<std::string, bool> CatalogGroupOverrides{};

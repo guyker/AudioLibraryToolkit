@@ -140,7 +140,7 @@ const std::string kConfigurationHelp =
     "  LogLevel (integer 0-6, default 1): detailed session-log threshold (trace, debug, info, warn, err, critical, off); console output remains concise.\n"
     "  UseAsyncMetadataReads (bool, default true): parallel TagLib metadata reads while scanning; legacy UseAsyncFFmpegCalls is also accepted.\n"
     "  Incremental (bool, default true): reuse metadata records when path, size and modification time are unchanged.\n"
-    "  ScanFlacMetadataArchives (bool, default false): write byte-exact native FLAC metadata archives during cataloging; --store archive enables the sink for one run.\n"
+    "  ScanFlacMetadataArchives (none|binary|json|both, default none; legacy false/true mean none/binary): original FLAC metadata archive format offered by the interactive catalog menu; catalog --store archive (binary) or --archive-format chooses it for one CLI run.\n"
     "  CatalogExtensions (array, default [.flac,.mp3]): accepted scan extensions; TagLib supports additional formats when explicitly enabled.\n"
     "  MetadataScanMaxThreads (integer >=0, default 0): per-album metadata worker cap; 0 uses hardware concurrency (fallback 4).\n"
     "  UseFFmpegLibraryAPI (deprecated): ignored; metadata re-probes always use FFmpeg libraries.\n"
@@ -433,8 +433,16 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         ->expected(1)
         ->each([&options](const std::string& value) {
             options.exportCatalogJson = options.exportCatalogJson || value.find("json") != std::string::npos;
-            options.archiveFlacMetadata = options.archiveFlacMetadata || value.find("archive") != std::string::npos;
+            if (value.find("archive") != std::string::npos && !options.flacMetadataArchiveSpecified &&
+                options.flacMetadataArchive == MetadataSidecarFormat::None) {
+                options.flacMetadataArchive = MetadataSidecarFormat::Binary;
+            }
         });
+    catalog->add_option_function<std::string>("--archive-format", [&options](const std::string& value) {
+            ParseMetadataSidecarFormat(value, options.flacMetadataArchive);
+            options.flacMetadataArchiveSpecified = true;
+        }, "Original FLAC metadata archive for this run: none, binary, json, or both (overrides --store archive).")
+        ->check(CLI::IsMember({ "none", "binary", "json", "both" }));
     catalog->add_flag("--full-rescan", options.fullRescan, "Reread audio instead of reusing committed records.");
     catalog->add_flag("--allow-mass-removal", options.allowMassRemoval, "Authorize catalog reconciliation above the safety threshold.");
     add_config_option(catalog, options);

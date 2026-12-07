@@ -462,8 +462,8 @@ size, and modification time are unchanged; pass `--full-rescan` to force rereads
 by default. Set `JsonBatchTargetBytes` to a positive hard byte limit for JSON batching (default `0` disables it);
 oversized albums split into track fragments, and a scan fails if a track cannot fit. Unlimited batches stream one
 track record at a time. With `--store json`, successful runs write `scan-manifest.json` with SHA-256 inventory for the JSON batch set.
-Separate byte-exact native FLAC metadata archives are disabled by default; select `--store archive` or
-`--store json,archive`. Catalog JSON contains extracted FLAC and MP3 tags in either mode, but not artwork bytes or
+Separate original FLAC metadata archives are disabled by default; select `--archive-format binary` (byte-exact,
+restorable; also `--store archive`), `json` (readable) or `both`. Catalog JSON contains extracted FLAC and MP3 tags in either mode, but not artwork bytes or
 every original metadata block. Each enabled archive run has a separate manifest under its run-scoped archive path;
 later runs do not retire earlier archives. Conversion sidecars are configured separately by `MetadataSidecars`.
 Duplicate matching reads the committed SQLite catalog and does not depend on JSON manifests. `DecodeWorkers` caps the

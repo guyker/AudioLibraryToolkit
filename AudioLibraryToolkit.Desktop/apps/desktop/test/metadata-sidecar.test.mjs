@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { describeSidecar, sidecarChoices, sidecarParameter } from "../renderer/src/metadataSidecar.mjs";
+import { archiveChoices, configuredArchiveFormat, describeArchive, describeSidecar, sidecarChoices, sidecarParameter } from "../renderer/src/metadataSidecar.mjs";
 
 const config = (sidecars) => ({ MetadataSidecars: sidecars });
 
@@ -41,4 +41,21 @@ test("both formats can come from Settings or be chosen for one run", () => {
 test("without a loaded configuration only the Settings choice is offered", () => {
   assert.deepEqual(sidecarChoices(null, "flac", "json").options, [{ value: "", label: "As configured in Settings" }]);
   assert.deepEqual(sidecarParameter(null, "flac", "json"), {});
+});
+
+const scan = (value) => ({ Scan: { ScanFlacMetadataArchives: value } });
+
+test("the catalog archive defaults from Settings and legacy booleans map to none or binary", () => {
+  assert.equal(configuredArchiveFormat(scan(true)), "binary");
+  assert.equal(configuredArchiveFormat(scan(false)), "none");
+  assert.equal(configuredArchiveFormat(scan("both")), "both");
+  assert.equal(configuredArchiveFormat(null), "none");
+  assert.deepEqual(archiveChoices(scan("json")).map((choice) => choice.label),
+    ["None", "Binary (original FLAC blocks)", "JSON (readable) (from Settings)", "Both (binary and JSON)"]);
+});
+
+test("a catalog archive choice other than Settings applies to one run", () => {
+  assert.equal(describeArchive(scan("none"), "none"), "Original FLAC metadata archive: none (from Settings)");
+  assert.equal(describeArchive(scan("none"), "both"),
+    "Original FLAC metadata archive: binary and JSON (this run only)");
 });

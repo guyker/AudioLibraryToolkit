@@ -44,8 +44,9 @@ Example:
 ```
 
 `catalog` extracts audio records and publishes them to the shared SQLite database. Its default `profile` is `standard`;
-`verify` adds integrity decoding and `analyze` adds signal measurements. `exportJson`, `archiveFlacMetadata`,
-`fullRescan`, and `allowMassRemoval` are booleans defaulting to `false`. An optional export failure yields
+`verify` adds integrity decoding and `analyze` adds signal measurements. `exportJson`, `fullRescan`, and
+`allowMassRemoval` are booleans defaulting to `false`. `archiveFlacMetadata` is `none` (default), `binary`, `json` or
+`both`; the boolean form remains accepted (`true` means `binary`). An optional export failure yields
 `completed.status: failed` with an error diagnostic; a successfully
 committed SQLite snapshot remains available. The run report distinguishes this with `sqliteCommitted: true`
 and records the two optional sink outcomes in `catalogJsonOutcome` and `catalogArchiveOutcome`.

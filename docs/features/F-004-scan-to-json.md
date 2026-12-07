@@ -47,8 +47,10 @@ identifies a representative latest file, not a sequential current track (F-010/F
 FFmpeg format and stream tags are included with separate source scopes; older incremental records are reread to
 populate this inventory. A JSON export writes `scan-manifest.json`, which inventories its batches by
 filename, size, and SHA-256. Separate byte-exact native FLAC metadata archives are optional and default to off via
-`ScanFlacMetadataArchives`; menu option 2 asks for a per-run choice, and CLI/worker `catalog --store archive` or
-`--store json,archive` selects the archive sink. When enabled, each archive run has its own manifest under
+`ScanFlacMetadataArchives` (`none`, `binary`, `json` or `both`); menu option 2 asks for a per-run choice, CLI
+`catalog --archive-format binary|json|both` (or `--store archive` for binary) and worker `archiveFlacMetadata`
+select the archive format. `binary` writes restorable `.flac-metadata` files, `json` readable `.flac-metadata.json`
+files, `both` the two. When enabled, each archive run has its own manifest under
 `catalog-archives/library-<identity-digest>/<run-id>/`; the JSON export manifest records that it does not own archives.
 Album records carry the JSON manifest scan ID. Operations consuming JSON exports validate the complete batch set and
 hashes before use. Native FLAC archives retain

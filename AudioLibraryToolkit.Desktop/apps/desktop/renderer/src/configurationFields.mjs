@@ -96,10 +96,16 @@ export const configurationFields = {
       "every file is read again, which is slower. A single scan can also force a full re-read.",
   },
   ScanFlacMetadataArchives: {
-    control: "boolean",
-    help: "Default for scans: also write a byte-exact copy of each FLAC file's native metadata to a separate archive " +
-      "in the output folder, so the original metadata can be restored exactly. Adds output files and scan time. " +
-      "A single scan can override it.",
+    control: "select",
+    options: [
+      { value: "none", label: "none - no archive" },
+      { value: "binary", label: "binary - byte-exact .flac-metadata, restorable" },
+      { value: "json", label: "json - readable .flac-metadata.json" },
+      { value: "both", label: "both - binary and json" },
+    ],
+    help: "Default for catalog runs: also save each FLAC file's original metadata to an archive in the output " +
+      "folder. binary keeps a byte-exact copy that can restore the metadata exactly; json writes a readable " +
+      "description; both writes the two. Adds output files and scan time. A single run can override it.",
   },
   ScanTier: {
     control: "select",

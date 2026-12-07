@@ -379,8 +379,10 @@ bool isSafeManifestArchiveName(const std::string& name)
 {
     constexpr std::string_view prefix = "scan_metadata_";
     constexpr std::string_view suffix = ".flac-metadata";
-    return name.size() == prefix.size() + 64 + suffix.size() &&
-        name.starts_with(prefix) && name.ends_with(suffix) &&
+    constexpr std::string_view jsonSuffix = ".flac-metadata.json";
+    const bool binary = name.size() == prefix.size() + 64 + suffix.size() && name.ends_with(suffix);
+    const bool json = name.size() == prefix.size() + 64 + jsonSuffix.size() && name.ends_with(jsonSuffix);
+    return (binary || json) && name.starts_with(prefix) &&
         isLowerHex(name.substr(prefix.size(), 64)) &&
         name.find_first_of("/\\") == std::string::npos;
 }
@@ -490,7 +492,7 @@ bool parseScanManifest(const fs::path& path, ScanManifestData& manifest)
 }
 
 bool writeScanManifest(const fs::path& stagedDirectory, ScanManifestData& manifest,
-    bool archiveFlacMetadata, bool archiveOnly = false)
+    MetadataSidecarFormat archiveFormat, bool archiveOnly = false)
 {
     std::error_code ec;
     for (fs::directory_iterator it(stagedDirectory, ec), end; !ec && it != end; it.increment(ec)) {
@@ -528,9 +530,11 @@ bool writeScanManifest(const fs::path& stagedDirectory, ScanManifestData& manife
     writer.Key("batchIntegrity");
     writer.String("SHA-256 of every staged media_out_*.json file; consumers must match the complete set.");
     writer.Key("archivePolicy");
-    writer.String(archiveFlacMetadata
-        ? "Enabled: exact native FLAC metadata bytes only; non-native formats are listed as unsupported."
-        : "Disabled: no byte-exact metadata archives were created.");
+    const std::string archivePolicy = archiveFormat == MetadataSidecarFormat::None
+        ? std::string("Disabled: no byte-exact metadata archives were created.")
+        : std::string("Enabled (") + MetadataSidecarFormatKey(archiveFormat) +
+            "): exact native FLAC metadata bytes only; non-native formats are listed as unsupported.";
+    writer.String(archivePolicy.c_str(), static_cast<rapidjson::SizeType>(archivePolicy.size()));
     writer.Key("batches"); writer.StartArray();
     for (const auto& batch : manifest.batches) {
         writer.StartObject();
@@ -678,7 +682,7 @@ bool validateScanManifest(const fs::path& inputDirectory,
 }
 
 bool archiveBatchMetadata(const DirectoryContentEntryList& albums, const fs::path& libraryRoot,
-    const fs::path& stagedDirectory, ScanManifestData& manifest,
+    const fs::path& stagedDirectory, ScanManifestData& manifest, MetadataSidecarFormat format,
     std::vector<ScanDiagnostic>& diagnostics)
 {
     for (const auto& album : albums) {
@@ -699,12 +703,12 @@ bool archiveBatchMetadata(const DirectoryContentEntryList& albums, const fs::pat
             std::ranges::transform(extension, extension.begin(), [](unsigned char ch) {
                 return static_cast<char>(std::tolower(ch));
             });
-            std::string format = track.catalogRecord->format;
-            std::ranges::transform(format, format.begin(), [](unsigned char ch) {
+            std::string trackFormat = track.catalogRecord->format;
+            std::ranges::transform(trackFormat, trackFormat.begin(), [](unsigned char ch) {
                 return static_cast<char>(std::tolower(ch));
             });
-            if (extension != ".flac" || format != "flac") {
-                const auto unsupported = format.empty() ? extension : format;
+            if (extension != ".flac" || trackFormat != "flac") {
+                const auto unsupported = trackFormat.empty() ? extension : trackFormat;
                 ++manifest.unsupportedFormats[unsupported];
                 continue;
             }
@@ -718,19 +722,31 @@ bool archiveBatchMetadata(const DirectoryContentEntryList& albums, const fs::pat
             const auto sourcePath = pathToUtf8(relativePath);
             const auto pathHash = sha256Text(sourcePath);
             if (!pathHash) return fail("Cannot calculate a stable archive name.");
-            const auto archiveName = "scan_metadata_" + *pathHash + ".flac-metadata";
-            const auto stagedArchive = scanOutputIoPath(stagedDirectory / archiveName);
-            bool preparedInput = false;
-            if (!FlacMetadata::Save(source, stagedArchive, MetadataSidecarFormat::Binary,
-                    "", {}, preparedInput) || preparedInput ||
-                !FlacMetadata::Verify(source, stagedArchive, MetadataSidecarFormat::Binary)) {
-                return fail("Native FLAC metadata archive creation or verification failed.");
+            for (const auto concrete : SidecarFormats(format)) {
+                const bool json = concrete == MetadataSidecarFormat::Json;
+                const auto archiveName = "scan_metadata_" + *pathHash +
+                    (json ? ".flac-metadata.json" : ".flac-metadata");
+                const auto stagedArchive = scanOutputIoPath(stagedDirectory / archiveName);
+                std::string readable;
+                if (json) {
+                    try {
+                        readable = MediaTrack::toJsonString(track.formatInfo);
+                    }
+                    catch (const std::exception& ex) {
+                        return fail(std::string("Cannot serialize readable metadata: ") + ex.what());
+                    }
+                }
+                bool preparedInput = false;
+                if (!FlacMetadata::Save(source, stagedArchive, concrete, readable, {}, preparedInput) ||
+                    preparedInput || !FlacMetadata::Verify(source, stagedArchive, concrete)) {
+                    return fail("Native FLAC metadata archive creation or verification failed.");
+                }
+                std::error_code ec;
+                const auto size = fs::file_size(stagedArchive, ec);
+                const auto digest = ec ? std::nullopt : sha256File(stagedArchive);
+                if (ec || !digest) return fail("Cannot inventory the verified metadata archive.");
+                manifest.archives.push_back({ sourcePath, archiveName, size, *digest });
             }
-            std::error_code ec;
-            const auto size = fs::file_size(stagedArchive, ec);
-            const auto digest = ec ? std::nullopt : sha256File(stagedArchive);
-            if (ec || !digest) return fail("Cannot inventory the verified metadata archive.");
-            manifest.archives.push_back({ sourcePath, archiveName, size, *digest });
         }
     }
     return true;
@@ -2132,7 +2148,7 @@ MenuConfirmation ChooseCatalogLibraries(const std::vector<MediaDirectoryElement>
     }
 }
 
-MenuConfirmation ConfigureMenuCatalog(std::string& tier, bool& enabled, bool& exportJson,
+MenuConfirmation ConfigureMenuCatalog(std::string& tier, MetadataSidecarFormat& archiveFormat, bool& exportJson,
     std::map<std::string, bool>& groupOverrides,
     const std::vector<MediaDirectoryElement>& configured, std::vector<MediaDirectoryElement>& selected)
 {
@@ -2144,8 +2160,12 @@ MenuConfirmation ConfigureMenuCatalog(std::string& tier, bool& enabled, bool& ex
         "Enter keeps the current settings; BACK returns to the menu; EXIT quits.\n";
     for (;;) {
         std::string response;
-        const std::string prompt = std::string("Export byte-exact FLAC metadata archives [") +
-            (enabled ? "YES" : "NO") + "] (YES/NO): ";
+        std::string current = MetadataSidecarFormatKey(archiveFormat);
+        std::ranges::transform(current, current.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::toupper(ch));
+        });
+        const std::string prompt = "Archive original FLAC metadata [" + current +
+            "] (NONE/BINARY/READABLE/BOTH): ";
         const auto choice = ReadManualSetting(prompt.c_str(), response);
         if (choice != MenuConfirmation::Run) {
             return choice;
@@ -2153,8 +2173,12 @@ MenuConfirmation ConfigureMenuCatalog(std::string& tier, bool& enabled, bool& ex
         if (response.empty()) {
             return MenuConfirmation::Run;
         }
-        if (response == "YES" || response == "NO") {
-            enabled = response == "YES";
+        // JSON toggles the catalog JSON export, so the readable archive format is READABLE here.
+        // YES and NO remain accepted from the earlier on/off prompt.
+        const std::string formatKey = response == "YES" || response == "BINARY" ? "binary" :
+            response == "NO" || response == "NONE" ? "none" : response == "READABLE" ? "json" :
+            response == "BOTH" ? "both" : "";
+        if (ParseMetadataSidecarFormat(formatKey, archiveFormat)) {
             return MenuConfirmation::Run;
         }
         if (response == "STANDARD" || response == "VERIFY" || response == "ANALYZE") {
@@ -2214,7 +2238,7 @@ MenuConfirmation ConfigureMenuCatalog(std::string& tier, bool& enabled, bool& ex
             std::cout << "  JSON export: " << (exportJson ? "enabled" : "disabled") << '\n';
             continue;
         }
-        std::cout << "Invalid selection. Enter YES or NO for archives, STANDARD, VERIFY or ANALYZE for the profile, GROUPS, LIBRARIES or JSON.\n";
+        std::cout << "Invalid selection. Enter NONE, BINARY, READABLE (JSON) or BOTH for the FLAC metadata archive, STANDARD, VERIFY or ANALYZE for the profile, GROUPS, LIBRARIES or JSON.\n";
     }
 }
 
@@ -3063,7 +3087,7 @@ struct PreparedCatalogDiscovery
 };
 
 int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryList, bool bIncludeMetadata,
-    const fs::path& outputRoot, bool archiveFlacMetadata, bool preview = false,
+    const fs::path& outputRoot, MetadataSidecarFormat archiveFormat, bool preview = false,
     ManualOperationSummary* summary = nullptr, bool fullRescan = false, const ScanJobFactory& jobFor = {},
     std::vector<DirectoryContentEntryList>* capturedAlbums = nullptr,
     const CatalogScanPublication* publication = nullptr,
@@ -3194,9 +3218,9 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                 << "  JSON output count is determined during serialization.\n"
                 << "  Existing generated JSON files to replace: " << previous << '\n'
                 << "  Byte-exact FLAC metadata archives: "
-                << (archiveFlacMetadata ? "enabled" : "disabled") << '\n'
+                << MetadataSidecarFormatKey(archiveFormat) << '\n'
                 << "  Previous manifest-owned archives will be "
-                << (archiveFlacMetadata ? "replaced or retired" : "removed")
+                << (archiveFormat != MetadataSidecarFormat::None ? "replaced or retired" : "removed")
                 << " after a successful scan.\n"
                 << "  Overwrite: generated JSON and manifest; databases and sources unchanged.\n";
             const auto showExtensions = [](const char* label, const auto& counts) {
@@ -3226,7 +3250,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         }
     }
     spdlog::info("Byte-exact FLAC metadata archive export: {}.",
-        (archiveFlacMetadata || (publication && publication->exportArchives)) ? "enabled" : "disabled");
+        (archiveFormat != MetadataSidecarFormat::None || (publication && publication->exportArchives)) ? "enabled" : "disabled");
     std::size_t libraryIndex = 0;
     for (auto& mediaEntry : mediaDirectoryList)
     {
@@ -3656,9 +3680,9 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     return;
                 }
                 if (metadataProgress) metadataProgress->SetDetail("Serializing catalog and archiving metadata");
-                if (archiveFlacMetadata && !archiveBatchMetadata(
+                if (archiveFormat != MetadataSidecarFormat::None && !archiveBatchMetadata(
                         *albumListPtr, libraryIoPath, stagedDirectory,
-                        scanManifest, scanReport.diagnostics)) {
+                                        scanManifest, archiveFormat, scanReport.diagnostics)) {
                     throw std::runtime_error("Failed to create a verified native FLAC metadata archive.");
                 }
                 if (jobRun.Active() && !publication) {
@@ -3864,7 +3888,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         }
         RunLogging::PhaseProgress outputProgress("Scan manifest and publication", std::nullopt,
             "outputs", "", "scan.publication");
-        if (!writeScanManifest(stagedDirectory, scanManifest, archiveFlacMetadata)) {
+        if (!writeScanManifest(stagedDirectory, scanManifest, archiveFormat)) {
             scanReport.diagnostics.push_back({
                 std::nullopt, std::nullopt,
                 { "manifest", "filesystem", DiagnosticCode::ScanManifestInvalid,
@@ -5136,7 +5160,7 @@ static int runCatalog(const CommandLineOptions& request,
             const auto key = pathFromUtf8(*plan.library.mediaName);
             return overlaps(dbKey, fs::weakly_canonical(out / "catalog-reports" / key)) ||
                 overlaps(dbKey, fs::weakly_canonical(OutputLayout::Catalog(out, key))) ||
-                (request.archiveFlacMetadata &&
+                (request.flacMetadataArchive != MetadataSidecarFormat::None &&
                  overlaps(dbKey, fs::weakly_canonical(out / "catalog-archives" / key)));
         })) {
         spdlog::error("Catalog exports or reports overlap the live database.");
@@ -5149,7 +5173,8 @@ static int runCatalog(const CommandLineOptions& request,
             const auto key = pathFromUtf8(*plan.library.mediaName);
             return overlaps(fs::weakly_canonical(OutputLayout::Catalog(out, key)), root) ||
                 overlaps(fs::weakly_canonical(out / "catalog-reports" / key), root) ||
-                (request.archiveFlacMetadata && overlaps(fs::weakly_canonical(out / "catalog-archives" / key), root));
+                (request.flacMetadataArchive != MetadataSidecarFormat::None &&
+                    overlaps(fs::weakly_canonical(out / "catalog-archives" / key), root));
         });
     };
     if (std::ranges::any_of(plans, [&](const auto& plan) { return unsafe(plan.sourceKey); }) ||
@@ -5199,7 +5224,7 @@ static int runCatalog(const CommandLineOptions& request,
             << "  Extraction profile: " << extractionSelection.Profile() << '\n'
             << "  Shared SQLite catalog: " << pathToUtf8(db) << '\n'
             << "  JSON export: " << (request.exportCatalogJson ? "enabled" : "disabled") << '\n'
-            << "  Byte-exact FLAC metadata archives: " << (request.archiveFlacMetadata ? "enabled" : "disabled") << '\n';
+            << "  Original FLAC metadata archive: " << MetadataSidecarFormatKey(request.flacMetadataArchive) << '\n';
         for (auto& plan : plans) {
             std::size_t albums = 0, tracks = 0;
             AlbumCollection collection;
@@ -5301,8 +5326,9 @@ static int runCatalog(const CommandLineOptions& request,
                 } else if (fs::create_directory(staged, ec)) {
                     ScanManifestData manifest;
                     manifest.id = report.runId;
-                    if (archiveBatchMetadata(albums, root, staged, manifest, report.diagnostics) &&
-                        writeScanManifest(staged, manifest, true, true)) {
+                    if (archiveBatchMetadata(albums, root, staged, manifest, request.flacMetadataArchive,
+                                                report.diagnostics) &&
+                                            writeScanManifest(staged, manifest, request.flacMetadataArchive, true)) {
                         if (anchor.IsAnchored(archives)) fs::rename(staged, installed, ec);
                         else ec = std::make_error_code(std::errc::state_not_recoverable);
                         if (!ec) {
@@ -5374,20 +5400,20 @@ static int runCatalog(const CommandLineOptions& request,
             }
             return importCatalog();
         };
-        if (request.archiveFlacMetadata) {
+        if (request.flacMetadataArchive != MetadataSidecarFormat::None) {
             publication.exportArchives = [&](const auto& albums, const auto& root, auto& report) {
                 return exportArchives(albums, root, report, archives);
             };
         }
         std::vector<DirectoryContentEntryList> albums(1);
-        const auto status = ScanFolderAndCreateJSON({library}, true, out, false, false, nullptr, request.fullRescan,
+        const auto status = ScanFolderAndCreateJSON({library}, true, out, MetadataSidecarFormat::None, false, nullptr, request.fullRescan,
             [&](const auto&) { return plan.job; }, &albums, &publication, summary ? &plan.discovery : nullptr);
         if (summary) {
             if (published) {
                 if (summary->completed++ == 0) summary->outputs.push_back(db);
                 summary->outputs.push_back(publication.reportRoot);
                 if (request.exportCatalogJson) summary->outputs.push_back(OutputLayout::Catalog(out, key));
-                if (request.archiveFlacMetadata) summary->outputs.push_back(archives);
+                if (request.flacMetadataArchive != MetadataSidecarFormat::None) summary->outputs.push_back(archives);
             }
             if (status == ScanPausedResult) {
                 summary->pausedJob = plan.job.id;
@@ -5423,10 +5449,10 @@ int CatalogConfiguredLibraries(std::vector<MediaDirectoryElement> libraries,
     const auto settings = AppSettingsJson::AppSetting();
     CommandLineOptions request;
     request.action = CommandAction::Catalog;
-    request.archiveFlacMetadata = settings->ScanFlacMetadataArchives;
+    request.flacMetadataArchive = settings->ScanFlacMetadataArchives;
     request.scanTier = settings->ScanTier;
     request.scanTierSpecified = true;
-    const auto choice = ConfigureMenuCatalog(request.scanTier, request.archiveFlacMetadata,
+    const auto choice = ConfigureMenuCatalog(request.scanTier, request.flacMetadataArchive,
         request.exportCatalogJson, request.catalogGroupOverrides,
         settings->MediaDirectoryList, libraries);
     if (choice != MenuConfirmation::Run) return cancelledMenuResult(choice);
@@ -6480,7 +6506,7 @@ int ManageCatalogsMenu()
             AlbumCollection collection;
             if (!collection.SaveAlbumsToJSON(albums, library.currentRoot, write,
                     settings->JsonBatchTargetBytes, manifest.id, nullptr, stream) ||
-                !writeScanManifest(staging, manifest, false)) {
+                !writeScanManifest(staging, manifest, MetadataSidecarFormat::None)) {
                 spdlog::error("Could not stage a complete catalog export.");
                 return 1;
             }

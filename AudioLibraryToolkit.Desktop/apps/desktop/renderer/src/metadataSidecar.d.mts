@@ -19,3 +19,6 @@ export function sidecarParameter(
   choice: string,
 ): { metadataSidecar?: SidecarFormat };
 export function describeSidecar(configuration: Record<string, unknown> | null | undefined, target: string, choice: string): string;
+export function configuredArchiveFormat(configuration: Record<string, unknown> | null | undefined): SidecarFormat;
+export function archiveChoices(configuration: Record<string, unknown> | null | undefined): { value: SidecarFormat; label: string }[];
+export function describeArchive(configuration: Record<string, unknown> | null | undefined, choice: string): string;

@@ -4543,8 +4543,8 @@ class ConversionTests(unittest.TestCase):
 
         result = self.legacy(libraries, "2\ninvalid\nYES\nRUN\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Invalid selection. Enter YES or NO for archives", result.stdout)
-        self.assertIn("Byte-exact FLAC metadata archives: enabled", result.stdout)
+        self.assertIn("Invalid selection. Enter NONE, BINARY, READABLE (JSON) or BOTH", result.stdout)
+        self.assertIn("Original FLAC metadata archive: binary", result.stdout)
         self.assertIn("Accepted audio by extension: .flac=1", result.stdout)
         self.assertIn("Skipped files by extension: (none)=1 .pdf=1", result.stdout)
         [report_path] = self.catalog_artifacts(libraries[0], "catalog-reports").glob("*/scan-report.json")
@@ -4576,8 +4576,8 @@ class ConversionTests(unittest.TestCase):
 
         result = self.legacy(libraries, "2\nNO\nRUN\n", ScanFlacMetadataArchives=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("archives [YES]", result.stdout)
-        self.assertIn("Byte-exact FLAC metadata archives: disabled", result.stdout)
+        self.assertIn("Archive original FLAC metadata [BINARY]", result.stdout)
+        self.assertIn("Original FLAC metadata archive: none", result.stdout)
         self.assertCountEqual([*manifest_path.parent.parent.glob("*/scan-manifest.json"),
                                *second_manifest_path.parent.parent.glob("*/scan-manifest.json")],
                               [manifest_path, second_manifest_path])
@@ -4838,6 +4838,26 @@ class ConversionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(archive.read_bytes(), self.prefix)
         self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
+
+    def test_catalog_archive_format_both_writes_binary_and_json(self):
+        result = run(ARGS.converter, "catalog", self.source, "--archive-format", "both", "--output-dir", self.output,
+                     "--config", self.config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        archive_root = self.catalog_artifacts_for_source(self.source, "catalog-archives")
+        manifest_path = next(archive_root.rglob("scan-manifest.json"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertTrue(manifest["archivePolicy"].startswith("Enabled (both)"), manifest["archivePolicy"])
+        files = sorted(entry["file"] for entry in manifest["archives"])
+        self.assertEqual(len(files), 2)
+        self.assertTrue(files[0].endswith(".flac-metadata") and files[1] == files[0] + ".json", files)
+        self.assertEqual((manifest_path.parent / files[0]).read_bytes(), self.prefix)
+        self.assertIsInstance(json.loads((manifest_path.parent / files[1]).read_text(encoding="utf-8")), dict)
+        self.assertFalse(list(self.output.rglob("media_out_*.json")))
+        self.assertEqual(hashlib.sha256(self.track.read_bytes()).digest(), self.original_hash)
+
+        invalid = run(ARGS.converter, "catalog", self.source, "--archive-format", "zip", "--output-dir", self.output,
+                      "--config", self.config)
+        self.assertNotEqual(invalid.returncode, 0)
 
     @unittest.skipUnless(os.name == "nt", "Windows long-path regression")
     def test_manual_scan_archive_toggle_with_long_output(self):

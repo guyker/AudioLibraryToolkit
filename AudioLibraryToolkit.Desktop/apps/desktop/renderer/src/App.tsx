@@ -37,7 +37,7 @@ import {
 import {
   buildFlacOverrides, describeFlacOverrides, flacSessionSections, flacSessionText, flacSessionValue,
 } from "./flacOverrides.mjs";
-import { describeSidecar, sidecarChoices, sidecarParameter } from "./metadataSidecar.mjs";
+import { archiveChoices, configuredArchiveFormat, describeArchive, describeSidecar, sidecarChoices, sidecarParameter } from "./metadataSidecar.mjs";
 import {
   duplicateFindParameters,
   duplicateCopyParameters,
@@ -282,7 +282,8 @@ function operationParameters(
         profile: options.tier === "integrity" ? "verify" : options.tier === "analysis" ? "analyze" : "standard",
         ...(Object.keys(catalogGroupOverrides).length > 0 ? { groupOverrides: catalogGroupOverrides } : {}),
         fullRescan: options.fullRescan === true,
-        archiveFlacMetadata: options.archiveFlacMetadata === true,
+        archiveFlacMetadata: ["binary", "json", "both"].includes(String(options.archiveFlacMetadata))
+          ? String(options.archiveFlacMetadata) as "binary" | "json" | "both" : "none",
         exportJson: options.exportJson === true,
       };
     case "duplicates":
@@ -1097,7 +1098,6 @@ export function App() {
     const source = mediaLibraryPath(configuration);
     if (source) setAudioInputPath(source);
     const tier = configurationValue(configuration, "ScanTier");
-    const archive = configurationValue(configuration, "ScanFlacMetadataArchives");
     const convertJobs = configurationValue(configuration, "ParallelJobs");
     const continueOnError = configurationValue(configuration, "ContinueOnError");
     const playlists = configurationValue(configuration, "Playlists");
@@ -1113,7 +1113,7 @@ export function App() {
       ...(typeof playlists === "boolean" ? { playlists } : {}),
       ...(typeof splitCueSheets === "boolean" ? { splitCueSheets } : {}),
       ...(typeof tier === "string" ? { tier } : {}),
-      ...(typeof archive === "boolean" ? { archiveFlacMetadata: archive } : {}),
+      archiveFlacMetadata: configuredArchiveFormat(configuration),
     }));
     setConfigurationDraft(editor.draft);
     setConfigurationText(editor.text);
@@ -1389,6 +1389,10 @@ export function App() {
               (options.target === "flac" && flacOverrideResult.changes.length > 0
                 ? `FLAC settings changed for this run only:\n${describeFlacOverrides(flacOverrideResult.changes).map((line) => `  ${line}`).join("\n")}\n` : "") +
               "\n"
+            : selectedOperation === "catalog"
+            ? "Catalog database: updated (required for Find duplicates)\n" +
+              `Catalog JSON files: ${options.exportJson === true ? "written" : "not written"}\n` +
+              `${describeArchive(configurationSnapshot?.configuration ?? null, String(options.archiveFlacMetadata ?? ""))}\n\n`
             : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
       if (!accepted) return;
@@ -2676,9 +2680,22 @@ export function App() {
                     </select>
                   </label>
                   <CheckField label="Read every file again" checked={options.fullRescan === true} onChange={(value) => setOption("fullRescan", value)} />
-                  <CheckField label="Export catalog JSON" checked={options.exportJson === true} onChange={(value) => setOption("exportJson", value)} />
-                  <CheckField label="Archive original FLAC metadata" checked={options.archiveFlacMetadata === true} onChange={(value) => setOption("archiveFlacMetadata", value)} />
                 </div>
+                <fieldset className="catalog-outputs" disabled={isRunning}>
+                  <legend>Save extracted data to</legend>
+                  <CheckField label="Catalog database (required for Find duplicates)" checked disabled onChange={() => undefined} />
+                  <CheckField label="Catalog JSON files" checked={options.exportJson === true} onChange={(value) => setOption("exportJson", value)} />
+                  <label className="field">
+                    <span>Original FLAC metadata archive</span>
+                    <select value={["binary", "json", "both"].includes(String(options.archiveFlacMetadata)) ? String(options.archiveFlacMetadata) : "none"}
+                      onChange={(event) => setOption("archiveFlacMetadata", event.target.value)}>
+                      {archiveChoices(configurationSnapshot?.configuration ?? null).map((choice) => (
+                        <option value={choice.value} key={choice.value}>{choice.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className="field-note">Choices here apply to this run only. Change the default in Settings.</p>
+                </fieldset>
                 <details className="advanced-extraction">
                   <summary>Advanced extraction groups</summary>
                   <p>Identity, technical properties, normalized tags, and structure are always extracted for duplicate matching.</p>
@@ -3123,15 +3140,16 @@ function ModeGroup({ id, name, descriptor, value, onValueChange }: {
   );
 }
 
-function CheckField({ label, checked, onChange, describedBy }: {
+function CheckField({ label, checked, onChange, describedBy, disabled }: {
   label: string;
   checked: boolean;
   onChange: (value: boolean) => void;
   describedBy?: string;
+  disabled?: boolean;
 }) {
   return (
     <label className="check-field">
-      <input type="checkbox" checked={checked} aria-describedby={describedBy} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled} aria-describedby={describedBy} onChange={(event) => onChange(event.target.checked)} />
       <span className="check-indicator" aria-hidden="true" />
       <span>{label}</span>
     </label>

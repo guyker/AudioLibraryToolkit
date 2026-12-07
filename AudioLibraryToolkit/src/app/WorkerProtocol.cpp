@@ -489,11 +489,14 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             options.scanTierSpecified = true;
         }
         if (params.HasMember("archiveFlacMetadata")) {
-            if (!params["archiveFlacMetadata"].IsBool()) {
-                error = "archiveFlacMetadata must be a boolean.";
+            const auto& archive = params["archiveFlacMetadata"];
+            if (archive.IsBool()) {
+                options.flacMetadataArchive = archive.GetBool() ? MetadataSidecarFormat::Binary : MetadataSidecarFormat::None;
+            } else if (!archive.IsString() || !ParseMetadataSidecarFormat(archive.GetString(), options.flacMetadataArchive)) {
+                error = "archiveFlacMetadata must be a boolean or one of 'none', 'binary', 'json', 'both'.";
                 return false;
             }
-            options.archiveFlacMetadata = params["archiveFlacMetadata"].GetBool();
+            options.flacMetadataArchiveSpecified = true;
         }
         if (params.HasMember("groupOverrides")) {
             const auto& overrides = params["groupOverrides"];

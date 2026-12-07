@@ -1095,6 +1095,14 @@ bool mergeMissingSettings(rapidjson::Value& installed, const rapidjson::Value& d
             installed.AddMember(rapidjson::Value(member.name, allocator), rapidjson::Value(addition, allocator), allocator);
         } else {
             auto& value = it->value;
+            // Config 1.13.0 turns the archive switch into a format; false/true keep their meaning.
+            if (key == "Scan.ScanFlacMetadataArchives" && value.IsBool() && member.value.IsString()) {
+                const char* format = value.GetBool() ? "binary" : "none";
+                value.SetString(format, allocator);
+                addition.SetString(format, allocator);
+                patch.AddMember(rapidjson::Value(member.name, allocator), addition, allocator);
+                continue;
+            }
             if ((value.GetType() != member.value.GetType() && !(value.IsBool() && member.value.IsBool())) ||
                 (member.value.IsInt() && !value.IsInt() && key != "JsonBatchTargetBytes") ||
                 (key == "JsonBatchTargetBytes" && !value.IsUint64())) {
@@ -1986,7 +1994,8 @@ std::string AppSettingsJson::toJsonString() const {
     doc.AddMember("LogLevel", LogLevel, allocator);
     doc.AddMember("UseAsyncMetadataReads", UseAsyncMetadataReads, allocator);
     doc.AddMember("Incremental", Incremental, allocator);
-    doc.AddMember("ScanFlacMetadataArchives", ScanFlacMetadataArchives, allocator);
+    doc.AddMember("ScanFlacMetadataArchives",
+        rapidjson::Value(MetadataSidecarFormatKey(ScanFlacMetadataArchives), allocator), allocator);
     doc.AddMember("ScanTier", rapidjson::Value(ScanTier.c_str(), allocator), allocator);
     rapidjson::Value catalog(rapidjson::kObjectType);
     catalog.AddMember("DatabasePath",
@@ -2428,11 +2437,15 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
         Incremental = doc["Incremental"].GetBool();
     }
     if (doc.HasMember("ScanFlacMetadataArchives")) {
-        if (!doc["ScanFlacMetadataArchives"].IsBool()) {
-            spdlog::error("ScanFlacMetadataArchives must be a boolean.");
+        const auto& archive = doc["ScanFlacMetadataArchives"];
+        if (archive.IsBool()) {
+            ScanFlacMetadataArchives = archive.GetBool() ? MetadataSidecarFormat::Binary : MetadataSidecarFormat::None;
+        }
+        else if (!archive.IsString() || !ParseMetadataSidecarFormat(
+                std::string_view(archive.GetString(), archive.GetStringLength()), ScanFlacMetadataArchives)) {
+            spdlog::error("ScanFlacMetadataArchives must be none, binary, json or both.");
             return false;
         }
-        ScanFlacMetadataArchives = doc["ScanFlacMetadataArchives"].GetBool();
     }
     if (doc.HasMember("ScanTier")) {
         ScanTier = doc["ScanTier"].GetString();

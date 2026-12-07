@@ -124,8 +124,8 @@ void writeCatalog(JsonWriter& writer, const CommandLineOptions& options)
         writeString(writer, "profile", options.scanTier == "integrity" ? "verify" :
             options.scanTier == "analysis" ? "analyze" : "standard");
     }
-    if (options.archiveFlacMetadata) {
-        writer.Key("archiveFlacMetadata"); writer.Bool(options.archiveFlacMetadata);
+    if (options.flacMetadataArchive != MetadataSidecarFormat::None) {
+        writeString(writer, "archiveFlacMetadata", MetadataSidecarFormatKey(options.flacMetadataArchive));
     }
     writer.Key("exportJson"); writer.Bool(options.exportCatalogJson);
     writer.Key("allowMassRemoval"); writer.Bool(options.allowMassRemoval);

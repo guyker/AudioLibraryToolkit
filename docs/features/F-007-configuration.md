@@ -3,7 +3,7 @@
 Status: active
 
 ## Behaviour
-Version `1.12.0` groups settings under `Library`, `Scan`, `Catalog`, `Conversion`, `Repair`, `Duplicates`,
+Version `1.13.0` groups settings under `Library`, `Scan`, `Catalog`, `Conversion`, `Repair`, `Duplicates`,
 `Performance`, `Logging` and `Tools`; `Version` alone stays top-level. Leaf names below are relative to their
 functional group.
 Legacy flat files remain loadable; grouped values win if both layouts specify the same field. The shipped
@@ -56,8 +56,9 @@ prompts in the menu and fails the CLI before writing; `auto` applies the recomme
 `UseAsyncMetadataReads` controls parallel TagLib reads during scan; the previous `UseAsyncFFmpegCalls` key remains
 accepted as an alias when the new key is absent. `CatalogExtensions` defaults to `.flac` and `.mp3`; additional supported TagLib formats can be
 enabled explicitly. `UseFFmpegLibraryAPI` is deprecated, ignored with a warning, and omitted when configuration is
-saved. `ScanFlacMetadataArchives` is a boolean, default `false`, setting the default for optional native FLAC scan
-archives independently of conversion `MetadataSidecars`; menu and CLI choices can override it for one scan.
+saved. `ScanFlacMetadataArchives` is `none`, `binary`, `json` or `both`, default `none`, setting the default format of
+optional original FLAC metadata archives for catalog runs independently of conversion `MetadataSidecars`; menu,
+Desktop and CLI choices can override it for one run. A legacy boolean still loads (`true` means `binary`).
 `JsonBatchTargetBytes` is a non-negative integer, default `0` (disabled); a positive value sets a hard JSON batch
 size limit. Large albums split into track fragments; a track that cannot fit fails the scan.
 `Catalog.DatabasePath` defaults to empty, selecting the shared `catalog.sqlite` in the versioned per-user
@@ -169,7 +170,7 @@ After upgrading, run the installed `bin/migrate_config.py` to merge the shipped 
 config, or pass `--config <file>`. `--check` reports whether migration is needed and writes nothing.
 Existing values, lists, comments and unknown settings survive; known legacy aliases keep their effective
 value. Version `1.2.0` relocates known flat fields into the groups, migrates the encoder alias and removes the unused
-quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`; `1.6.0` adds `Tools.FFmpeg.Mp3.MaxArtworkSize` and `ArtworkJpegQuality`; `1.7.0` adds `Conversion.ReplayGain`. `1.8.0` adds the `Tools.FFmpeg.Opus`/`Aac` profiles and the `ConvertToOpus`/`ConvertToAac` sidecar policies; `1.9.0` adds `Conversion.Presets`; `1.10.0` adds `Conversion.SplitCueSheets`; `1.11.0` adds the FLAC output policies above. The version advances only with a successful, revision-checked replacement and backup (K-082).
+quality-metrics key; `1.3.0` adds the conversion parallelism and continue-on-error keys; `1.4.0` adds `Conversion.Playlists`; `1.5.0` adds `Conversion.LossySources`; `1.6.0` adds `Tools.FFmpeg.Mp3.MaxArtworkSize` and `ArtworkJpegQuality`; `1.7.0` adds `Conversion.ReplayGain`. `1.8.0` adds the `Tools.FFmpeg.Opus`/`Aac` profiles and the `ConvertToOpus`/`ConvertToAac` sidecar policies; `1.9.0` adds `Conversion.Presets`; `1.10.0` adds `Conversion.SplitCueSheets`; `1.11.0` adds the FLAC output policies above; `1.12.0` groups the settings; `1.13.0` changes `Scan.ScanFlacMetadataArchives` from a boolean to a `none`/`binary`/`json`/`both` format and migrates a legacy boolean to `none` or `binary`. The version advances only with a successful, revision-checked replacement and backup (K-082).
 An invalid or newer file is not downgraded. Normal startup does not migrate files.
 
 ## Entry points
@@ -213,7 +214,7 @@ An invalid or newer file is not downgraded. Normal startup does not migrate file
       `isActive`, fails loading; an inactive entry without a path is accepted.
 - [ ] `MetadataScanMaxThreads: -1` is rejected; `0` selects automatic concurrency.
 - [ ] `CatalogExtensions` accepts only supported extensions and matching is case-insensitive.
-- [ ] `ScanFlacMetadataArchives` defaults to `false`, round-trips through config, and rejects non-boolean values.
+- [ ] `ScanFlacMetadataArchives` defaults to `none`, round-trips `none`/`binary`/`json`/`both`, loads a legacy boolean, and rejects other values.
 - [ ] A legacy `UseFFmpegLibraryAPI` setting is ignored and not written back.
 - [ ] `MetadataSidecars` config comments load; omitting its target policies defaults both to `disabled`.
 - [ ] `MetadataSidecars.Format: "xml"` is rejected; `--no-metadata-sidecar` fails when the target policy is

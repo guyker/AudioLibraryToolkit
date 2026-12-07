@@ -96,10 +96,10 @@ int main() {
         require(settings->toJsonString().find("UseFFmpegLibraryAPI") == std::string::npos,
             "Deprecated UseFFmpegLibraryAPI setting was serialized");
         auto configured = AppSettingsJson::GetDefaultSettings();
-        require(!configured.ScanFlacMetadataArchives,
+        require(configured.ScanFlacMetadataArchives == MetadataSidecarFormat::None,
             "FLAC scan metadata archives should be disabled by default");
         configured.JsonBatchTargetBytes = 123456;
-        configured.ScanFlacMetadataArchives = true;
+        configured.ScanFlacMetadataArchives = MetadataSidecarFormat::Both;
         const auto settingsFile = std::filesystem::temp_directory_path() /
             ("afc-settings-roundtrip-" +
                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
@@ -109,8 +109,12 @@ int main() {
         std::filesystem::remove(settingsFile);
         require(loaded && restored.JsonBatchTargetBytes == configured.JsonBatchTargetBytes,
             "JSON batch byte target did not survive configuration save/load");
-        require(loaded && restored.ScanFlacMetadataArchives,
+        require(loaded && restored.ScanFlacMetadataArchives == MetadataSidecarFormat::Both,
             "FLAC scan metadata archive setting did not survive configuration save/load");
+        auto legacy = AppSettingsJson::GetDefaultSettings();
+        require(legacy.loadFromJsonText(R"({"Scan":{"ScanFlacMetadataArchives":true}})") &&
+                legacy.ScanFlacMetadataArchives == MetadataSidecarFormat::Binary,
+            "Legacy boolean FLAC archive setting did not map to the binary format");
         const auto missingFile = std::filesystem::temp_directory_path() /
             ("afc-metadata-error-" +
                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".flac");

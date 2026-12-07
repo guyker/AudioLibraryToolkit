@@ -36,6 +36,31 @@ export function sidecarChoices(configuration, target, choice) {
   return { value: valid ? choice : "", configured, options };
 }
 
+// The original FLAC metadata archive format the saved configuration gives catalog runs. Legacy boolean values
+// mean none/binary. Returns "none" when no configuration is loaded.
+export function configuredArchiveFormat(configuration) {
+  const value = configuration ? configurationValue(configuration, "ScanFlacMetadataArchives") : null;
+  if (value === true) return "binary";
+  return ["binary", "json", "both"].includes(value) ? value : "none";
+}
+
+// The per-run choices for the catalog archive select, labelling the Settings default.
+export function archiveChoices(configuration) {
+  const configured = configuredArchiveFormat(configuration);
+  return ["none", "binary", "json", "both"].map((format) => ({
+    value: format,
+    label: format === configured ? `${formatLabels[format]} (from Settings)` : formatLabels[format],
+  }));
+}
+
+// One confirmation line describing the archive outcome of a catalog run.
+export function describeArchive(configuration, choice) {
+  const configured = configuredArchiveFormat(configuration);
+  const format = ["none", "binary", "json", "both"].includes(choice) ? choice : configured;
+  return `Original FLAC metadata archive: ${formatNames[format]}` +
+    (format === configured ? " (from Settings)" : " (this run only)");
+}
+
 // The worker parameter for the run: present only when the user chose something other than Settings.
 export function sidecarParameter(configuration, target, choice) {
   const { value } = sidecarChoices(configuration, target, choice);

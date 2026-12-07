@@ -538,8 +538,11 @@ transaction. The primary catalog operation does not require JSON or archive expo
 schema-v2 records are written to `catalog-json/library-<identity-digest>/` and a `scan-manifest.json` inventories
 the complete export batch set, byte sizes and SHA-256 digests. Native FLAC archives are separate run-scoped outputs
 under `catalog-archives/library-<identity-digest>/<run-id>/`, each with its own manifest; they are not owned by the
-JSON export manifest. Archive export defaults to off (`ScanFlacMetadataArchives=false`); the menu asks per run and
-CLI/worker sink choices override the configured default. Successful catalog runs retain earlier run-scoped archive
+JSON export manifest. Archive export defaults to off (`ScanFlacMetadataArchives=none`). Its format is `binary` (byte-exact
+`.flac-metadata`, restorable), `json` (readable `.flac-metadata.json` from the same extracted structure) or `both`;
+the menu asks per run (NONE/BINARY/READABLE/BOTH, because JSON toggles the catalog JSON export), and CLI
+`--archive-format`/`--store archive` and worker `archiveFlacMetadata` override the configured default. CLI and worker
+runs that do not specify a format write no archive. Successful catalog runs retain earlier run-scoped archive
 outputs. JSON and archive exports install independently after SQLite publication; an export failure does not roll
 back the committed catalog and the run-scoped report records `sqliteCommitted: true`. Database rows and unrelated
 files remain untouched by export replacement.
@@ -926,7 +929,7 @@ The template and worker snapshots use the following groups. Leaf names below are
 |---|---|---|
 | `Library.OutDirectory`, `Library.MediaDirectoryList` | empty root / list | Output root and named active/inactive sources; runtime output overrides do not save configuration |
 | `Scan.Incremental`, `Scan.ScanTier` | true, `catalog` | Cache reuse; catalog tags/properties, integrity full decode, analysis additional signal measurements |
-| `Scan.CatalogExtensions`, `Scan.ScanFlacMetadataArchives` | `.flac`/`.mp3`, false | Scan formats and optional original FLAC metadata exports; independent of conversion sidecars |
+| `Scan.CatalogExtensions`, `Scan.ScanFlacMetadataArchives` | `.flac`/`.mp3`, none | Scan formats and optional original FLAC metadata exports; independent of conversion sidecars |
 | `Scan.RecursionDirectorySearchDepth` | 10 | Folders deeper than this (root children = 1) are neither cataloged nor traversed |
 | `Scan.AlbumsSplitThreshold`, `Scan.JsonBatchTargetBytes` | 2000, 0 | Album-count batch limit and optional hard JSON byte limit; oversized albums split into track fragments |
 | `Conversion.MetadataSidecars` | binary; both targets disabled | Sidecar format and per-target disabled/optional/required policy |

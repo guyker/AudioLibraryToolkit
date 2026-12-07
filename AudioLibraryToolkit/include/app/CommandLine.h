@@ -66,7 +66,9 @@ struct CommandLineOptions
     std::optional<MetadataSidecarFormat> metadataSidecar;
     bool openDuplicateFolders{ false };
     bool fullRescan{ false };
-    bool archiveFlacMetadata{ false };
+    // Catalog export of original FLAC metadata (none, binary, json or both) for this run.
+    MetadataSidecarFormat flacMetadataArchive{ MetadataSidecarFormat::None };
+    bool flacMetadataArchiveSpecified{ false };
     bool allowMassRemoval{ false };
     std::string scanTier{ "catalog" };
     bool scanTierSpecified{ false };

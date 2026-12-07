@@ -70,7 +70,7 @@
           },
           "file": {
             "type": "string",
-            "pattern": "^scan_metadata_[0-9a-f]{64}\\.flac-metadata$"
+            "pattern": "^scan_metadata_[0-9a-f]{64}\\.flac-metadata(\\.json)?$"
           },
           "sizeBytes": {
             "type": "integer",

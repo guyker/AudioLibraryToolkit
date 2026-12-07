@@ -236,7 +236,7 @@ export interface WorkerOperationParameters {
   fullRescan?: boolean;
   profile?: "standard" | "verify" | "analyze";
   groupOverrides?: Partial<Record<"rawTags" | "findings" | "integrity" | "signal", boolean>>;
-  archiveFlacMetadata?: boolean;
+  archiveFlacMetadata?: boolean | "none" | "binary" | "json" | "both";
   dryRun?: boolean;
   removeId3v1?: boolean;
   jobs?: number;
