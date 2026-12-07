@@ -9,7 +9,7 @@ test("an untouched form follows Settings and sends nothing", () => {
   const { value, options } = sidecarChoices(configuration, "flac", "");
   assert.equal(value, "");
   assert.deepEqual(options.map((option) => option.label),
-    ["None", "Binary (original FLAC blocks)", "JSON (readable) (from Settings)"]);
+    ["None", "Binary (original FLAC blocks)", "JSON (readable) (from Settings)", "Both (binary and JSON)"]);
   assert.deepEqual(sidecarParameter(configuration, "flac", ""), {});
   assert.equal(describeSidecar(configuration, "flac", ""), "Metadata sidecars: JSON (from Settings)");
 });
@@ -27,6 +27,15 @@ test("a required policy does not offer none and drops a stale none choice", () =
   assert.equal(value, "");
   assert.ok(!options.some((option) => option.label.startsWith("None")));
   assert.deepEqual(sidecarParameter(configuration, "flac", "none"), {});
+});
+
+test("both formats can come from Settings or be chosen for one run", () => {
+  const fromSettings = config({ ConvertToMp3: "required", Format: "both" });
+  assert.equal(sidecarChoices(fromSettings, "mp3", "").options.at(-1).label, "Both (binary and JSON) (from Settings)");
+  assert.equal(describeSidecar(fromSettings, "mp3", ""), "Metadata sidecars: binary and JSON (from Settings)");
+  const runOnly = config({ ConvertToFlac: "optional" });
+  assert.deepEqual(sidecarParameter(runOnly, "flac", "both"), { metadataSidecar: "both" });
+  assert.equal(describeSidecar(runOnly, "flac", "both"), "Metadata sidecars: binary and JSON (this run only)");
 });
 
 test("without a loaded configuration only the Settings choice is offered", () => {

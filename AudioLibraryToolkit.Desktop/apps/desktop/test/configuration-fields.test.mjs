@@ -63,6 +63,11 @@ test("enumerated settings offer only values the backend accepts", () => {
   const values = (key) => configurationFields[key].options.map((option) => option.value);
   assert.deepEqual(values("ScanTier"), ["catalog", "integrity", "analysis"]);
   assert.deepEqual(values("TagIssueResolution"), ["ask", "auto"]);
+  const sidecars = Object.fromEntries(configurationFields.MetadataSidecars.members
+    .map((member) => [member.key, member.options.map((option) => option.value)]));
+  assert.deepEqual(sidecars.Format, ["binary", "json", "both"]);
+  for (const key of ["ConvertToFlac", "ConvertToMp3", "ConvertToOpus", "ConvertToAac"])
+    assert.deepEqual(sidecars[key], ["disabled", "optional", "required"]);
 });
 
 test("repair categories offer fix only where the backend can fix", () => {

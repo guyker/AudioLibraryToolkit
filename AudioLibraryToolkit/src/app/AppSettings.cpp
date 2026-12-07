@@ -1967,6 +1967,7 @@ std::string AppSettingsJson::toJsonString() const {
     };
     rapidjson::Value sidecarObj(rapidjson::kObjectType);
     sidecarObj.AddMember("Format", rapidjson::StringRef(
+        MetadataSidecars.Format == MetadataSidecarFormat::Both ? "both" :
         MetadataSidecars.Format == MetadataSidecarFormat::Json ? "json" : "binary"), allocator);
     sidecarObj.AddMember("ConvertToFlac", rapidjson::StringRef(policyName(MetadataSidecars.ConvertToFlac)), allocator);
     sidecarObj.AddMember("ConvertToMp3", rapidjson::StringRef(policyName(MetadataSidecars.ConvertToMp3)), allocator);
@@ -2312,8 +2313,9 @@ bool AppSettingsJson::loadFromJsonText(const std::string& text) {
             const std::string text = value.IsString() ? value.GetString() : "";
             if (text == "binary") MetadataSidecars.Format = MetadataSidecarFormat::Binary;
             else if (text == "json") MetadataSidecars.Format = MetadataSidecarFormat::Json;
+            else if (text == "both") MetadataSidecars.Format = MetadataSidecarFormat::Both;
             else {
-                std::cerr << "Error: MetadataSidecars.Format must be \"binary\" or \"json\"." << std::endl;
+                std::cerr << "Error: MetadataSidecars.Format must be \"binary\", \"json\" or \"both\"." << std::endl;
                 return false;
             }
         }

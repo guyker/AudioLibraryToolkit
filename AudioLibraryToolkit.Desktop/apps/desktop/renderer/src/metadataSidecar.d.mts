@@ -1,9 +1,9 @@
-export type SidecarFormat = "none" | "binary" | "json";
+export type SidecarFormat = "none" | "binary" | "json" | "both";
 export type SidecarPolicy = "disabled" | "optional" | "required";
 
 export interface ConfiguredSidecar {
   policy: SidecarPolicy;
-  format: "binary" | "json";
+  format: "binary" | "json" | "both";
   effective: SidecarFormat;
 }
 

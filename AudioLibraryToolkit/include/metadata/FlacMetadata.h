@@ -9,7 +9,8 @@ namespace FlacMetadata
 {
 // True when this conversion archives original metadata for the source (MP3 target or native .flac source).
 bool AppliesTo(const std::filesystem::path& source, const ConversionOptions& options);
-// <audio>.flac-metadata (Binary) or <audio>.flac-metadata.json (Json); empty for None.
+// <audio>.flac-metadata (Binary) or <audio>.flac-metadata.json (Json); empty for None and Both
+// (expand Both with SidecarFormats first).
 std::filesystem::path SidecarPath(std::filesystem::path audio, MetadataSidecarFormat format);
 
 // Archive: original leading ID3, fLaC marker/metadata blocks and trailing APE/ID3v1; no audio frames.

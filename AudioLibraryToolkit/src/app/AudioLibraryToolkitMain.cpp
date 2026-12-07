@@ -2044,7 +2044,8 @@ fs::path absoluteDisplayPath(const fs::path& path)
 
 const char* sidecarFormatName(MetadataSidecarFormat format)
 {
-    return format == MetadataSidecarFormat::Json ? "JSON (.flac-metadata.json)" :
+    return format == MetadataSidecarFormat::Both ? "binary and JSON (.flac-metadata, .flac-metadata.json)" :
+        format == MetadataSidecarFormat::Json ? "JSON (.flac-metadata.json)" :
         format == MetadataSidecarFormat::Binary ? "binary (.flac-metadata)" : "none";
 }
 

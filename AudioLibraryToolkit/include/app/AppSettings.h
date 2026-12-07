@@ -53,7 +53,7 @@ enum class MetadataSidecarPolicy { Disabled, Optional, Required };
 
 struct MetadataSidecarSettings
 {
-	MetadataSidecarFormat Format{ MetadataSidecarFormat::Binary }; // Binary or Json
+	MetadataSidecarFormat Format{ MetadataSidecarFormat::Binary }; // Binary, Json or Both
 	MetadataSidecarPolicy ConvertToFlac{ MetadataSidecarPolicy::Disabled };
 	MetadataSidecarPolicy ConvertToMp3{ MetadataSidecarPolicy::Disabled };
 	MetadataSidecarPolicy ConvertToOpus{ MetadataSidecarPolicy::Disabled };

@@ -19,7 +19,7 @@ export function configurationValue(configuration, key) {
 
 // Keys whose values are edited as JSON text instead of a scalar control.
 export const complexConfigurationKeys = new Set([
-  "CatalogExtensions", "MetadataSidecars", "Tools.FFmpeg.Flac.ExtraEncoderOptions",
+  "CatalogExtensions", "Tools.FFmpeg.Flac.ExtraEncoderOptions",
   "Tools.FFmpeg.Flac.Sources.ExtraFormats", "Tools.FFmpeg.Mp3.ExtraEncoderOptions", "Presets",
 ]);
 

@@ -287,6 +287,11 @@ void removeTemporary(const fs::path& path)
     }
 }
 
+void removeSidecars(const fs::path& audio, MetadataSidecarFormat format)
+{
+    for (const auto concrete : SidecarFormats(format)) removeTemporary(sidecarPath(audio, concrete));
+}
+
 std::string resamplerArguments(const ResamplerSettings& settings, int rate,
     std::optional<int> bits = std::nullopt)
 {
@@ -971,9 +976,13 @@ int MediaConversionTask::ConvertFile()
             return _status;
         }
         std::vector<fs::path> destinations{ _targetPath, _targetTMPPath };
+        std::vector<fs::path> temporarySidecars;
         if (_preserveOriginalMetadata) {
-            destinations.insert(destinations.end(), { sidecarPath(_targetPath, _options.sidecarFormat),
-                sidecarPath(_targetTMPPath, _options.sidecarFormat) });
+            for (const auto concrete : SidecarFormats(_options.sidecarFormat)) {
+                destinations.insert(destinations.end(), { sidecarPath(_targetPath, concrete),
+                    sidecarPath(_targetTMPPath, concrete) });
+                temporarySidecars.push_back(sidecarPath(_targetTMPPath, concrete));
+            }
         }
         if (parseOriginalMetadata) {
             destinations.push_back(temporaryInputPath(_targetTMPPath));
@@ -995,7 +1004,7 @@ int MediaConversionTask::ConvertFile()
             }
             const bool sourceAlias = exists && fs::equivalent(path, _sourcePath, pathError);
             const bool temporary = path == _targetTMPPath || path == temporaryInputPath(_targetTMPPath) ||
-                (_preserveOriginalMetadata && path == sidecarPath(_targetTMPPath, _options.sidecarFormat));
+                (std::find(temporarySidecars.begin(), temporarySidecars.end(), path) != temporarySidecars.end());
             if (pathError || canonical == canonicalSource || sourceAlias ||
                 (temporary && exists) || (path == _targetTMPPath && canonical == canonicalTarget)) {
                 spdlog::error("Unsafe conversion destination: {}", CommonUtils::path_to_utf8(path));
@@ -1021,24 +1030,37 @@ int MediaConversionTask::ConvertFile()
     bool preparedInput = false;
     if (parseOriginalMetadata) {
         _failureType = "PRESERVATION";
-        const auto sidecar = sidecarPath(_targetPath, _options.sidecarFormat);
-        const auto temporarySidecar = sidecarPath(_targetTMPPath, _options.sidecarFormat);
-        const bool sidecarExists = _preserveOriginalMetadata && fs::exists(sidecar, ec);
-        if (ec || (!_overwriteTarget && sidecarExists)) {
-            spdlog::error("Cannot use metadata destination '{}': {}",
-                CommonUtils::path_to_utf8(sidecar), ec ? ec.message() : "already exists");
-            _status = -1;
-            return _status;
+        for (const auto concrete : SidecarFormats(_preserveOriginalMetadata ? _options.sidecarFormat
+                : MetadataSidecarFormat::None)) {
+            const auto sidecar = sidecarPath(_targetPath, concrete);
+            const bool sidecarExists = fs::exists(sidecar, ec);
+            if (ec || (!_overwriteTarget && sidecarExists)) {
+                spdlog::error("Cannot use metadata destination '{}': {}",
+                    CommonUtils::path_to_utf8(sidecar), ec ? ec.message() : "already exists");
+                _status = -1;
+                return _status;
+            }
         }
-        const auto readable = _options.sidecarFormat == MetadataSidecarFormat::Json
-            ? MediaTrack::toJsonString(metadata) : std::string{};
         // With sidecars disabled, Save only prepares a decoder input without appended tags.
-        if (!FlacMetadata::Save(_sourcePath, temporarySidecar, _options.sidecarFormat, readable,
-            temporaryInputPath(_targetTMPPath), preparedInput) ||
-            (_preserveOriginalMetadata &&
-                !FlacMetadata::Verify(_sourcePath, temporarySidecar, _options.sidecarFormat))) {
+        const auto formats = _preserveOriginalMetadata ? SidecarFormats(_options.sidecarFormat)
+            : std::vector<MetadataSidecarFormat>{ MetadataSidecarFormat::None };
+        bool saved = true;
+        for (std::size_t index = 0; saved && index < formats.size(); ++index) {
+            const auto concrete = formats[index];
+            const auto temporarySidecar = sidecarPath(_targetTMPPath, concrete);
+            const auto readable = concrete == MetadataSidecarFormat::Json
+                ? MediaTrack::toJsonString(metadata) : std::string{};
+            // The decoder input is prepared once, with the first sidecar.
+            bool prepared = false;
+            saved = FlacMetadata::Save(_sourcePath, temporarySidecar, concrete, readable,
+                index == 0 ? temporaryInputPath(_targetTMPPath) : fs::path{}, prepared) &&
+                (concrete == MetadataSidecarFormat::None ||
+                    FlacMetadata::Verify(_sourcePath, temporarySidecar, concrete));
+            if (index == 0) preparedInput = prepared;
+        }
+        if (!saved) {
             if (_preserveOriginalMetadata) {
-                removeTemporary(temporarySidecar);
+                removeSidecars(_targetTMPPath, _options.sidecarFormat);
             }
             removeTemporary(temporaryInputPath(_targetTMPPath));
             _status = -1;
@@ -1083,7 +1105,7 @@ int MediaConversionTask::ConvertFile()
         if (!flacTarget) {
             spdlog::error("Cannot convert '{}' to FLAC: {}.", CommonUtils::path_to_utf8(_sourcePath), planError);
             if (preparedInput) removeTemporary(temporaryInputPath(_targetTMPPath));
-            if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+            if (_preserveOriginalMetadata) removeSidecars(_targetTMPPath, _options.sidecarFormat);
             _status = -1;
             return _status;
         }
@@ -1095,7 +1117,7 @@ int MediaConversionTask::ConvertFile()
             if (!CueSheetParser::ReadText(_embeddedCue, text, planError)) {
                 spdlog::error("Cannot embed cue sheet '{}': {}.", CommonUtils::path_to_utf8(_embeddedCue), planError);
                 if (preparedInput) removeTemporary(temporaryInputPath(_targetTMPPath));
-                if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+                if (_preserveOriginalMetadata) removeSidecars(_targetTMPPath, _options.sidecarFormat);
                 _status = -1;
                 return _status;
             }
@@ -1166,7 +1188,7 @@ int MediaConversionTask::ConvertFile()
         }
         removeTemporary(_targetTMPPath);
         if (_preserveOriginalMetadata) {
-            removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+            removeSidecars(_targetTMPPath, _options.sidecarFormat);
         }
         _status = -1;
         return _status;
@@ -1191,7 +1213,7 @@ int MediaConversionTask::ConvertFile()
                 CommonUtils::path_to_utf8(_targetTMPPath));
             removeTemporary(_targetTMPPath);
             if (_preserveOriginalMetadata) {
-                removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+                removeSidecars(_targetTMPPath, _options.sidecarFormat);
             }
             _status = -1;
             return _status;
@@ -1209,7 +1231,7 @@ int MediaConversionTask::ConvertFile()
             spdlog::error("FLAC output verification failed for '{}'.", CommonUtils::path_to_utf8(_targetTMPPath));
             removeTemporary(_targetTMPPath);
             if (_preserveOriginalMetadata) {
-                removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+                removeSidecars(_targetTMPPath, _options.sidecarFormat);
             }
             _status = -1;
             return _status;
@@ -1229,7 +1251,7 @@ int MediaConversionTask::ConvertFile()
             _audit.entries.push_back({ PreservationAudit::Status::NotVerified, "tags", "tag writing", tagError, true });
             removeTemporary(_targetTMPPath);
             if (_preserveOriginalMetadata) {
-                removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+                removeSidecars(_targetTMPPath, _options.sidecarFormat);
             }
             _status = -1;
             return _status;
@@ -1271,7 +1293,7 @@ int MediaConversionTask::ConvertFile()
             _audit.entries.push_back({ PreservationAudit::Status::NotVerified, "tags", "tag editing", tagError, true });
             removeTemporary(_targetTMPPath);
             if (_preserveOriginalMetadata) {
-                removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+                removeSidecars(_targetTMPPath, _options.sidecarFormat);
             }
             _status = -1;
             return _status;
@@ -1311,11 +1333,15 @@ int MediaConversionTask::ConvertFile()
         _status = 0;
         return _status;
     }
-    const bool verifiedArchive = _preserveOriginalMetadata &&
-        FlacMetadata::Verify(_sourcePath, sidecarPath(_targetTMPPath, _options.sidecarFormat), _options.sidecarFormat);
+    bool verifiedArchive = _preserveOriginalMetadata;
+    for (const auto concrete : SidecarFormats(_preserveOriginalMetadata ? _options.sidecarFormat
+            : MetadataSidecarFormat::None)) {
+        verifiedArchive = verifiedArchive &&
+            FlacMetadata::Verify(_sourcePath, sidecarPath(_targetTMPPath, concrete), concrete);
+    }
     if (_preserveOriginalMetadata && !verifiedArchive) {
         removeTemporary(_targetTMPPath);
-        removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+        removeSidecars(_targetTMPPath, _options.sidecarFormat);
         _status = -1;
         return _status;
     }
@@ -1331,7 +1357,7 @@ int MediaConversionTask::ConvertFile()
         lossyTarget ? _options.tagIssues : Mp3TagIssues::Resolutions{}, auditMaxArtwork, replayGainReplaced, allowances);
     if (!_audit.ok) {
         removeTemporary(_targetTMPPath);
-        if (_preserveOriginalMetadata) removeTemporary(sidecarPath(_targetTMPPath, _options.sidecarFormat));
+        if (_preserveOriginalMetadata) removeSidecars(_targetTMPPath, _options.sidecarFormat);
         _status = -1;
         return _status;
     }
@@ -1391,51 +1417,59 @@ int MediaConversionTask::InstallTemporaryOutput()
         return _status;
     }
 
-    fs::path backup = sidecarPath(_targetTMPPath, _options.sidecarFormat);
-    backup += ".backup";
-    bool backedUp = false;
-    if (_preserveOriginalMetadata) {
-        if (_overwriteTarget && fs::exists(sidecarPath(_targetPath, _options.sidecarFormat), ec)) {
-            backedUp = fs::copy_file(sidecarPath(_targetPath, _options.sidecarFormat), backup, fs::copy_options::none, ec);
-            if (!backedUp) {
+    struct InstalledSidecar { fs::path target; fs::path backup; bool backedUp = false; };
+    std::vector<InstalledSidecar> installed;
+    // Restores replaced sidecars (or removes new ones) when a later install step fails.
+    const auto rollBack = [&]() {
+        for (const auto& sidecar : installed) {
+            if (sidecar.backedUp) {
+                if (!installFile(sidecar.backup, sidecar.target, true)) {
+                    spdlog::error("Original metadata remains recoverable at '{}'.",
+                        CommonUtils::path_to_utf8(sidecar.backup));
+                }
+            }
+            else {
+                removeTemporary(sidecar.target);
+            }
+        }
+    };
+    for (const auto concrete : SidecarFormats(_preserveOriginalMetadata ? _options.sidecarFormat
+            : MetadataSidecarFormat::None)) {
+        InstalledSidecar sidecar{ sidecarPath(_targetPath, concrete), sidecarPath(_targetTMPPath, concrete) };
+        sidecar.backup += ".backup";
+        if (_overwriteTarget && fs::exists(sidecar.target, ec)) {
+            sidecar.backedUp = fs::copy_file(sidecar.target, sidecar.backup, fs::copy_options::none, ec);
+            if (!sidecar.backedUp) {
                 spdlog::error("Cannot back up existing metadata sidecar: {}", ec.message());
+                rollBack();
+                removeSidecars(_targetTMPPath, _options.sidecarFormat);
                 _status = -1;
                 return _status;
             }
         }
-        if (ec || !installFile(sidecarPath(_targetTMPPath, _options.sidecarFormat), sidecarPath(_targetPath, _options.sidecarFormat), _overwriteTarget)) {
+        if (ec || !installFile(sidecarPath(_targetTMPPath, concrete), sidecar.target, _overwriteTarget)) {
             if (ec) {
                 spdlog::error("Cannot inspect existing metadata sidecar: {}", ec.message());
             }
-            if (backedUp) {
-                removeTemporary(backup);
+            if (sidecar.backedUp) {
+                removeTemporary(sidecar.backup);
             }
+            rollBack();
             _status = -1;
             return _status;
         }
+        installed.push_back(std::move(sidecar));
     }
     if (!installFile(_targetTMPPath, _targetPath, _overwriteTarget)) {
         spdlog::error("Converted audio remains recoverable at '{}'.", CommonUtils::path_to_utf8(_targetTMPPath));
-        if (_preserveOriginalMetadata) {
-            if (backedUp) {
-                if (!installFile(backup, sidecarPath(_targetPath, _options.sidecarFormat), true)) {
-                    spdlog::error("Original metadata remains recoverable at '{}'.",
-                        CommonUtils::path_to_utf8(backup));
-                }
-            }
-            else {
-                removeTemporary(sidecarPath(_targetPath, _options.sidecarFormat));
-            }
-        }
+        rollBack();
         _status = -1;
         return _status;
     }
-    if (backedUp) {
-        removeTemporary(backup);
-    }
-    if (_preserveOriginalMetadata) {
+    for (const auto& sidecar : installed) {
+        if (sidecar.backedUp) removeTemporary(sidecar.backup);
         spdlog::debug("Installed audio and original-metadata sidecar: '{}', '{}'.",
-            CommonUtils::path_to_utf8(_targetPath), CommonUtils::path_to_utf8(sidecarPath(_targetPath, _options.sidecarFormat)));
+            CommonUtils::path_to_utf8(_targetPath), CommonUtils::path_to_utf8(sidecar.target));
     }
 
     _status = 0;

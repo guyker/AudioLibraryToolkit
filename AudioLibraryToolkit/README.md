@@ -522,11 +522,11 @@ Sidecars are configured in `config.json`:
 }
 ```
 
-`Format` is `binary` (`.flac-metadata`) or `json` (`.flac-metadata.json`: readable tags/streams/chapters in the
-scan-JSON shape plus the exact archive as Base64; only the archive is verified). Each target policy is
+`Format` is `binary` (`.flac-metadata`), `json` (`.flac-metadata.json`: readable tags/streams/chapters in the
+scan-JSON shape plus the exact archive as Base64; only the archive is verified) or `both` (both files). Each target policy is
 `disabled` (never written), `optional` (written by default; the menu asks, CLI `--no-metadata-sidecar` turns it off)
 or `required` (always written; `--no-metadata-sidecar` is an error); both default to `disabled`.
-`convert --metadata-sidecar none|binary|json` chooses the sidecar for one run regardless of the policy and
+`convert --metadata-sidecar none|binary|json|both` chooses the sidecar for one run regardless of the policy and
 `Format`, except that `none` is an error under `required`; the configuration file is not changed. The sample
 `config.json` uses `//` comments, accepted by the config loader, to explain these choices. Without a sidecar,
 metadata the output cannot carry (application blocks, repeated tags, unsupported pictures, etc.) stops the
@@ -680,7 +680,7 @@ affected files or stop. The CLI cannot ask, so by default it stops before writin
 never the source, and are recorded in `conversion-audit.json` (`tagIssueResolutions`, `skippedByTagIssue`).
 
 When `MetadataSidecars.ConvertToMp3` is `optional` or `required` (the default is `disabled`, see above), each
-MP3 has a `<filename>.mp3.flac-metadata` sidecar (binary, or JSON per `MetadataSidecars.Format`): the original
+MP3 has a `<filename>.mp3.flac-metadata` sidecar (binary, JSON or both per `MetadataSidecars.Format`): the original
 FLAC marker and every
 metadata block, byte-for-byte, plus leading ID3 and recognized trailing APE/ID3v1 tags when present.
 It preserves repeated Vorbis comments, vendor data, application blocks, cue sheets, seek tables and

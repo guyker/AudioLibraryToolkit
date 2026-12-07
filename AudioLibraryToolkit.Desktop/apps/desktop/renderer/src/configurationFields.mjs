@@ -121,13 +121,36 @@ export const configurationFields = {
   },
 
   MetadataSidecars: {
-    control: "json",
-    help: "Keeps the original FLAC metadata next to converted files (JSON object). Format: \"binary\" (exact " +
-      ".flac-metadata file) or \"json\" (readable .flac-metadata.json). ConvertToFlac, ConvertToMp3, ConvertToOpus and " +
-      "ConvertToAac: " +
-      "\"disabled\", \"optional\" or \"required\". Optional lets a run turn sidecars off; required refuses that. " +
-      "Without a sidecar, a conversion that would lose metadata the output cannot carry stops instead. " +
-      "Affects conversions only.",
+    control: "modes",
+    help: "Keeps the original FLAC metadata next to converted files. Each output format has a policy: disabled, " +
+      "optional or required. Optional and required write sidecars by default; a run may turn optional sidecars " +
+      "off, never required ones. Without a sidecar, a conversion that would lose metadata the output cannot " +
+      "carry stops instead. A conversion run can choose another format for that run only. Affects conversions only.",
+    members: [
+      {
+        key: "Format",
+        label: "Format",
+        options: [
+          { value: "binary", label: "Binary - exact .flac-metadata file" },
+          { value: "json", label: "JSON - readable .flac-metadata.json" },
+          { value: "both", label: "Both - binary and JSON files" },
+        ],
+        help: "Which sidecar files are written: the exact binary .flac-metadata archive, the readable " +
+          ".flac-metadata.json (which also holds the exact archive), or both. Default: binary.",
+      },
+      ...[["ConvertToFlac", "FLAC output"], ["ConvertToMp3", "MP3 output"], ["ConvertToOpus", "Opus output"],
+        ["ConvertToAac", "AAC output"]].map(([key, label]) => ({
+        key,
+        label,
+        options: [
+          { value: "disabled", label: "Disabled - no sidecars" },
+          { value: "optional", label: "Optional - write; a run may turn off" },
+          { value: "required", label: "Required - always write" },
+        ],
+        help: `Sidecar policy for ${label}. Disabled writes none unless a run chooses a format; optional writes ` +
+          "them by default and a run may turn them off; required always writes them. Default: disabled.",
+      })),
+    ],
   },
   TagIssueResolution: {
     control: "select",

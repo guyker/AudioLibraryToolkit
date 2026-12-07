@@ -321,7 +321,7 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             MetadataSidecarFormat parsed{};
             if (!getString(params, "metadataSidecar", format, true, error) ||
                 !ParseMetadataSidecarFormat(format, parsed)) {
-                if (error.empty()) error = "metadataSidecar must be 'none', 'binary' or 'json'.";
+                if (error.empty()) error = "metadataSidecar must be 'none', 'binary', 'json' or 'both'.";
                 return false;
             }
             if (options.noMetadataSidecar && parsed != MetadataSidecarFormat::None) {

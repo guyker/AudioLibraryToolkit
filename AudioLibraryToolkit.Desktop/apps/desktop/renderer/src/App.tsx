@@ -247,7 +247,7 @@ function operationParameters(
   flacOverrides: Record<string, unknown> = {},
   libraryIds: string[] = [],
   catalogGroupOverrides: Partial<Record<"rawTags" | "findings" | "integrity" | "signal", boolean>> = {},
-  metadataSidecar: { metadataSidecar?: "none" | "binary" | "json" } = {},
+  metadataSidecar: { metadataSidecar?: "none" | "binary" | "json" | "both" } = {},
 ): WorkerOperationParameters {
   const output = outputDirectory ? { outputDirectory } : {};
   switch (screen) {

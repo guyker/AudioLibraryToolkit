@@ -77,13 +77,15 @@ inline const char* AudioTargetEncoder(AudioTarget target)
 }
 
 // Effective sidecar format for one conversion run, resolved from MetadataSidecars settings.
-enum class MetadataSidecarFormat { None, Binary, Json };
+// Both writes the binary and the JSON sidecar next to each output.
+enum class MetadataSidecarFormat { None, Binary, Json, Both };
 
 inline bool ParseMetadataSidecarFormat(std::string_view text, MetadataSidecarFormat& format)
 {
     if (text == "none") format = MetadataSidecarFormat::None;
     else if (text == "binary") format = MetadataSidecarFormat::Binary;
     else if (text == "json") format = MetadataSidecarFormat::Json;
+    else if (text == "both") format = MetadataSidecarFormat::Both;
     else return false;
     return true;
 }
@@ -93,8 +95,17 @@ inline const char* MetadataSidecarFormatKey(MetadataSidecarFormat format)
     switch (format) {
     case MetadataSidecarFormat::Binary: return "binary";
     case MetadataSidecarFormat::Json: return "json";
+    case MetadataSidecarFormat::Both: return "both";
     default: return "none";
     }
+}
+
+// The single-file formats a run writes: none, one, or Binary then Json for Both.
+inline std::vector<MetadataSidecarFormat> SidecarFormats(MetadataSidecarFormat format)
+{
+    if (format == MetadataSidecarFormat::None) return {};
+    if (format == MetadataSidecarFormat::Both) return { MetadataSidecarFormat::Binary, MetadataSidecarFormat::Json };
+    return { format };
 }
 
 enum class UpdateUnverifiedOutputPolicy { Unspecified, Rebuild, Keep };

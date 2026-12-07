@@ -98,7 +98,7 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar\|--metadata-sidecar none\|binary\|json] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--metadata-sidecar` chooses the run's sidecar format (`none` rejected for `required`); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
+| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar\|--metadata-sidecar none\|binary\|json\|both] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--metadata-sidecar` chooses the run's sidecar format (`none` rejected for `required`); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports |
 | `catalog-export --library-id <id> [...] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::ExportCatalogCsv` | Read-only committed snapshot export to UTF-8 track/tag CSV plus a provenance manifest; refuses existing outputs |
 | `duplicates --library-id <id> ... [--open] [--report <file>]` | `ApplicationServices::Run` → `FindCatalogDuplicates` | Reads committed SQLite snapshots; `--report` writes a new JSON report; opens folders only with `--open` |
@@ -355,7 +355,10 @@ companions of the topmost folder left without audio. Resolutions apply only to o
 **Sidecar policy.** `MetadataSidecarSettings::Resolve` turns the configured `MetadataSidecars` policy for the target
 (`ConvertToFlac` / `ConvertToMp3`) and the run's disable request into the effective format: `disabled` (default) → none;
 `optional` → `Format` unless the menu prompt answers NO or the CLI passes `--no-metadata-sidecar`; `required` →
-`Format`, and a CLI disable request is a configuration error. A per-run choice (`--metadata-sidecar none|binary|json`,
+`Format`, and a CLI disable request is a configuration error. `Format` is `binary`, `json` or `both`; `both` writes
+the `.flac-metadata` and `.flac-metadata.json` sidecars together, installing, verifying and rolling them back as a set,
+and `--update` treats the output as current only when both exist and verify. A per-run choice
+(`--metadata-sidecar none|binary|json|both`,
 worker `metadataSidecar`) overrides the policy and `Format` for that run only, except that `none` is rejected
 when the policy is `required`; it is recorded in the job invocation but never written to the configuration
 (K-124). Menu option 1 and CLI `convert` resolve it
@@ -995,7 +998,8 @@ directory, `"."` for root), `files`, `audioFiles`}, `skippedAudio[]`, MP3 only: 
 FLAC only: `splitCueSheets`, `embedCueSheets`, `counts.embeddedCueSheets`, `replayGain` (when recomputed) and
 `flacOverrides` (the validated session override object, when one was supplied),
 `files[]` {`source`, `output` (relative), `kind` (`audio`/`companion`), `errorType`? (failed files), `status`
-(`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`?, `preservationChecked`, `preservationPassed`,
+(`not-attempted`/`failed`/`audited`/`installed`), `metadataArchive`? (the first sidecar), `metadataArchives`? (every
+sidecar path, present only when `metadataSidecars` is `both`), `preservationChecked`, `preservationPassed`,
 `resources[]` {`status`, `resource`, `name`, `detail`, `fatal`}, and trusted update records' source/output size and
 modification-time snapshots plus associated cue-sheet snapshot when applicable}. Resource statuses are
 `PreservationAudit::Status`: `Preserved`, `Normalized`, `SidecarOnly`, `MissingOrChanged`, `NotVerified`, `SourceOnly`.

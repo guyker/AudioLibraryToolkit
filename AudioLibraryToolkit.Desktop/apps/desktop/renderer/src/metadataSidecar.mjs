@@ -1,7 +1,10 @@
 import { configurationValue } from "./configurationEditor.mjs";
 
 const targetKeys = { flac: "ConvertToFlac", mp3: "ConvertToMp3", opus: "ConvertToOpus", aac: "ConvertToAac" };
-const formatLabels = { none: "None", binary: "Binary (original FLAC blocks)", json: "JSON (readable)" };
+const formatLabels = {
+  none: "None", binary: "Binary (original FLAC blocks)", json: "JSON (readable)", both: "Both (binary and JSON)",
+};
+const formatNames = { none: "none", binary: "binary", json: "JSON", both: "binary and JSON" };
 
 // The sidecar policy the saved configuration applies to `target`. Omitted policies are "disabled" and an omitted
 // format is "binary", matching the backend defaults. Returns null when no configuration is loaded.
@@ -11,7 +14,7 @@ export function configuredSidecar(configuration, target) {
   const block = settings !== null && typeof settings === "object" ? settings : {};
   const policy = ["disabled", "optional", "required"].includes(block[targetKeys[target]])
     ? block[targetKeys[target]] : "disabled";
-  const format = block.Format === "json" ? "json" : "binary";
+  const format = ["json", "both"].includes(block.Format) ? block.Format : "binary";
   return { policy, format, effective: policy === "disabled" ? "none" : format };
 }
 
@@ -23,7 +26,7 @@ export function sidecarChoices(configuration, target, choice) {
   if (!configured) {
     return { value: "", configured: null, options: [{ value: "", label: "As configured in Settings" }] };
   }
-  const options = ["none", "binary", "json"]
+  const options = ["none", "binary", "json", "both"]
     .filter((format) => !(format === "none" && configured.policy === "required"))
     .map((format) => ({
       value: format === configured.effective ? "" : format,
@@ -44,6 +47,6 @@ export function describeSidecar(configuration, target, choice) {
   const { value, configured } = sidecarChoices(configuration, target, choice);
   if (!configured) return "Metadata sidecars: as configured in Settings";
   const format = value || configured.effective;
-  const name = format === "none" ? "none" : format === "json" ? "JSON" : "binary";
+  const name = formatNames[format];
   return `Metadata sidecars: ${name}${value ? " (this run only)" : " (from Settings)"}`;
 }

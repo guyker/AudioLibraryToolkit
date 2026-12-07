@@ -49,7 +49,8 @@ only when needed, keeping every full group label visible without horizontal scro
 `ScanTier` and `TagIssueResolution`, JSON for lists/objects) and a "?" tooltip explaining its usage and impact; the
 Backend connection buttons carry the same kind of title text. `RepairCategories` is edited as four dropdowns
 (`metadata`, `integrity`, `container`, `decode`) and offers `fix` only where the backend accepts it, so the UI cannot
-send the rejected `container`/`decode` = `fix`. A new backend setting must be added to the groups and descriptors; a
+send the rejected `container`/`decode` = `fix`. `MetadataSidecars` likewise uses dropdowns: `Format` (binary, JSON or
+both) and the four per-target policies. A new backend setting must be added to the groups and descriptors; a
 unit test fails when a setting has no tab or no tooltip. Settings the backend does not serialize (for example keys
 added by a newer backend than the one connected) are not shown. Load, create and save all
 rebuild the editors from the snapshot the backend returned, and a save sends only the settings the user changed. The

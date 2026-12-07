@@ -35,7 +35,7 @@ Invalid `LogLevel` (outside 0–6), `AlbumsSplitThreshold <= 0`, or a negative/n
 a positive value caps concurrent metadata workers per album. `LogLevel` sets the detailed session-file threshold for
 both CLI and menu; CLI `--log-level` overrides it without changing console verbosity (F-010).
 `MetadataSidecars` sets the conversion sidecar
-`Format` (`binary`|`json`, default `binary`) and per-target policies `ConvertToFlac` / `ConvertToMp3`
+`Format` (`binary`|`json`|`both`, default `binary`) and per-target policies `ConvertToFlac` / `ConvertToMp3`
 (`disabled`|`optional`|`required`, default `disabled`); other values fail loading. The default template uses
 JSON comments to explain these options. `disabled` never writes a sidecar; `optional` writes by default and can
 be disabled for a run; `required` always writes and rejects disable requests. The menu and CLI apply the same

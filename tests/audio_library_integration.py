@@ -3248,6 +3248,41 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(self.audit(target.parent)["metadataSidecars"], "json")
         self.assertEqual(config.read_bytes(), before)
 
+    def test_both_sidecar_formats_are_written_and_kept_current(self):
+        config = self.sidecar_config(Format="both")
+        audio = self.mp3()
+        self.convert(config=config)
+        binary = Path(str(audio) + ".flac-metadata")
+        readable = Path(str(audio) + ".flac-metadata.json")
+        self.assertEqual(binary.read_bytes(), self.prefix)
+        sidecar = json.loads(readable.read_text(encoding="utf-8"))
+        self.assertEqual(base64.b64decode(sidecar["archive"]["data"]), self.prefix)
+        report = self.audit(audio.parent)
+        self.assertEqual(report["metadataSidecars"], "both")
+        entry = next(f for f in report["files"] if "metadataArchives" in f)
+        self.assertEqual(sorted(Path(p).name for p in entry["metadataArchives"]),
+                         sorted([binary.name, readable.name]))
+        stamps = (binary.stat().st_mtime_ns, readable.stat().st_mtime_ns, audio.stat().st_mtime_ns)
+        env = os.environ.copy()
+        env["LOCALAPPDATA"] = str(self.work / "local-app-data")
+        result = run(ARGS.converter, "convert", self.source, "--output-dir", self.output, "--config", config,
+                     "--to", "mp3", "--update", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("all 1 destinations are up to date", result.stdout)
+        self.assertEqual((binary.stat().st_mtime_ns, readable.stat().st_mtime_ns, audio.stat().st_mtime_ns), stamps)
+        readable.unlink()
+        self.convert("--update", "--unverified-output", "rebuild", config=config)
+        self.assertTrue(readable.exists())
+        self.assertEqual(binary.read_bytes(), self.prefix)
+
+        self.track.write_bytes(self.plain)
+        self.original_hash = hashlib.sha256(self.plain).digest()
+        self.convert("--metadata-sidecar", "both", target="flac")
+        target = self.destination("flac") / self.track.name
+        self.assertTrue(Path(str(target) + ".flac-metadata").exists())
+        self.assertTrue(Path(str(target) + ".flac-metadata.json").exists())
+        self.assertEqual(self.audit(target.parent)["metadataSidecars"], "both")
+
     def test_invalid_sidecar_setting_is_rejected(self):
         config = self.sidecar_config(Format="xml")
         result = self.convert(config=config, success=False)

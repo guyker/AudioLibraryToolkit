@@ -449,8 +449,7 @@ std::string conversionProfileFingerprint(const FolderConversionPlan& plan)
     writer.Key("mp3Quality"); writer.Int(plan.options.mp3Quality);
     writer.Key("bitrateKbps"); writer.Int(plan.options.bitrate);
     writer.Key("downmixToStereo"); writer.Bool(plan.options.downmixToStereo);
-    text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
-        plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
+    text("metadataSidecars", MetadataSidecarFormatKey(plan.options.sidecarFormat));
     text("lossySources", LossySourcePolicyName(plan.lossySources));
     text("replayGain", ReplayGainModeName(plan.replayGain));
     writer.Key("splitCueSheets"); writer.Bool(plan.splitCueSheets);
@@ -532,8 +531,7 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
     text("output", CommonUtils::path_to_utf8(displayOutput));
     text("target", AudioTargetName(plan.options.target));
     text("profileFingerprint", plan.profileFingerprint);
-    text("metadataSidecars", plan.options.sidecarFormat == MetadataSidecarFormat::Json ? "json" :
-        plan.options.sidecarFormat == MetadataSidecarFormat::Binary ? "binary" : "none");
+    text("metadataSidecars", MetadataSidecarFormatKey(plan.options.sidecarFormat));
     text("status", errorType == pausedAuditType ? std::string(pausedAuditStatus) :
         !errorType.empty() ? "failed" : failed > 0 ? "completed-with-errors" : "completed");
     text("errorType", errorType == pausedAuditType ? std::string{} : errorType);
@@ -688,9 +686,17 @@ bool writeAudit(const FolderConversionPlan& plan, const fs::path& outputDirector
         const bool audio = std::string_view(entry.kind) == "audio";
         if (audio && !entry.file->segment && plan.options.sidecarFormat != MetadataSidecarFormat::None &&
             FlacMetadata::AppliesTo(entry.file->source, plan.options)) {
-            const auto archive = FlacMetadata::SidecarPath(
-                entry.file->target.lexically_relative(plan.output), plan.options.sidecarFormat);
-            text("metadataArchive", CommonUtils::path_to_utf8(archive));
+            const auto relative = entry.file->target.lexically_relative(plan.output);
+            const auto formats = SidecarFormats(plan.options.sidecarFormat);
+            text("metadataArchive", CommonUtils::path_to_utf8(FlacMetadata::SidecarPath(relative, formats.front())));
+            if (formats.size() > 1) {
+                writer.Key("metadataArchives"); writer.StartArray();
+                for (const auto concrete : formats) {
+                    const auto archive = CommonUtils::path_to_utf8(FlacMetadata::SidecarPath(relative, concrete));
+                    writer.String(archive.c_str(), static_cast<rapidjson::SizeType>(archive.size()));
+                }
+                writer.EndArray();
+            }
         }
         writer.Key("preservationChecked"); writer.Bool(!entry.resources.entries.empty());
         writer.Key("preservationPassed"); writer.Bool(!entry.resources.entries.empty() && entry.resources.ok);
@@ -1731,13 +1737,19 @@ int FolderConvert::PrepareConversion(
         if (plan.playlists) playlistTracks[target.parent_path()].push_back({ source, target });
         if (!selectRetryTarget(target)) continue;
         bool targetExisted = false, sidecarExisted = false;
-        if (!preflight(target, source, targetExisted) ||
-            (wantsSidecar && !preflight(FlacMetadata::SidecarPath(target, options.sidecarFormat), source, sidecarExisted))) {
+        if (!preflight(target, source, targetExisted)) {
             return -1;
         }
-        const auto sidecarPath = FlacMetadata::SidecarPath(target, options.sidecarFormat);
-        const bool sidecarVerified = !wantsSidecar ||
-            (sidecarExisted && FlacMetadata::Verify(source, sidecarPath, options.sidecarFormat));
+        bool sidecarVerified = true;
+        for (const auto concrete : SidecarFormats(wantsSidecar ? options.sidecarFormat : MetadataSidecarFormat::None)) {
+            const auto sidecarPath = FlacMetadata::SidecarPath(target, concrete);
+            bool existed = false;
+            if (!preflight(sidecarPath, source, existed)) {
+                return -1;
+            }
+            sidecarExisted = sidecarExisted || existed;
+            sidecarVerified = sidecarVerified && existed && FlacMetadata::Verify(source, sidecarPath, concrete);
+        }
         const auto embedded = embeddedCues.find(source);
         const fs::path embeddedCue = embedded == embeddedCues.end() ? fs::path{} : embedded->second;
         std::optional<ConversionFileSnapshot> embeddedCueSnapshot;
@@ -1775,8 +1787,10 @@ int FolderConvert::PrepareConversion(
         }
         else if (plan.update && retryItems.empty() && (targetExisted || sidecarExisted)) {
             int existing = 0;
-            const bool sidecarCurrent = sidecarVerified &&
-                (!wantsSidecar || isUpToDate(source, sidecarPath, false));
+            bool sidecarCurrent = sidecarVerified;
+            for (const auto concrete : SidecarFormats(wantsSidecar ? options.sidecarFormat : MetadataSidecarFormat::None)) {
+                sidecarCurrent = sidecarCurrent && isUpToDate(source, FlacMetadata::SidecarPath(target, concrete), false);
+            }
             if (targetExisted) {
                 existing = classifyExisting(source, target, "audio", sourceSnapshot,
                     embeddedCueSnapshot
@@ -2722,13 +2736,14 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         if (std::string_view(record.kind) == "audio" && !record.file->segment &&
             plan.options.sidecarFormat != MetadataSidecarFormat::None &&
             FlacMetadata::AppliesTo(record.file->source, plan.options)) {
-            const auto sidecar = anchoredOutputPath(
-                FlacMetadata::SidecarPath(relativeTarget, plan.options.sidecarFormat), plan.output);
-            if (!FlacMetadata::Verify(record.file->source, sidecar, plan.options.sidecarFormat)) {
-                record.resources.ok = false;
-                record.resources.entries.push_back({ PreservationAudit::Status::MissingOrChanged,
-                    "metadata-archive", "installed archive", "Final installed archive verification failed.", true });
-                return finish("PRESERVATION");
+            for (const auto concrete : SidecarFormats(plan.options.sidecarFormat)) {
+                const auto sidecar = anchoredOutputPath(FlacMetadata::SidecarPath(relativeTarget, concrete), plan.output);
+                if (!FlacMetadata::Verify(record.file->source, sidecar, concrete)) {
+                    record.resources.ok = false;
+                    record.resources.entries.push_back({ PreservationAudit::Status::MissingOrChanged,
+                        "metadata-archive", "installed archive", "Final installed archive verification failed.", true });
+                    return finish("PRESERVATION");
+                }
             }
         }
         finalization.Advance();
