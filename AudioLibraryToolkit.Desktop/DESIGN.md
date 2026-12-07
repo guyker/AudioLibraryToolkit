@@ -70,6 +70,12 @@ field on one line when space permits, wrap on narrower windows, and show a label
 Long source lists scroll within the workbench, not the outer document; the Save action remains reachable.
 Removing a row changes configuration only.
 **Restore defaults** confirms and resets only the current Settings page's draft; it never saves automatically.
+Operation forms reuse the keyboard-focusable "?" help used by Settings. Help explains the purpose, useful
+scenarios, processing cost and output/source consequences of non-obvious choices; it is supplemental to visible
+safety warnings, not a substitute. Controls reference their explanations with `aria-describedby`; help buttons
+sit outside field labels so opening help cannot toggle a checkbox. Hover, focus or click opens help, and Escape
+dismisses it without moving focus. Catalog help distinguishes incremental record reuse from forcing a fresh
+read, and distinguishes mandatory SQLite publication, optional catalog JSON and original FLAC metadata archives.
 Backend pages read the selected executable's built-in defaults using the public missing-config read contract with a
 unique nonexistent system-temp path; neither the real configuration nor the query file is created or changed.
 Other pages' unsaved edits are retained. Library & paths clears the output root and all source entries, without

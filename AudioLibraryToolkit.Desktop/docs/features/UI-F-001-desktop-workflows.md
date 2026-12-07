@@ -3,6 +3,11 @@
 Status: experimental
 
 ## Behaviour
+Contextual "?" help across Convert audio, Catalog library, Find duplicates, Repair metadata and Settings
+explains when to use non-obvious options, their cost and whether they affect outputs or saved preferences.
+Help opens on hover, keyboard focus or click; Escape dismisses it without changing focus or field values.
+**Read every file again** explains normal incremental reuse, stale-data scenarios and the extra work of a full
+re-read. Output help distinguishes the catalog database, catalog JSON, FLAC archives and conversion sidecars.
 Forms expose conversion, scan, duplicate review, database import and repair through a separately selected executable.
 First-run Settings supports bounded executable discovery and choosing whether to load an existing backend
 configuration or create an editable configuration from the backend's shipped template/defaults. Desktop connection preferences remain separate from the backend's

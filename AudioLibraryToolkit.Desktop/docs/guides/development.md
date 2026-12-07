@@ -49,6 +49,10 @@ grouped format patches, clearing encoder options and configured operation defaul
 checks compact wide/narrow row geometry, visible source switches, private multi-source Convert/Scan checkboxes,
 empty-selection blocking, batch preview/confirmation, asynchronous estimate refresh/stale results, and confirmed
 page-scoped draft restoration, including cancellation/errors and explicit-save rules.
+`npm run test:tooltips-ui --workspace @audio-library/desktop` uses the same generated-settings bridge to
+exercise contextual help across operation panels and Settings at wide and narrow widths. It checks simulated
+hover/focus/click and Escape, viewport placement, control/description associations, and that help neither
+toggles options nor saves settings or starts an operation.
 `npm run test:duplicate-scale --workspace @audio-library/desktop` checks the same review with generated reports of
 25, 100, 300 and 500 groups (2-4 editions per group, 11 tracks per edition, full tag/scan evidence). The benchmark
 uses the real background reader, IPC/context bridge and built renderer; only the backend Find completion is mocked.

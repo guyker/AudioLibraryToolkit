@@ -36,7 +36,7 @@ export function LibraryEditor({ value, onChange }: {
               <button type="button" className="browse-button" onClick={() => void browse(index)}>Browse</button>
             </div>
           </label>
-          <label className="library-switch" title="Enable or disable this configured source">
+          <label className="library-switch" title="Controls whether this library starts checked in Convert audio and Catalog library. A disabled library can still be selected for one run. Save backend settings to keep this default.">
             <input type="checkbox" role="switch" aria-label={`Enable library ${index + 1}`}
               checked={library.isActive !== false}
               onChange={(event) => update(index, { isActive: event.target.checked })} />

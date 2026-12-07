@@ -535,16 +535,18 @@ export default function DuplicateGroups(props: Props) {
                     <HelpTip id={`${profileId}-help`} label="selection profiles"
                       text={`A profile only suggests candidates for review; it never copies, moves or deletes albums. Each copy needs separate confirmation, and originals remain unchanged. ${profile ? `This profile requires a ${profile.scoreMargin}-point score margin. ` : ""}Weak matches, unique files and incomplete evidence stay for review. Edit the rules in Settings > Duplicate selection.`} />
                   </div>
-                  <select id={profileId} value={props.activeProfileId} onChange={(event) => props.onProfileChange(event.target.value)}>
+                  <select id={profileId} aria-describedby={`${profileId}-help`} value={props.activeProfileId} onChange={(event) => props.onProfileChange(event.target.value)}>
                     {props.profiles.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select>
                 </div>
                 <div className="auto-selection-actions">
                   <button className="quiet-button compact-button" type="button"
+                    title="Recalculate suggested review selections using the chosen profile. Replacing manual choices requires confirmation. No albums are copied until you separately confirm a copy."
                     disabled={props.isRunning || !profile} onClick={props.onApplyAutoSelection}>
                     Apply profile
                   </button>
                   <button className="quiet-button compact-button" type="button"
+                    title="Uncheck automatic suggestions while preserving your manual choices. No files are changed."
                     disabled={props.isRunning || props.autoSelected.length === 0} onClick={props.onClearAutoSelection}>
                     Clear auto-selected
                   </button>
@@ -565,15 +567,19 @@ export default function DuplicateGroups(props: Props) {
                     <h3>Album matches</h3>
                     <HelpTip id={matchHelpId} label="direct matches and confidence" text={directMatchHelp} />
                   </div>
-                  <label className="field">
-                    <span>Show groups</span>
-                    <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+                  <div className="field">
+                    <div className="field-heading">
+                      <label htmlFor={`${profileId}-filter`}>Show groups</label>
+                      <HelpTip id={`${profileId}-filter-help`} label="group filters"
+                        text="Needs review shows groups the profile could not decide automatically. Auto-decided shows groups with suggestions; Changed by me shows manual selection edits. Filtering only hides groups: selections remain, and Copy across groups includes hidden selections." />
+                    </div>
+                    <select id={`${profileId}-filter`} aria-describedby={`${profileId}-filter-help`} value={filter} onChange={(event) => setFilter(event.target.value)}>
                       <option value="all">All groups</option>
                       <option value="needs-review">Needs review</option>
                       <option value="auto-decided">Auto-decided</option>
                       <option value="changed-by-me">Changed by me</option>
                     </select>
-                  </label>
+                  </div>
                 </div>
                 <div className="duplicate-groups">
                   {props.report.groups.map((group, index) => (

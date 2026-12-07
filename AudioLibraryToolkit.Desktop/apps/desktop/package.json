@@ -16,6 +16,7 @@
     "test:duplicate-ui": "electron test/duplicate-selection-smoke.mjs",
     "test:duplicate-worker-ui": "node test/duplicate-worker-ui-integration.mjs",
     "test:configuration-ui": "electron test/configuration-ui-smoke.mjs",
+    "test:tooltips-ui": "electron test/configuration-ui-smoke.mjs --tooltips-only",
     "test:pause-ui": "node test/pause-resume-ui-integration.mjs",
     "test:duplicate-scale": "node test/run-duplicate-scale.mjs --check",
     "package:dir": "electron-builder --dir",

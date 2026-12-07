@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow } from "electron";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
-function installBridge(profiles, repeatedSources = false) {
+function installBridge(profiles, repeatedSources = false, tooltipFixture = false) {
   let operationResult;
   let operationEvent;
   const flacSettings = (extraEncoderOptions) => ({
@@ -36,6 +36,7 @@ function installBridge(profiles, repeatedSources = false) {
   } };
   if (repeatedSources)
     snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First";
+  if (tooltipFixture) snapshot.configuration.Scan.Incremental = true;
   const copy = () => structuredClone(snapshot);
   const merge = (target, patch) => {
     for (const [key, value] of Object.entries(patch)) {
@@ -63,6 +64,11 @@ function installBridge(profiles, repeatedSources = false) {
   };
   window.audioLibrary = {
     getSettings: async () => structuredClone(window.desktopSettings),
+    listCatalogCollections: async () => ({ supported: tooltipFixture, collections: tooltipFixture ? [{
+      libraryId: "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", name: "First",
+      sourcePath: "C:\\fixture\\First", catalogPath: "C:\\generated-output\\catalog.sqlite",
+      status: "ready", contentKey: "fixture:1", albumCount: 12, trackCount: 120,
+    }] : [] }),
     saveSettings: async (settings) => {
       window.desktopSettings = structuredClone(settings);
       return structuredClone(settings);
@@ -694,16 +700,128 @@ async function exerciseFlacSession() {
     editedBadge, invalidMessage, blockedWhileInvalid, editedParameters, runPrompt, runParameters, lossyParameters,
     keptWhenReturning, restoredValues, restoredParameters, saves: window.saveCount };
 }
+
+async function exerciseTooltips() {
+  const until = async (probe, detail = "") => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Tooltip UI timed out: ${detail}; focus=${document.activeElement?.outerHTML}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const check = (condition, message) => { if (!condition) throw Error(message); };
+  const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+  const helpButton = (label) => [...document.querySelectorAll(".help-button")]
+    .find((item) => item.getAttribute("aria-label") === `About ${label}`);
+  const visit = async (name, label) => {
+    button(name).click();
+    await until(() => helpButton(label));
+  };
+  const readHelp = async (label) => {
+    const trigger = helpButton(label);
+    check(trigger, `Missing help: ${label}`);
+    check(!trigger.closest("label"), `Help button must not toggle a field: ${label}`);
+    trigger.scrollIntoView({ block: "center" });
+    trigger.focus();
+    trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    const bubble = document.getElementById(trigger.getAttribute("aria-describedby"));
+    await until(() => !bubble.hidden, `${label}: focus opens ${bubble.outerHTML}`);
+    check(bubble.getAttribute("role") === "tooltip", "Help must identify itself as a tooltip");
+    const rect = bubble.getBoundingClientRect();
+    check(rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight,
+      `Tooltip outside viewport: ${label}: ${JSON.stringify(rect.toJSON())}`);
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await until(() => bubble.hidden);
+    check(document.activeElement === trigger, "Escape should retain focus");
+    trigger.click();
+    await until(() => !bubble.hidden);
+    const text = bubble.textContent;
+    trigger.blur();
+    trigger.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: document.body }));
+    await until(() => bubble.hidden);
+    trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    await until(() => !bubble.hidden);
+    trigger.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body }));
+    await until(() => bubble.hidden);
+    return text;
+  };
+  const selectsHaveHelp = () => {
+    for (const select of document.querySelectorAll(".operation-form select")) {
+      check(select.labels.length > 0, "Select is missing an associated label");
+      check(document.getElementById(select.getAttribute("aria-describedby")), "Select is missing contextual help");
+    }
+  };
+  await until(() => document.querySelector(".run-source-list input:checked"));
+  const output = {};
+  output.convert = await readHelp("Existing output files");
+  selectsHaveHelp();
+  const target = [...document.querySelectorAll(".operation-form select")]
+    .find((select) => [...select.options].some((option) => option.value === "mp3"));
+  target.value = "mp3";
+  target.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => helpButton("LAME VBR quality"));
+  selectsHaveHelp();
+  output.sidecar = await readHelp("Metadata sidecars");
+  await visit("Catalog library", "Read every file again");
+  const rescan = [...document.querySelectorAll(".check-field")]
+    .find((label) => label.textContent === "Read every file again").querySelector("input");
+  const before = rescan.checked;
+  output.rescan = await readHelp("Read every file again");
+  check(rescan.checked === before, "Reading help changed the full-rescan option");
+  check(rescan.getAttribute("aria-describedby") === helpButton("Read every file again").getAttribute("aria-describedby"),
+    "Checkbox and help trigger must describe the same behavior");
+  output.database = await readHelp("Catalog database (required for Find duplicates)");
+  output.archive = await readHelp("Original FLAC metadata archive");
+  selectsHaveHelp();
+  await visit("Find duplicates", "preprocessed collections");
+  output.collections = await readHelp("preprocessed collections");
+  output.filter = await readHelp("collection availability");
+  await visit("Repair metadata", "Dry run only (write no repair output)");
+  output.repair = await readHelp("Dry run only (write no repair output)");
+  selectsHaveHelp();
+  document.querySelector(".settings-link").click();
+  await until(() => button("Duplicate selection"));
+  button("Duplicate selection").click();
+  await until(() => helpButton("Protected library roots (one path per line)"));
+  output.protected = await readHelp("Protected library roots (one path per line)");
+  button("Scanning").click();
+  await until(() => document.getElementById("config-ScanTier"));
+  output.incremental = await readHelp("Incremental");
+  const ids = [...document.querySelectorAll("[id]")].map((element) => element.id);
+  check(new Set(ids).size === ids.length, "Duplicate help/control IDs");
+  check(window.saveCount === 0 && window.operations.length === 0, "Help must not save settings or start work");
+  return output;
+}
+
 app.whenReady().then(async () => {
   const directory = mkdtempSync(join(tmpdir(), "configuration-ui-"));
   const preload = join(directory, "fixture.cjs");
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
-    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false, process.argv.includes("--tooltips-only")])}
   });`);
   process.on("exit", () => { unlinkSync(preload); rmdirSync(directory); });
   const window = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "configuration-smoke", backgroundThrottling: false } });
   await window.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  if (process.argv.includes("--tooltips-only")) {
+    for (const width of [1360, 760]) {
+      window.setContentSize(width, 900);
+      if (width === 760) await window.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+      const help = await window.webContents.executeJavaScript(`(${exerciseTooltips})()`);
+      assert.match(help.rescan, /unchanged files/);
+      assert.match(help.rescan, /suspect stale data/);
+      assert.match(help.rescan, /takes longer/);
+      assert.match(help.database, /not the optional JSON/);
+      assert.match(help.archive, /does not back up audio samples/);
+      assert.match(help.filter, /keeps checked collections selected/);
+      assert.match(help.repair, /Reports or logs may still be written/);
+    }
+    console.log("Workflow tooltips: keyboard, click, hover, Escape, viewport, labels and no side effects passed at 1360px and 760px.");
+    clearTimeout(timeout);
+    app.exit(0);
+    return;
+  }
   await window.webContents.executeJavaScript(`(async () => {
     const start = performance.now();
     while (!document.querySelector(".configured-source-field")) {

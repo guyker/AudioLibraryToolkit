@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ComponentProps } from "react";
 import type {
   TagIssueAction,
   TagIssueKind,
@@ -132,16 +133,19 @@ const operationInfo: Record<WorkflowOperation, { title: string; description: str
 const tagIssueFields: {
   key: TagIssueKind;
   label: string;
+  help: string;
   choices: { value: TagIssueAction; label: string }[];
 }[] = [
   {
     key: "emptyValues",
     label: "Empty tag values",
+    help: "Empty tags contain a name but no usable value. Dropping them keeps output tags cleaner without removing non-empty values.",
     choices: [{ value: "apply", label: "Drop empty values" }],
   },
   {
     key: "numericGenre",
     label: "Numeric genres",
+    help: "Some sources store an ID3 genre number instead of a name. Convert it for players that display numbers literally, or keep it if your tagging workflow relies on the numeric form.",
     choices: [
       { value: "apply", label: "Convert ID3 genre numbers to names" },
       { value: "alternative", label: "Keep numbers as written" },
@@ -150,6 +154,7 @@ const tagIssueFields: {
   {
     key: "embeddedNul",
     label: "Values containing NUL characters",
+    help: "A NUL is an invisible separator some tag formats use for multiple values. Split preserves separate values; replacing with '; ' produces one readable value for players with limited multi-value support.",
     choices: [
       { value: "apply", label: "Split into separate values" },
       { value: "alternative", label: "Replace NUL with \"; \"" },
@@ -158,11 +163,13 @@ const tagIssueFields: {
   {
     key: "flacOnlyBlocks",
     label: "FLAC-only metadata blocks",
+    help: "Some FLAC metadata blocks have no equivalent in the chosen output format. Leaving them out affects the converted output only. Use metadata sidecars to retain the original FLAC metadata separately.",
     choices: [{ value: "apply", label: "Leave out of the output (source unchanged)" }],
   },
   {
     key: "replayGain",
     label: "ReplayGain/R128 tags",
+    help: "Existing loudness tags may influence playback volume in compatible players. Keep them to retain that behavior, or remove them from output if you do not want those stored adjustments.",
     choices: [
       { value: "apply", label: "Keep the tags" },
       { value: "alternative", label: "Remove the tags from the output" },
@@ -196,10 +203,14 @@ type ConvertTarget = "flac" | "mp3" | "opus" | "aac";
 const targetNames: Record<ConvertTarget, string> = { flac: "FLAC", mp3: "MP3", opus: "Opus", aac: "AAC" };
 
 const catalogOptionalGroups = [
-  { key: "rawTags", label: "Raw tags", detail: "Retain source-scoped tag values and frames." },
-  { key: "findings", label: "Findings", detail: "Run tag validation and album consistency checks." },
-  { key: "integrity", label: "Integrity", detail: "Decode audio and record file/PCM integrity evidence." },
-  { key: "signal", label: "Signal analysis", detail: "Measure signal characteristics; requires integrity." },
+  { key: "rawTags", label: "Raw tags", detail: "Retain source-scoped tag values and frames.",
+    help: "Keep format-specific tag entries for detailed inspection, in addition to the normalized tags always used by the catalog. These are decoded values, not a byte-exact archive. Turn off if you only need the standard catalog fields." },
+  { key: "findings", label: "Findings", detail: "Run tag validation and album consistency checks.",
+    help: "Record issues such as missing or inconsistent tags for later review. This inspects and reports only; it does not repair files. Turn off if you do not need these diagnostics." },
+  { key: "integrity", label: "Integrity", detail: "Decode audio and record file/PCM integrity evidence.",
+    help: "Decode audio to check for corruption and store integrity evidence. Useful after suspected damage, but much slower than reading tags. Turning it off also turns off signal analysis, which needs decoded audio." },
+  { key: "signal", label: "Signal analysis", detail: "Measure signal characteristics; requires integrity.",
+    help: "Measure audio characteristics beyond tags and technical properties. Use when you need signal measurements rather than just a catalog. Turning this on also enables integrity decoding and increases processing time." },
 ] as const;
 
 function catalogGroupDefaults(tier: string): Record<(typeof catalogOptionalGroups)[number]["key"], boolean> {
@@ -1904,7 +1915,8 @@ export function App() {
             </button>
           )}
           {isRunning && (
-            <button className="quiet-button danger-text" onClick={() => void cancelOperation()} type="button">
+            <button className="quiet-button danger-text" onClick={() => void cancelOperation()} type="button"
+              title="Request cancellation of the active worker. Completed outputs remain; later sources are not started. Use Pause instead when you want to resume saved progress.">
               Stop worker
             </button>
           )}
@@ -1985,6 +1997,7 @@ export function App() {
                     )}
                     {work.status !== "running" && (
                       <button className="quiet-button compact-button danger-text" type="button"
+                        title="Remove this saved job from Unfinished work. This does not undo completed outputs or delete source audio."
                         disabled={!!activeRequest} onClick={() => void dismissUnfinishedWork(work)}>
                         Dismiss
                       </button>
@@ -2138,16 +2151,15 @@ export function App() {
               </div>
             ) : configurationTab === "Library work" ? (
               <div className="configuration-panel" role="tabpanel">
-                <label className="field">
-                  <span>Pause policy <HelpTip id="pause-policy-help" label="Pause policy" text="Pause saves progress after the current album or track. With parallel workers, tracks already running finish before pausing. Applies to conversion, catalog scans, repairs and resumed runs; it never terminates an active encoder." /></span>
-                  <select aria-label="Pause policy" value={settingsDraft.pauseScope ?? "album"}
+                <SelectField label="Pause policy"
+                  help="Choose the boundary used by the Pause button: finish the current album for fewer interruptions, or the current track to pause sooner. With parallel workers, already-running tracks finish first. Saved by the desktop for new and resumed conversion, catalog and repair runs; it never terminates an active encoder."
+                  aria-label="Pause policy" value={settingsDraft.pauseScope ?? "album"}
                     onChange={(event) => setSettingsDraft((current) => ({
                       ...current, pauseScope: event.target.value === "item" ? "item" : "album",
                     }))}>
                     <option value="album">After the current album</option>
                     <option value="item">After the current track</option>
-                  </select>
-                </label>
+                </SelectField>
                 <p className="configuration-note">
                   One Pause button uses this policy. Already running tracks finish safely; completed work is kept.
                   The policy is saved by the desktop and applies to newly started or resumed operations.
@@ -2169,54 +2181,54 @@ export function App() {
                 </div>
                 {duplicateSelectionProfiles ? (
                   <>
-                    <label className="field duplicate-profile-editor">
-                      <span>Profile to edit</span>
-                      <select value={editingDuplicateProfileId}
+                    <SelectField label="Profile to edit" fieldClassName="duplicate-profile-editor"
+                      help="Choose the suggestion profile whose rules you want to edit. Save to keep your changes, then use Apply profile in duplicate results to update suggestions; editing never copies albums."
+                      value={editingDuplicateProfileId}
                         onChange={(event) => setEditingDuplicateProfileId(event.target.value)}>
                         {duplicateSelectionProfiles.profiles.map((profile) =>
                           <option value={profile.id} key={profile.id}>{profile.name}</option>)}
-                      </select>
-                    </label>
+                    </SelectField>
                     {duplicateSelectionProfiles.profiles.find((profile) =>
                       profile.id === editingDuplicateProfileId) && (() => {
                       const profile = duplicateSelectionProfiles.profiles.find((item) =>
                         item.id === editingDuplicateProfileId)!;
                       return (
                         <div className="field-grid">
-                          <label className="field">
-                            <span>Format preference</span>
-                            <select value={profile.formatPreference}
+                          <SelectField label="Format preference"
+                            help="Influences which matching edition is favored for keeping, not which audio formats are searched. Lossless favors archival quality; MP3 favors portable copies. Suggestions still require sufficient matching evidence."
+                            value={profile.formatPreference}
                               onChange={(event) => updateDuplicateProfile("formatPreference",
                                 event.target.value as DuplicateSelectionProfile["formatPreference"])}>
                               <option value="lossless">Prefer lossless</option>
                               <option value="mp3">Prefer MP3 (portable)</option>
                               <option value="neutral">No format preference</option>
-                            </select>
-                          </label>
-                          <label className="field">
-                            <span>Minimum match confidence</span>
-                            <select value={profile.confidenceFloor}
+                          </SelectField>
+                          <SelectField label="Minimum match confidence"
+                            help="Only matches at this confidence or higher can receive automatic selections. Exact only is more conservative and leaves more groups for manual review; it does not remove groups from the report."
+                            value={profile.confidenceFloor}
                               onChange={(event) => updateDuplicateProfile("confidenceFloor",
                                 event.target.value as DuplicateSelectionProfile["confidenceFloor"])}>
                               <option value="strong">Strong or exact</option>
                               <option value="exact">Exact only</option>
-                            </select>
-                          </label>
-                          <label className="field">
-                            <span>Minimum score difference (1–30)</span>
-                            <input type="number" min={1} max={30} step={1} value={profile.scoreMargin}
+                          </SelectField>
+                          <div className="field">
+                            <FieldHeading id="profile-margin" htmlFor="profile-margin" label="Minimum score difference (1–30)"
+                              help="How far apart the album scores must be before suggesting a review copy. Increase this to leave close decisions for manual review. Scores express this profile's preferences, not match confidence." />
+                            <input id="profile-margin" aria-describedby="profile-margin-help" type="number" min={1} max={30} step={1} value={profile.scoreMargin}
                               onChange={(event) => updateDuplicateProfile("scoreMargin",
                                 Math.max(1, Math.min(30, Number(event.target.value) || 1)))} />
-                          </label>
+                          </div>
                           <CheckField label="Prefer albums with an external cover file"
+                            help="Give additional preference to an album with a separate artwork file, such as cover.jpg. This affects suggestions only; unique or unverified companion files can still require manual review."
                             checked={profile.preferExternalArtwork}
                             onChange={(value) => updateDuplicateProfile("preferExternalArtwork", value)} />
-                          <label className="field field-wide">
-                            <span>Protected library roots (one path per line)</span>
-                            <textarea rows={4} value={profile.protectedRoots.join("\n")}
+                          <div className="field field-wide">
+                            <FieldHeading id="profile-protected" htmlFor="profile-protected" label="Protected library roots (one path per line)"
+                              help="Albums under these folders are not automatically selected for review copies. Use this to protect a preferred collection from suggestions. You can still select them manually; no source files are deleted in either case." />
+                            <textarea id="profile-protected" aria-describedby="profile-protected-help" rows={4} value={profile.protectedRoots.join("\n")}
                               onChange={(event) => updateDuplicateProfile("protectedRoots",
                                 event.target.value.split(/\r?\n/).map((root) => root.trim()).filter(Boolean))} />
-                          </label>
+                          </div>
                         </div>
                       );
                     })()}
@@ -2368,7 +2380,8 @@ export function App() {
                 <div className="configured-source-field">
                   {usesConfiguredSources ? (
                     <fieldset className="run-source-list" aria-describedby="run-source-help" disabled={isRunning}>
-                      <legend>Sources for this run</legend>
+                      <legend>Sources for this run <HelpTip id="sources-help" label="sources for this run"
+                        text="Choose which configured libraries to process now. Initial checks follow Settings, but changes here are session-only. Multiple sources run in order; a failure normally stops the remaining batch, with completed outputs kept. Add or permanently enable libraries in Settings > Library & paths." /></legend>
                       <p id="run-source-help">Selected sources run one at a time. Checkboxes apply only to this session and never change Settings.</p>
                       {sourceRows.map(({ library, key }) => {
                         const unavailable = !library.mediaPath?.trim();
@@ -2402,9 +2415,8 @@ export function App() {
                       </p>}
                     </fieldset>
                   ) : (
-                  <label className="field">
-                    <span>Configured source libraries</span>
-                    <select aria-label="Configured source libraries"
+                  <SelectField label="Configured source libraries"
+                    help="Fill the source path from a saved library, or choose a folder below for this repair run. Choosing a source here does not edit the saved library list."
                       value={sourceLibraries.some((library) => library.mediaPath === inputPath) ? inputPath : ""}
                       onChange={(event) => setAudioInputPath(event.target.value)}>
                       <option value="">Choose a configured source, or browse below</option>
@@ -2413,8 +2425,7 @@ export function App() {
                           {libraryLabel(library)}
                         </option>
                       ))}
-                    </select>
-                  </label>
+                  </SelectField>
                   )}
                   {usesConfiguredSources && (
                     <>
@@ -2431,7 +2442,8 @@ export function App() {
                 <div className="configured-source-field">
                   <fieldset className="run-source-list catalog-picker" aria-describedby="catalog-picker-help"
                     disabled={catalogInventoryBlocked}>
-                    <legend>Preprocessed collections</legend>
+                    <legend>Preprocessed collections <HelpTip id="collections-help" label="preprocessed collections"
+                      text="These are libraries already published by Catalog library. Ready means the saved catalog can be searched, not that the app has just reread the source audio. If files changed since cataloging, update Catalog library first. Select collections, then explicitly start Find duplicates." /></legend>
                     <p id="catalog-picker-help">
                       Select the collections, then start the search from the status panel above.
                       Changing checkboxes does not start or cancel a search. Only ready collections can be selected;
@@ -2449,6 +2461,8 @@ export function App() {
                               {filter.label} <span>({filter.count.toLocaleString()})</span>
                             </button>
                           ))}
+                          <HelpTip id="collection-filter-help" label="collection availability"
+                            text="Ready only shows searchable catalogs. Not ready reveals collections that need attention and their reasons. All collections shows both. Filtering changes visibility immediately, keeps checked collections selected, and never starts a search." />
                         </div>
                         <p className="catalog-filter-summary" role="status">
                           Showing {visibleCatalogs.length.toLocaleString()} of {catalogInventory.length.toLocaleString()} collections.
@@ -2502,6 +2516,7 @@ export function App() {
               )}
               {!usesConfiguredSources && !usesCatalogInput && <PathField
                 label="Source library"
+                help="Folder containing the audio to inspect or repair. The source stays read-only: repaired files go to the output tree, never back into this folder."
                 value={inputPath}
                 placeholder="Path to the audio library"
                 onChange={setAudioInputPath}
@@ -2511,6 +2526,7 @@ export function App() {
               {selectedOperation !== "duplicates" && (
                 <PathField
                   label="Output root"
+                  help="Base folder for this run's generated files, including converted or repaired audio and catalog exports. Choose a location outside every source library. Changing it here does not change Settings or move previous outputs."
                   value={outputDirectory}
                   placeholder="Defaults to the output root in backend config"
                   onChange={setOutputDirectory}
@@ -2521,99 +2537,88 @@ export function App() {
               {selectedOperation === "convert" && (
                 <div className="field-grid">
                   {presets.length > 0 && (
-                    <label className="field">
-                      <span>Preset</span>
-                      <select value={conversionPreset} onChange={(event) => chooseConversionPreset(event.target.value)}>
+                    <SelectField label="Preset"
+                      help="Fill the output format and conversion options from a saved preset. Unspecified options return to saved settings. You can adjust them afterwards; the preset itself is not changed."
+                      value={conversionPreset} onChange={(event) => chooseConversionPreset(event.target.value)}>
                         <option value="">Custom</option>
                         {presets.map((preset) => <option value={preset.name} key={preset.name}>{preset.name} ({describePreset(preset)})</option>)}
-                      </select>
-                    </label>
+                    </SelectField>
                   )}
-                  <label className="field">
-                    <span>Output format</span>
-                    <select value={String(options.target)} onChange={(event) => setOption("target", event.target.value)}>
+                  <SelectField label="Output format"
+                    help="FLAC is lossless; MP3, Opus and AAC trade some audio information for smaller files. Converting a lossy source to FLAC cannot restore lost detail. The source files are kept unchanged."
+                    value={String(options.target)} onChange={(event) => setOption("target", event.target.value)}>
                       <option value="flac">FLAC</option><option value="mp3">MP3</option>
                       <option value="opus">Opus</option><option value="aac">AAC (.m4a)</option>
-                    </select>
-                  </label>
+                  </SelectField>
                   {options.target === "mp3" && (
-                    <label className="field">
-                      <span>LAME VBR quality</span>
-                      <select value={String(options.mp3Quality)} onChange={(event) => setOption("mp3Quality", Number(event.target.value))}>
+                    <SelectField label="LAME VBR quality"
+                      help="Controls MP3 variable-bitrate quality: 0 is highest quality and usually largest; 9 is smallest and lowest quality. This is not a bitrate in kbit/s and does not improve the source recording."
+                      value={String(options.mp3Quality)} onChange={(event) => setOption("mp3Quality", Number(event.target.value))}>
                         {Array.from({ length: 10 }, (_, quality) => <option value={quality} key={quality}>{quality}{quality === 0 ? " · highest" : ""}</option>)}
-                      </select>
-                    </label>
+                    </SelectField>
                   )}
                   {(options.target === "opus" || options.target === "aac") && (
-                    <label className="field">
-                      <span>Bitrate (kbit/s)</span>
-                      <select
+                    <SelectField label="Bitrate (kbit/s)"
+                      help="Target amount of audio data per second for Opus or AAC. Higher values usually preserve more detail but produce larger files. This choice applies only to this run."
                         value={String(options.target === "opus" ? options.opusBitrate : options.aacBitrate)}
                         onChange={(event) => setOption(options.target === "opus" ? "opusBitrate" : "aacBitrate", Number(event.target.value))}>
                         {Array.from(new Set([...(options.target === "opus" ? [64, 96, 128, 160, 192, 256] : [128, 160, 192, 256, 320]),
                           Number(options.target === "opus" ? options.opusBitrate : options.aacBitrate)])).sort((a, b) => a - b)
                           .map((rate) => <option value={rate} key={rate}>{rate}</option>)}
-                      </select>
-                    </label>
+                    </SelectField>
                   )}
                   {isLossyTarget(options.target) && (
-                    <label className="field">
-                      <span>Lossy sources (AAC, MP3, Ogg…)</span>
-                      <select value={String(options.lossySources)} onChange={(event) => setOption("lossySources", event.target.value)}>
+                    <SelectField label="Lossy sources (AAC, MP3, Ogg…)" help={configurationFields.LossySources.help}
+                      value={String(options.lossySources)} onChange={(event) => setOption("lossySources", event.target.value)}>
                         <option value="skip">Skip</option>
                         <option value="copy">Copy unchanged</option>
                         <option value="transcode">Transcode ({targetNames[options.target as ConvertTarget]} files are copied)</option>
-                      </select>
-                    </label>
+                    </SelectField>
                   )}
                   {isLossyTarget(options.target) && (
-                    <label className="field">
-                      <span>ReplayGain</span>
-                      <select value={String(options.replayGain)} onChange={(event) => setOption("replayGain", event.target.value)}>
+                    <SelectField label="ReplayGain" help={configurationFields.ReplayGain.help}
+                      value={String(options.replayGain)} onChange={(event) => setOption("replayGain", event.target.value)}>
                         <option value="off">Off (copy source tags)</option>
                         <option value="track">Track gain</option>
                         <option value="album">Track and album gain</option>
-                      </select>
-                    </label>
+                    </SelectField>
                   )}
                   {options.target === "mp3" && (
-                    <label className="field">
-                      <span>Embedded artwork</span>
-                      <select value={String(options.maxArtworkSize)} onChange={(event) => setOption("maxArtworkSize", Number(event.target.value))}>
+                    <SelectField label="Embedded artwork"
+                      help="Limit the dimensions of artwork embedded in output MP3 files to reduce file size and improve player compatibility. Keep original size avoids resizing. Source artwork is not changed."
+                      value={String(options.maxArtworkSize)} onChange={(event) => setOption("maxArtworkSize", Number(event.target.value))}>
                         {Array.from(new Set([0, 500, 800, 1000, 1200, 1500, Number(options.maxArtworkSize)])).sort((a, b) => a - b)
                           .map((size) => <option value={size} key={size}>{size === 0 ? "Keep original size" : `Resize to fit ${size} px`}</option>)}
-                      </select>
-                    </label>
+                    </SelectField>
                   )}
-                  {isLossyTarget(options.target) && <CheckField label="Split single-file albums by their cue sheet" checked={options.splitCueSheets === true} onChange={(value) => setOption("splitCueSheets", value)} />}
-                  {isLossyTarget(options.target) && <CheckField label="Allow multichannel downmix to stereo" checked={options.downmixToStereo === true} onChange={(value) => setOption("downmixToStereo", value)} />}
-                  <label className="field">
-                    <span>Existing output files</span>
-                    <select value={String(options.existingOutput)} onChange={(event) => setOption("existingOutput", event.target.value)}>
+                  {isLossyTarget(options.target) && <CheckField label="Split single-file albums by their cue sheet" help={configurationFields.SplitCueSheets.help} checked={options.splitCueSheets === true} onChange={(value) => setOption("splitCueSheets", value)} />}
+                  {isLossyTarget(options.target) && <CheckField label="Allow multichannel downmix to stereo"
+                    help="Allow surround or other multichannel sources to be mixed into two-channel output. Use for stereo-only players; the output loses channel separation. Without permission, unsupported multichannel conversion stops rather than silently downmixing."
+                    checked={options.downmixToStereo === true} onChange={(value) => setOption("downmixToStereo", value)} />}
+                  <SelectField label="Existing output files"
+                    help="Stop refuses conflicting destinations before writing. Update keeps up-to-date outputs and converts new or changed files. Replace all permits replacing planned outputs; use it to regenerate files with different settings. None of these modes changes source audio."
+                    value={String(options.existingOutput)} onChange={(event) => setOption("existingOutput", event.target.value)}>
                       <option value="stop">Stop before writing</option>
                       <option value="update">Update - keep current files, convert new and changed</option>
                       <option value="replace">Replace all</option>
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span>Parallel jobs</span>
-                    <select value={String(options.convertJobs)} onChange={(event) => setOption("convertJobs", Number(event.target.value))}>
+                  </SelectField>
+                  <SelectField label="Parallel jobs" help={configurationFields.ParallelJobs.help}
+                    value={String(options.convertJobs)} onChange={(event) => setOption("convertJobs", Number(event.target.value))}>
                       <option value={0}>Automatic</option>
                       {[...new Set([1, 2, 4, 8, 16, Number(options.convertJobs)])].filter((jobs) => jobs > 0)
                         .sort((a, b) => a - b).map((jobs) => <option value={jobs} key={jobs}>{jobs}</option>)}
-                    </select>
-                  </label>
-                  <CheckField label="Continue after a failed file" checked={options.continueOnError === true} onChange={(value) => setOption("continueOnError", value)} />
-                  <CheckField label="Write a playlist (.m3u8) in each album folder" checked={options.playlists === true} onChange={(value) => setOption("playlists", value)} />
+                  </SelectField>
+                  <CheckField label="Continue after a failed file" help={configurationFields.ContinueOnError.help} checked={options.continueOnError === true} onChange={(value) => setOption("continueOnError", value)} />
+                  <CheckField label="Write a playlist (.m3u8) in each album folder" help={configurationFields.Playlists.help} checked={options.playlists === true} onChange={(value) => setOption("playlists", value)} />
                   {(() => {
                     const sidecar = sidecarChoices(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? ""));
                     return (
                       <div className="field">
                         <FieldHeading id="convert-sidecar" htmlFor="convert-sidecar-select" label="Metadata sidecars"
-                          help={"A sidecar file next to each output keeps the original FLAC metadata of files converted from FLAC sources. " +
-                            "This choice applies to this run only; Settings are not changed." +
+                          help={"For FLAC sources, save the original FLAC metadata next to the converted output. Binary is an exact archive; JSON is readable and also contains the exact archive; Both writes the two. " +
+                            "Use sidecars to preserve metadata the output format cannot carry. None writes no sidecars and can cause conversion to stop if metadata would otherwise be lost. This run only; Settings are not changed." +
                             (sidecar.configured?.policy === "required" ? " Settings require sidecars for this format, so they cannot be turned off here." : "")} />
-                        <select id="convert-sidecar-select" value={sidecar.value} disabled={!sidecar.configured}
+                        <select id="convert-sidecar-select" aria-describedby="convert-sidecar-help" value={sidecar.value} disabled={!sidecar.configured}
                           onChange={(event) => setOption("metadataSidecar", event.target.value)}>
                           {sidecar.options.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
                         </select>
@@ -2642,9 +2647,8 @@ export function App() {
                   </div>
                   <div className="field-grid">
                     {tagIssueFields.map((field) => (
-                      <label className="field" key={field.key}>
-                        <span>{field.label}</span>
-                        <select
+                      <SelectField key={field.key} label={field.label}
+                        help={`${field.help} Changes apply to output only. Skip excludes affected files; Stop cancels conversion. Leave unresolved uses the saved automatic policy, or stops for a decision if that policy requires one.`}
                           value={tagIssueResolutions[field.key] ?? ""}
                           onChange={(event) => {
                             const value = event.target.value as TagIssueAction | "";
@@ -2662,8 +2666,7 @@ export function App() {
                           ))}
                           <option value="skipFiles">Skip affected files</option>
                           <option value="stop">Stop without converting</option>
-                        </select>
-                      </label>
+                      </SelectField>
                     ))}
                   </div>
                 </section>
@@ -2671,37 +2674,42 @@ export function App() {
               {selectedOperation === "catalog" && (
                 <>
                 <div className="field-grid">
-                  <label className="field">
-                    <span>Extraction profile</span>
-                    <select value={String(options.tier)} onChange={(event) => setOption("tier", event.target.value)}>
+                  <SelectField label="Extraction profile"
+                    help="Standard reads tags and audio properties for cataloging and duplicate matching. Verify also decodes audio to look for corruption. Analyze adds signal measurements. Both take longer than Standard. Unchanged files may reuse previous results; enable Read every file again to recheck them now, for example after suspected damage."
+                    value={String(options.tier)} onChange={(event) => setOption("tier", event.target.value)}>
                       <option value="catalog">Standard</option>
                       <option value="integrity">Verify</option>
                       <option value="analysis">Analyze</option>
-                    </select>
-                  </label>
-                  <CheckField label="Read every file again" checked={options.fullRescan === true} onChange={(value) => setOption("fullRescan", value)} />
+                  </SelectField>
+                  <CheckField label="Read every file again"
+                    help="Ignore reusable catalog records and extract the requested data from every file again. Normally, an incremental run reuses unchanged files when their saved data covers the requested extraction groups. Use this if you suspect stale data, files changed without a size or modification-time change, or you want a fresh check after a toolkit update. It takes longer; it does not modify source files or change the saved incremental setting."
+                    checked={options.fullRescan === true} onChange={(value) => setOption("fullRescan", value)} />
                 </div>
                 <fieldset className="catalog-outputs" disabled={isRunning}>
                   <legend>Save extracted data to</legend>
-                  <CheckField label="Catalog database (required for Find duplicates)" checked disabled onChange={() => undefined} />
-                  <CheckField label="Catalog JSON files" checked={options.exportJson === true} onChange={(value) => setOption("exportJson", value)} />
-                  <label className="field">
-                    <span>Original FLAC metadata archive</span>
-                    <select value={["binary", "json", "both"].includes(String(options.archiveFlacMetadata)) ? String(options.archiveFlacMetadata) : "none"}
+                  <CheckField label="Catalog database (required for Find duplicates)"
+                    help="Every catalog run publishes extracted album and track data to the shared SQLite catalog. Find duplicates reads this database, not the optional JSON or archive files. This required output cannot be turned off here."
+                    checked disabled onChange={() => undefined} />
+                  <CheckField label="Catalog JSON files"
+                    help="Also export the extracted catalog records as JSON for inspection or other tools. This is in addition to the database, not a replacement, and is not required by Find duplicates. These records are different from original FLAC metadata archives."
+                    checked={options.exportJson === true} onChange={(value) => setOption("exportJson", value)} />
+                  <SelectField label="Original FLAC metadata archive"
+                    help="Also save original metadata from FLAC sources in the output tree. Binary preserves a byte-exact archive; JSON provides a readable representation including the archive; Both saves both formats. Use for metadata preservation, not duplicate matching. This does not back up audio samples or change sources, and is independent of Catalog JSON files."
+                    value={["binary", "json", "both"].includes(String(options.archiveFlacMetadata)) ? String(options.archiveFlacMetadata) : "none"}
                       onChange={(event) => setOption("archiveFlacMetadata", event.target.value)}>
                       {archiveChoices(configurationSnapshot?.configuration ?? null).map((choice) => (
                         <option value={choice.value} key={choice.value}>{choice.label}</option>
                       ))}
-                    </select>
-                  </label>
+                  </SelectField>
                   <p className="field-note">Choices here apply to this run only. Change the default in Settings.</p>
                 </fieldset>
                 <details className="advanced-extraction">
                   <summary>Advanced extraction groups</summary>
                   <p>Identity, technical properties, normalized tags, and structure are always extracted for duplicate matching.</p>
                   <fieldset className="field-grid" disabled={isRunning}>
-                    {catalogOptionalGroups.map(({ key, label, detail }) => (
+                    {catalogOptionalGroups.map(({ key, label, detail, help }) => (
                       <CheckField key={key} label={`${label} — ${detail}`}
+                        help={`${help} This override applies to this run only. Use profile defaults clears the overrides without changing Settings.`}
                         checked={catalogGroupOverrides[key] ?? catalogGroupDefaults(String(options.tier))[key]}
                         onChange={(value) => setCatalogGroup(key, value)} />
                     ))}
@@ -2716,29 +2724,36 @@ export function App() {
               {selectedOperation === "duplicates" && (
                 <>
                   <PathField label="New JSON report" value={reportPath}
-                    help="Choose a new file to review the resulting groups here. Existing reports are never overwritten."
+                    help="Save this search's results to a new JSON file so the app can display the groups. The search reads existing catalog data without rescanning audio. Existing report files are never overwritten. Closing results does not delete this file."
                     placeholder="Choose a new file to review groups"
                     onChange={(value) => setOption("reportPath", value)}
                     onBrowse={() => void chooseDuplicateReportPath()} browseLabel="Choose file" />
                   <CheckField label="Open matching album folders during the search (may open many windows)"
+                    help="Open matching albums in your file manager as they are found. Usually leave this off for large searches and open individual folders from the results instead. Opening folders never copies or changes albums."
                     checked={options.openFolders === true} onChange={(value) => setOption("openFolders", value)} />
                 </>
               )}
               {selectedOperation === "repair" && (
                 <div className="field-grid">
-                  <label className="field">
-                    <span>Parallel workers</span>
-                    <select value={String(options.jobs)} onChange={(event) => setOption("jobs", Number(event.target.value))}>
+                  <SelectField label="Parallel workers"
+                    help="How many repair tasks may run at once. More workers can help on fast storage but use more CPU and disk bandwidth. Choose a lower value if the system becomes unresponsive; it does not change which repair rules run."
+                    value={String(options.jobs)} onChange={(event) => setOption("jobs", Number(event.target.value))}>
                       {[1, 2, 4, 8, 16].map((jobs) => <option value={jobs} key={jobs}>{jobs}</option>)}
-                    </select>
-                  </label>
-                  <CheckField label="Dry run only (write no repair output)" checked={options.dryRun === true} onChange={(value) => setOption("dryRun", value)} />
-                  <CheckField label="Remove redundant MP3 ID3v1 tags" checked={options.removeId3v1 === true} onChange={(value) => setOption("removeId3v1", value)} />
-                  <CheckField label="Replace existing repair output" checked={options.overwrite === true} onChange={(value) => setOption("overwrite", value)} />
-                  <label className="field field-wide">
-                    <span>Limit to rule IDs (comma-separated, blank means all default rules)</span>
-                    <input value={String(options.rules ?? "")} onChange={(event) => setOption("rules", event.target.value)} placeholder="e.g. flac.duplicate-comments" />
-                  </label>
+                  </SelectField>
+                  <CheckField label="Dry run only (write no repair output)"
+                    help="Inspect files and report what the selected repair rules would do, without writing repaired audio. Use this to review findings before generating repaired copies. Reports or logs may still be written; source files are never changed."
+                    checked={options.dryRun === true} onChange={(value) => setOption("dryRun", value)} />
+                  <CheckField label="Remove redundant MP3 ID3v1 tags"
+                    help="Allow removal of the older ID3v1 tag from repaired MP3 output when it is redundant. Use for players showing conflicting legacy tags. This is not a blanket deletion of all MP3 tags and never edits the source file."
+                    checked={options.removeId3v1 === true} onChange={(value) => setOption("removeId3v1", value)} />
+                  <CheckField label="Replace existing repair output"
+                    help="Permit replacement of files in the repair output tree. Leave off to protect a previous repair run; choose a different output root to keep both. This never permits overwriting source-library files."
+                    checked={options.overwrite === true} onChange={(value) => setOption("overwrite", value)} />
+                  <div className="field field-wide">
+                    <FieldHeading id="repair-rules" htmlFor="repair-rules" label="Limit to rule IDs (comma-separated, blank means all default rules)"
+                      help="Run only the named repair rules, for example flac.duplicate-comments. Use this to target a known issue instead of the default rule set. Leave blank for the normal defaults; an unknown rule is an error." />
+                    <input id="repair-rules" aria-describedby="repair-rules-help" value={String(options.rules ?? "")} onChange={(event) => setOption("rules", event.target.value)} placeholder="e.g. flac.duplicate-comments" />
+                  </div>
                 </div>
               )}
               <div className="form-actions">
@@ -2947,6 +2962,20 @@ function withCurrentOption(options: readonly ConfigurationOption[], current: str
     ? options : [{ value: current, label: `${current} (current value)` }, ...options];
 }
 
+function SelectField({ label, help, fieldClassName = "", children, ...props }: ComponentProps<"select"> & {
+  label: string;
+  help: string;
+  fieldClassName?: string;
+}) {
+  const id = useId();
+  return (
+    <div className={`field ${fieldClassName}`}>
+      <FieldHeading id={id} htmlFor={id} label={label} help={help} />
+      <select {...props} id={id} aria-describedby={`${id}-help`}>{children}</select>
+    </div>
+  );
+}
+
 function OptionList({ options, current }: { options: readonly ConfigurationOption[]; current: string }) {
   return withCurrentOption(options, current).map((option) => (
     <option key={option.value} value={option.value}>{option.label}</option>
@@ -3140,18 +3169,23 @@ function ModeGroup({ id, name, descriptor, value, onValueChange }: {
   );
 }
 
-function CheckField({ label, checked, onChange, describedBy, disabled }: {
+function CheckField({ label, checked, onChange, describedBy, disabled, help }: {
   label: string;
   checked: boolean;
   onChange: (value: boolean) => void;
   describedBy?: string;
   disabled?: boolean;
+  help?: string;
 }) {
-  return (
+  const id = useId();
+  const checkbox = (
     <label className="check-field">
-      <input type="checkbox" checked={checked} disabled={disabled} aria-describedby={describedBy} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled}
+        aria-describedby={[describedBy, help ? id : undefined].filter(Boolean).join(" ") || undefined}
+        onChange={(event) => onChange(event.target.checked)} />
       <span className="check-indicator" aria-hidden="true" />
       <span>{label}</span>
     </label>
   );
+  return help ? <div className="check-row">{checkbox}<HelpTip id={id} label={label} text={help} /></div> : checkbox;
 }

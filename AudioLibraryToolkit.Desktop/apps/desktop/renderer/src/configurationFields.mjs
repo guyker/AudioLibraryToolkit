@@ -85,15 +85,17 @@ export const configurationFields = {
     label: "Source libraries",
     control: "libraries",
     help: "Edit every configured source library: name, folder and active state. The source selector lists all " +
-      "entries; inactive entries are unavailable until enabled here. Blank names use the folder name. " +
+      "entries; enabled entries start checked for a run. Disabled entries can still be selected temporarily " +
+      "in Convert audio or Catalog library without saving. Blank names use the folder name. " +
       "Saving changes configuration only, never the source folders. List comments are lost on replacement.",
   },
 
   Incremental: {
     control: "boolean",
     help: "On: a scan reuses stored records for files whose path, size and modification time are unchanged and " +
-      "that were scanned at the requested depth or deeper, so only new or changed files are read again. Off: " +
-      "every file is read again, which is slower. A single scan can also force a full re-read.",
+      "whose saved data covers the requested extraction groups, so only new, changed or insufficiently covered files are read again. Off: " +
+      "every file is read again, which is slower. Keep this on for routine updates. Use Read every file again " +
+      "in Catalog library for a one-run refresh when you suspect stale data, without changing this default.",
   },
   ScanFlacMetadataArchives: {
     control: "select",
@@ -105,7 +107,8 @@ export const configurationFields = {
     ],
     help: "Default for catalog runs: also save each FLAC file's original metadata to an archive in the output " +
       "folder. binary keeps a byte-exact copy that can restore the metadata exactly; json writes a readable " +
-      "description; both writes the two. Adds output files and scan time. A single run can override it.",
+      "description containing the exact archive; both writes the two. These archives preserve metadata, not audio " +
+      "samples, and are separate from catalog JSON exports. Adds output files and scan time. A single run can override it.",
   },
   ScanTier: {
     control: "select",
@@ -116,7 +119,8 @@ export const configurationFields = {
     ],
     help: "Default scan depth. catalog reads tags and audio properties (fastest). integrity also decodes every file " +
       "completely to find corruption (much slower). analysis adds signal measurements (slowest). A single scan " +
-      "can override it. A stored result is reused only if it was made at the chosen depth or deeper.",
+      "can override it. Stored results can be reused when they cover all requested extraction groups. " +
+      "Choose Read every file again in Catalog library to force a fresh check of unchanged files.",
   },
   CatalogExtensions: {
     control: "json",
@@ -179,7 +183,7 @@ export const configurationFields = {
     control: "boolean",
     help: "Off (default): a conversion stops at the first file that cannot be converted and keeps the incomplete " +
       "output for inspection. On: the failed file is recorded in conversion-audit.json and the remaining files are " +
-      "still converted; the run then finishes as completed with errors. Missing or unreadable folders always stop.",
+      "still converted; the run still reports failure so the missing outputs are not overlooked. Missing or unreadable folders always stop.",
   },
   Playlists: {
     control: "boolean",
@@ -210,7 +214,8 @@ export const configurationFields = {
     help: "Loudness tags written to converted MP3, Opus and AAC files, measured from the source audio (ReplayGain " +
       "2.0, -18 LUFS reference; Opus files get the equivalent R128 gain tags). off (default): source ReplayGain tags are copied as they are. track: each file gets " +
       "track gain and peak. album: each file also gets album gain and peak for its source folder. Measured tags " +
-      "replace any in the source. Updating keeps up-to-date files unchanged; replace all outputs to retag them. " +
+      "replace copied source gain tags in the output only; source files stay unchanged. Updating keeps " +
+      "up-to-date files unchanged; replace all outputs to retag them. " +
       "A conversion can choose differently for one run.",
   },
   SplitCueSheets: {
