@@ -1186,9 +1186,10 @@ CatalogReconciliation measureRemovals(sqlite3* database, sqlite3_int64 libraryId
 
 bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
     const CatalogLibraryOptions& library, const std::filesystem::path& databasePath,
-    bool allowMassRemoval)
+    bool allowMassRemoval, CatalogImportResult* result)
 {
     try {
+        if (result) *result = {};
         const bool partial = !library.excludedFolders.empty();
         if (library.libraryUid.empty() || library.name.empty() ||
             library.currentRoot.empty() || library.profile.empty() || library.scope != (partial ? "partial" : "full")) {
@@ -1313,6 +1314,7 @@ FROM catalog_runs r JOIN libraries l ON l.id=r.library_id WHERE r.run_id=?;
                     records.Finish();
                     checkSqlite(database.Close(), database.handle, "Closing replayed catalog publication");
                     spdlog::info("Catalog run '{}' was already committed.", runId);
+                    if (result) result->replayed = true;
                     return true;
                 }
                 if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Checking catalog publication ID");
@@ -1447,6 +1449,7 @@ WHERE run_id=?;
             checkSqlite(database.Close(), database.handle, "Closing catalog database");
             spdlog::info("Shared catalog updated: library '{}', {} album(s).",
                 library.libraryUid, albums.size());
+            if (result) result->filesRemoved = removalPreview.filesToRemove;
         }
         catch (...) {
             sqlite3_exec(database.handle, "ROLLBACK;", nullptr, nullptr, nullptr);

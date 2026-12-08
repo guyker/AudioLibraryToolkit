@@ -808,6 +808,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");
         writer.String("jobs.resume-mass-removal.v1");
+        writer.String("catalog.rescan-summary.v1");
         writer.String("operation.pause.v1");
         writer.EndArray();
     });
@@ -1010,6 +1011,11 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
             if (diagnostics.size() < 32) diagnostics.push_back(std::move(diagnostic));
             else diagnosticsOmitted = true;
         });
+        std::vector<RunLogging::CatalogRescanSummary> catalogSummaries;
+        RunLogging::SetCatalogSummaryHandler([&](RunLogging::CatalogRescanSummary summary) {
+            std::lock_guard lock(diagnosticMutex);
+            catalogSummaries.push_back(std::move(summary));
+        });
         int exitCode = 1;
         try {
             exitCode = runOperation(options, text);
@@ -1020,6 +1026,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
             diagnostics.push_back({ "worker-exception", exception.what(), {}, {}, false });
         }
         RunLogging::SetDiagnosticHandler({});
+        RunLogging::SetCatalogSummaryHandler({});
         RunLogging::SetProgressEventHandler({});
         Jobs::SetJobStartedHandler({});
         {
@@ -1067,6 +1074,20 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
                     }
                     writer.EndArray();
                     if (diagnostic.chooseOutput) string("recovery", "chooseOutput");
+                    writer.EndObject();
+                }
+                writer.EndArray();
+            }
+            if (!catalogSummaries.empty()) {
+                writer.Key("catalogSummaries"); writer.StartArray();
+                for (const auto& summary : catalogSummaries) {
+                    writer.StartObject();
+                    writer.Key("libraryId"); writer.String(summary.libraryId.c_str(),
+                        static_cast<rapidjson::SizeType>(summary.libraryId.size()));
+                    writer.Key("mode"); writer.String(summary.mode.c_str());
+                    writer.Key("reusedTracks"); writer.Uint64(summary.reusedTracks);
+                    writer.Key("readTracks"); writer.Uint64(summary.readTracks);
+                    writer.Key("removedFiles"); writer.Uint64(summary.removedFiles);
                     writer.EndObject();
                 }
                 writer.EndArray();

@@ -77,7 +77,9 @@ Overview (database info, statistics, integrity check, backup and needs-attention
 Maintenance (optimize, restore) tabs. Database operations require the worker's `database.maintenance.v1` feature.
 The Collections tab consumes the enriched `listCatalogs` inventory, including rows no longer
 configured and forgotten rows. It offers reconnect, forget and permanent deletion separately; non-forgotten rows also
-offer missing-file checks, change source folder (relocate), prune history (preview, then backup-gated run) and rescan.
+offer missing-file checks, change source folder (relocate), prune history (preview, then backup-gated run) and Quick/Deep
+rescan (navigation that preselects the collection and `fullRescan`; it never starts a run by itself). The renderer collects
+`completed.catalogSummaries` per request across source events and shows them after a successful catalog run.
 Relocation is applied by the worker to the database only; after success the renderer updates the matching Settings
 source path. Restore asks for a safety-backup path for the live database. Forget requires the
 displayed generation and removes the collection from matching without releasing its root; delete requires a native

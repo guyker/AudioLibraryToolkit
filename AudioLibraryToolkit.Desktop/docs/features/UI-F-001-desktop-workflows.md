@@ -6,8 +6,12 @@ Status: experimental
 Contextual "?" help across Convert audio, Catalog library, Find duplicates, Repair metadata and Settings
 explains when to use non-obvious options, their cost and whether they affect outputs or saved preferences.
 Help opens on hover, keyboard focus or click; Escape dismisses it without changing focus or field values.
-**Re-read unchanged files** explains normal incremental reuse, stale-data scenarios and the extra work of a full
-re-read. Output help distinguishes the catalog database, catalog JSON, FLAC archives and conversion sidecars.
+The **Rescan** choice in Catalog library offers **Quick** (default: reuse unchanged files) or **Deep** (re-read every
+file) and explains stale-data scenarios and the extra work of a deep rescan. The Database panel offers **Quick rescan…**
+and **Deep rescan…** per collection; each opens Catalog library with only that collection and the mode selected, and
+the run still requires **Build catalog** and its confirmation. With a worker advertising `catalog.rescan-summary.v1`,
+a successful run shows per collection how many unchanged files were reused, how many were read and how many missing
+files were marked removed. Output help distinguishes the catalog database, catalog JSON, FLAC archives and conversion sidecars.
 Forms expose conversion, catalog extraction, album and track duplicate reports, saved-catalog export and repair through a separately selected executable.
 First-run Settings supports bounded executable discovery and choosing whether to load an existing backend
 configuration or create an editable configuration from the backend's shipped template/defaults. Desktop connection preferences remain separate from the backend's

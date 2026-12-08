@@ -61,6 +61,14 @@ Example:
 `completed.status: failed` with an error diagnostic; a successfully
 committed SQLite snapshot remains available. The run report distinguishes this with `sqliteCommitted: true`
 and records the two optional sink outcomes in `catalogJsonOutcome` and `catalogArchiveOutcome`.
+`fullRescan: false` is a quick rescan: a file reuses its committed record only when its relative path, size and UTC
+modification time are unchanged and the record covers the requested profile, groups and signal settings; other files
+are read. `fullRescan: true` is a deep rescan that reads every file. Both mark committed files missing from a complete
+scan as removed (subject to `allowMassRemoval`). Workers advertising `catalog.rescan-summary.v1` add
+`completed.catalogSummaries`, one entry per library whose snapshot this run committed:
+`{libraryId, mode: "quick"|"deep", reusedTracks, readTracks, removedFiles}`. On a resumed run, tracks restored from the
+job checkpoint count as reused. The field is omitted when no snapshot was committed and may appear on a failed
+completion when a later step failed after commit.
 `groupOverrides` may contain `rawTags`, `findings`, `integrity`, or `signal` boolean members; omitted members use
 the selected profile's defaults. G1 identity, G2 technical properties, G3 normalized tags and G5 structure are
 always extracted. These optional groups correspond to G4 raw tags, G6 findings, G7 integrity and G8 signal; signal

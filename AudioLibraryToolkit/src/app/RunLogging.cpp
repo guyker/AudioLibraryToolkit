@@ -50,6 +50,7 @@ fs::path activeMarkerPath;
 std::chrono::steady_clock::time_point runStartedAt;
 std::mutex diagnosticHandlerMutex;
 std::function<void(RunLogging::Diagnostic)> diagnosticHandler;
+std::function<void(RunLogging::CatalogRescanSummary)> catalogSummaryHandler;
 thread_local const RunLogging::Diagnostic* currentDiagnostic = nullptr;
 
 void reportLogDiagnostic(const spdlog::details::log_msg& message)
@@ -521,6 +522,22 @@ void RunLogging::EmitDiagnostic(Diagnostic diagnostic)
         handler = diagnosticHandler;
     }
     if (handler) handler(std::move(diagnostic));
+}
+
+void RunLogging::SetCatalogSummaryHandler(std::function<void(CatalogRescanSummary)> handler)
+{
+    std::lock_guard lock(diagnosticHandlerMutex);
+    catalogSummaryHandler = std::move(handler);
+}
+
+void RunLogging::EmitCatalogSummary(CatalogRescanSummary summary)
+{
+    std::function<void(CatalogRescanSummary)> handler;
+    {
+        std::lock_guard lock(diagnosticHandlerMutex);
+        handler = catalogSummaryHandler;
+    }
+    if (handler) handler(std::move(summary));
 }
 
 void RunLogging::ReportDiagnostic(const Diagnostic& diagnostic)

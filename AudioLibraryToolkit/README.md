@@ -466,7 +466,9 @@ never deleted. `--jobs N` (0-16) sets parallel encodes
 and `--continue-on-error` records failed files, converts the rest and exits 1 with audit status
 `completed-with-errors`. `--playlists` (or `Conversion.Playlists`) writes a UTF-8 `<folder>.m3u8` with relative
 entries in each output folder receiving audio; failed tracks are omitted. `catalog` publishes each complete library directly to shared SQLite. Incremental runs reuse metadata when file path,
-size, and modification time are unchanged; pass `--full-rescan` to force rereads. `--profile` accepts `standard`
+size, and modification time are unchanged (a quick rescan); pass `--deep` (alias `--full-rescan`) for a deep rescan
+that rereads every file. After publication each library logs the reused, read and missing-file-removed counts. In the
+interactive menu, type `QUICK` or `DEEP` on the catalog options screen to choose the mode. `--profile` accepts `standard`
 (default), `verify`, or `analyze`; `CatalogExtensions` selects accepted formats, with only FLAC and MP3 enabled
 by default. Set `JsonBatchTargetBytes` to a positive hard byte limit for JSON batching (default `0` disables it);
 oversized albums split into track fragments, and a scan fails if a track cannot fit. Unlimited batches stream one

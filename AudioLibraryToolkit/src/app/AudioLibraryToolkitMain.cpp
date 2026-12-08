@@ -2213,7 +2213,7 @@ MenuConfirmation ChooseCatalogLibraries(const std::vector<MediaDirectoryElement>
 }
 
 MenuConfirmation ConfigureMenuCatalog(std::string& tier, MetadataSidecarFormat& archiveFormat, bool& exportJson,
-    std::map<std::string, bool>& groupOverrides,
+    bool& fullRescan, std::map<std::string, bool>& groupOverrides,
     const std::vector<MediaDirectoryElement>& configured, std::vector<MediaDirectoryElement>& selected)
 {
     std::cout << "\nCatalog profile: " << catalogProfileName(tier)
@@ -2221,6 +2221,7 @@ MenuConfirmation ConfigureMenuCatalog(std::string& tier, MetadataSidecarFormat& 
         "Type GROUPS to configure optional raw tags, findings, integrity, and signal extraction.\n"
         "Type LIBRARIES to choose which configured collections to catalog (default: active libraries).\n"
         "Type JSON to toggle the optional JSON export (default: off).\n"
+        "Type QUICK (default: reuse unchanged files) or DEEP (re-read every file) to choose the rescan mode.\n"
         "Enter keeps the current settings; BACK returns to the menu; EXIT quits.\n";
     for (;;) {
         std::string response;
@@ -2297,12 +2298,18 @@ MenuConfirmation ConfigureMenuCatalog(std::string& tier, MetadataSidecarFormat& 
             }
             continue;
         }
+        if (response == "QUICK" || response == "DEEP") {
+            fullRescan = response == "DEEP";
+            std::cout << "  Rescan mode: " << (fullRescan ? "deep (re-read every file)" : "quick (reuse unchanged files)")
+                << '\n';
+            continue;
+        }
         if (response == "JSON") {
             exportJson = !exportJson;
             std::cout << "  JSON export: " << (exportJson ? "enabled" : "disabled") << '\n';
             continue;
         }
-        std::cout << "Invalid selection. Enter NONE, BINARY, READABLE (JSON) or BOTH for the FLAC metadata archive, STANDARD, VERIFY or ANALYZE for the profile, GROUPS, LIBRARIES or JSON.\n";
+        std::cout << "Invalid selection. Enter NONE, BINARY, READABLE (JSON) or BOTH for the FLAC metadata archive, STANDARD, VERIFY or ANALYZE for the profile, QUICK or DEEP for the rescan mode, GROUPS, LIBRARIES or JSON.\n";
     }
 }
 
@@ -5483,9 +5490,24 @@ static int runCatalog(const CommandLineOptions& request,
                 }
             }
             const auto importCatalog = [&] {
-                published = CatalogDatabase::Import(albums, catalog, db, allowMassRemoval);
+                CatalogImportResult imported;
+                published = CatalogDatabase::Import(albums, catalog, db, allowMassRemoval, &imported);
                 if (published) {
                     spdlog::info("SQLite catalog committed for '{}' at '{}'.", plan.displayName, pathToUtf8(db));
+                    if (!imported.replayed) {
+                        RunLogging::CatalogRescanSummary counts{ plan.library.libraryId,
+                            request.fullRescan ? "deep" : "quick" };
+                        for (const auto& album : albums) {
+                            for (const auto& track : album.trackList) {
+                                ++(track.catalogRecordReused ? counts.reusedTracks : counts.readTracks);
+                            }
+                        }
+                        counts.removedFiles = imported.filesRemoved;
+                        spdlog::info("{} rescan of '{}': {} unchanged file(s) reused, {} file(s) read, "
+                            "{} missing file(s) marked removed.", request.fullRescan ? "Deep" : "Quick",
+                            plan.displayName, counts.reusedTracks, counts.readTracks, counts.removedFiles);
+                        RunLogging::EmitCatalogSummary(std::move(counts));
+                    }
                 }
                 return published;
             };
@@ -5552,7 +5574,7 @@ int CatalogConfiguredLibraries(std::vector<MediaDirectoryElement> libraries,
     request.scanTier = settings->ScanTier;
     request.scanTierSpecified = true;
     const auto choice = ConfigureMenuCatalog(request.scanTier, request.flacMetadataArchive,
-        request.exportCatalogJson, request.catalogGroupOverrides,
+        request.exportCatalogJson, request.fullRescan, request.catalogGroupOverrides,
         settings->MediaDirectoryList, libraries);
     if (choice != MenuConfirmation::Run) return cancelledMenuResult(choice);
     for (const auto& library : libraries) request.catalogLibraries.push_back(library.libraryId);

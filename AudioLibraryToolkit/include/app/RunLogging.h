@@ -44,6 +44,12 @@ namespace RunLogging
         std::optional<ProgressItem> item;
     };
 
+    struct CatalogRescanSummary
+    {
+        std::string libraryId, mode; // mode: "quick" or "deep"
+        std::uint64_t reusedTracks{}, readTracks{}, removedFiles{};
+    };
+
     bool Start(const std::string& operation,
         const std::optional<std::filesystem::path>& logDirectory = std::nullopt,
         bool deferConsoleUntilConfigured = false);
@@ -51,6 +57,9 @@ namespace RunLogging
     void SetDiagnosticHandler(std::function<void(Diagnostic)> handler);
     void EmitDiagnostic(Diagnostic diagnostic);
     void ReportDiagnostic(const Diagnostic& diagnostic);
+    // Worker hook for the per-library counts of a committed catalog publication.
+    void SetCatalogSummaryHandler(std::function<void(CatalogRescanSummary)> handler);
+    void EmitCatalogSummary(CatalogRescanSummary summary);
     void SetProgressEventHandler(std::function<void(std::string, ProgressSnapshot)> handler);
     void ConfigureOperationProgress(const std::string& operation, bool preview = false, std::size_t quarantineAlbums = 0);
     void SetFileLevel(spdlog::level::level_enum level);

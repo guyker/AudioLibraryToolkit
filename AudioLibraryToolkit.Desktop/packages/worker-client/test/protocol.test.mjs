@@ -168,6 +168,18 @@ test("validates additive failure diagnostics while accepting legacy completion",
   }
 });
 
+test("validates additive catalog rescan summaries", () => {
+  const parse = (catalogSummaries) => parseWorkerEvent(JSON.stringify({
+    protocolVersion: 1, requestId: "x", type: "completed", exitCode: 0, status: "succeeded", catalogSummaries,
+  }));
+  const summary = { libraryId: "lib", mode: "quick", reusedTracks: 5, readTracks: 1, removedFiles: 2 };
+  assert.deepEqual(parse([summary]).catalogSummaries, [summary]);
+  for (const invalid of [null, {}, [null], [{ ...summary, mode: "full" }], [{ ...summary, readTracks: -1 }],
+    [{ ...summary, reusedTracks: 1.5 }], [{ ...summary, libraryId: 7 }]]) {
+    assert.throws(() => parse(invalid), /Invalid completion catalog summaries/);
+  }
+});
+
 test("returns failure diagnostics without interpreting stderr", async () => {
   const diagnostic = { code: "operation-error", message: "A real failure.", actions: [] };
   const spawnWorker = () => {

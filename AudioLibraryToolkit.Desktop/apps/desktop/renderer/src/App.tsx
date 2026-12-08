@@ -65,6 +65,7 @@ import {
   massRemovalConfirmation, massRemovalResumeRequest, massRemovalRetryRequest,
   type MassRemovalRetry, type MassRemovalSubmittedRequest,
 } from "./catalogMassRemoval.mjs";
+import { describeCatalogRescanSummaries, type CatalogRescanSummary } from "./catalogRescanSummary.mjs";
 import {
   catalogCsvParameters,
   catalogFindingParameters,
@@ -582,6 +583,10 @@ export function App() {
   const refreshUnfinishedWorkRef = useRef(refreshUnfinishedWork);
   refreshUnfinishedWorkRef.current = refreshUnfinishedWork;
   const refreshCatalogInventoryRef = useRef<() => Promise<void>>(async () => {});
+  const sourceLibrariesRef = useRef<ReturnType<typeof configuredLibraries>>([]);
+  const catalogSummariesRef = useRef<{ requestId: string; summaries: CatalogRescanSummary[] }>({
+    requestId: "", summaries: [],
+  });
   const catalogContextKey = JSON.stringify([
     settings.backendPath, settings.configPath, outputDirectory, configurationSnapshot?.revision ?? "",
   ]);
@@ -673,6 +678,7 @@ export function App() {
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
   const sourceRows = configuredLibraryRows(sourceLibraries);
+  sourceLibrariesRef.current = sourceLibraries;
   const presets = conversionPresets(configurationValue(configurationSnapshot?.configuration ?? {}, "Presets"));
   const flacOverrideResult = useMemo(
     () => buildFlacOverrides(configurationSnapshot?.configuration ?? {}, flacSession, flacSessionJson),
@@ -858,9 +864,10 @@ export function App() {
     return "The Settings source was updated.";
   }
 
-  function rescanCollection(libraryId: string) {
+  function rescanCollection(libraryId: string, deep: boolean) {
     setSourceOverrides(Object.fromEntries(sourceRows.map(({ key, library }) =>
       [key, library.LibraryId === libraryId])));
+    setOption("fullRescan", deep);
     setScreen("catalog");
   }
 
@@ -1098,6 +1105,12 @@ export function App() {
           ["convert", "catalog", "repair", "resume", "retryFailedItems"].includes(activeOperationRef.current ?? "") &&
           (event.features?.includes("operation.pause.v1") ?? false));
       }
+      if (event.type === "completed" && event.catalogSummaries?.length) {
+        if (catalogSummariesRef.current.requestId !== requestId) {
+          catalogSummariesRef.current = { requestId, summaries: [] };
+        }
+        catalogSummariesRef.current.summaries.push(...event.catalogSummaries);
+      }
       if (event.type === "pauseRequested") {
         pauseRequestedRef.current = event.scope;
         setPauseRequested(event.scope);
@@ -1169,7 +1182,15 @@ export function App() {
             "The source albums and catalog data are unchanged."
           : activeReportPathRef.current ? ""
             : "Completed. No report path was set, so the matches are only in the logs.";
+      const catalogSummaries = catalogSummariesRef.current.requestId === result.requestId
+        ? catalogSummariesRef.current.summaries : [];
+      catalogSummariesRef.current = { requestId: "", summaries: [] };
       const catalogActionNote = result.status !== "succeeded" ? ""
+        : catalogSummaries.length > 0
+          ? describeCatalogRescanSummaries(catalogSummaries, (libraryId) => {
+            const library = sourceLibrariesRef.current.find((entry) => entry.libraryId === libraryId);
+            return library?.mediaName || library?.mediaPath;
+          })
         : activeOperationRef.current === "trackDuplicates"
           ? `Track-duplicate report saved to ${activeReportPathRef.current}. Open the JSON report to review its evidence groups.`
           : activeOperationRef.current === "exportCatalogCsv"
@@ -1767,7 +1788,8 @@ export function App() {
                 ? `FLAC settings changed for this run only:\n${describeFlacOverrides(flacOverrideResult.changes).map((line) => `  ${line}`).join("\n")}\n` : "") +
               "\n"
             : selectedOperation === "catalog"
-            ? "Catalog database: updated (always saved)\n" +
+            ? `Rescan: ${options.fullRescan === true ? "deep (re-read every file)" : "quick (reuse unchanged files)"}\n` +
+              "Catalog database: updated (always saved)\n" +
               `Catalog JSON files: ${options.exportJson === true ? "written" : "not written"}\n` +
               `${describeArchive(configurationSnapshot?.configuration ?? null, String(options.archiveFlacMetadata ?? ""))}\n\n`
             : "") +
@@ -2627,7 +2649,7 @@ export function App() {
                         busy={isRunning || catalogActionId !== ""} onChanged={databaseChanged}
                         onRelocated={updateRelocatedSource}
                         onRescan={collection.configuredState === "not-configured" ? undefined
-                          : () => rescanCollection(collection.libraryId)} />
+                          : (deep) => rescanCollection(collection.libraryId, deep)} />
                     )}
                   </article>
                 );
@@ -3415,17 +3437,19 @@ export function App() {
                 <FormSection title="What to read" description="How deeply each file is inspected. Deeper scans take longer.">
                 <div className="field-grid">
                   <SelectField label="Scan depth"
-                    help="Standard reads tags and audio properties for cataloging and duplicate matching. Verify also decodes audio to look for corruption. Analyze adds signal measurements. Both take longer than Standard. Unchanged files may reuse previous results; enable Re-read unchanged files to recheck them now, for example after suspected damage."
+                    help="Standard reads tags and audio properties for cataloging and duplicate matching. Verify also decodes audio to look for corruption. Analyze adds signal measurements. Both take longer than Standard. A quick rescan may reuse previous results for unchanged files; choose a deep rescan to recheck them now, for example after suspected damage."
                     value={String(options.tier)} onChange={(event) => setOption("tier", event.target.value)}>
                       <option value="catalog">Standard</option>
                       <option value="integrity">Verify</option>
                       <option value="analysis">Analyze</option>
                   </SelectField>
-                </div>
-                <div className="check-list">
-                  <CheckField label="Re-read unchanged files"
-                    help="Ignore reusable catalog records and extract the requested data from every file again. Normally, an incremental run reuses unchanged files when their saved data covers the requested extraction groups. Use this if you suspect stale data, files changed without a size or modification-time change, or you want a fresh check after a toolkit update. It takes longer; it does not modify source files or change the saved incremental setting."
-                    checked={options.fullRescan === true} onChange={(value) => setOption("fullRescan", value)} />
+                  <SelectField label="Rescan"
+                    help="Quick reuses saved data for files whose size and modification time are unchanged and whose saved data covers the requested scan depth and extraction groups; it reads only new and changed files. Deep reads every file again, which is slower. Use Deep if you suspect stale data, files changed without a size or modification-time change, or you want a fresh check after a toolkit update. Both mark files missing from the source as removed and neither modifies source files or the saved incremental setting."
+                    value={options.fullRescan === true ? "deep" : "quick"}
+                    onChange={(event) => setOption("fullRescan", event.target.value === "deep")}>
+                      <option value="quick">Quick: reuse unchanged files</option>
+                      <option value="deep">Deep: re-read every file</option>
+                  </SelectField>
                 </div>
                 <details className="advanced-extraction">
                   <summary>Choose what to extract</summary>

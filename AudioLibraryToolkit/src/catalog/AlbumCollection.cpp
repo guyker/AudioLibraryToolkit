@@ -784,6 +784,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
         for (auto& track : trackList)
         {
             track.diagnostics.clear();
+            track.catalogRecordReused = false;
             std::filesystem::path trackPath = albumPath.path() / track.trackPath;
             // Cached reuse still stats every file, so it must honour a pause like reads and decodes do.
             if (mayStart && !mayStart(trackPath.lexically_normal())) {
@@ -802,6 +803,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                     track.catalogRecord = cached->second;
                     track.LastErroString.reset();
                     track.formatInfo = makeLegacyProjection(cached->second);
+                    track.catalogRecordReused = true;
                     ++reusedRecords;
                     if (progress) progress->Advance();
                     continue;

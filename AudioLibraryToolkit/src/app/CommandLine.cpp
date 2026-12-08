@@ -444,7 +444,8 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
             options.flacMetadataArchiveSpecified = true;
         }, "Original FLAC metadata archive for this run: none, binary, json, or both (overrides --store archive).")
         ->check(CLI::IsMember({ "none", "binary", "json", "both" }));
-    catalog->add_flag("--full-rescan", options.fullRescan, "Reread audio instead of reusing committed records.");
+    catalog->add_flag("--full-rescan,--deep", options.fullRescan,
+        "Deep rescan: re-read every file instead of reusing unchanged committed records (default: quick rescan).");
     catalog->add_flag("--allow-mass-removal", options.allowMassRemoval, "Authorize catalog reconciliation above the safety threshold.");
     add_config_option(catalog, options);
     catalog->callback([&options] {

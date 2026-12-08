@@ -133,9 +133,12 @@ async function runIntegration() {
       // A force-stop leaves an interrupted job; its actual Resume button uses the same IPC path.
       requested = false;
       mode = "stop";
-      const fullRescan = [...document.querySelectorAll("label")].find((item) =>
-        item.textContent.includes("Re-read unchanged files"));
-      fullRescan?.querySelector("input")?.click();
+      const rescanMode = [...document.querySelectorAll("select")].find((select) =>
+        [...select.options].some((option) => option.value === "deep"));
+      if (rescanMode) {
+        rescanMode.value = "deep";
+        rescanMode.dispatchEvent(new Event("change", { bubbles: true }));
+      }
       button("Build catalog").click();
       await until(() => requested);
       await until(() => results.at(-1)?.status === "cancelled" || failures.length);

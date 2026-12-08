@@ -62,6 +62,8 @@ struct MediaTrack
 	std::optional<MediaRecord> catalogRecord;
 	std::optional<std::filesystem::path> libraryRoot;
 	std::vector<MediaDiagnostic> diagnostics;
+	// True when this run reused the committed catalog record instead of reading the file.
+	bool catalogRecordReused{ false };
 
 
 	static bool IsFileConvertable(std::filesystem::path filePath)

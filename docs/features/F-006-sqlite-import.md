@@ -27,6 +27,14 @@ is not authorized; a refused worker run reports diagnostic code `catalog-mass-re
 Menu and `catalog` runs reject publication if another operation changed the library generation during the
 current extraction attempt. A different library ID cannot register an overlapping source root.
 
+Rescan modes: a **quick** rescan (default; incremental cataloging enabled) reuses a committed record when the file's
+relative path, size and UTC modification time are unchanged and the record covers the requested profile, extraction
+groups and signal settings; new, changed and insufficiently covered files are read. A **deep** rescan (`--deep` /
+`--full-rescan`, worker `fullRescan: true`, menu `DEEP`) reads every file. Both soft-remove missing files under the
+rules above. After each committed publication the run logs and, for workers advertising `catalog.rescan-summary.v1`,
+reports per library the mode and the reused, read and removed-file counts (`completed.catalogSummaries`). Tracks
+restored from a resumed job's checkpoint count as reused. With `Incremental=false` a quick rescan reads every file.
+
 The Desktop **Database** panel's Collections tab lists committed and forgotten database entries
 independently of the current Settings list, including their source root, saved row counts, generation, last complete
 scan and overlaps with configured or saved roots. Removing a source from Settings only removes its default selection;

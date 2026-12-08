@@ -4238,6 +4238,47 @@ class ConversionTests(unittest.TestCase):
             path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()
         })
 
+    def test_worker_catalog_rescan_summary_counts(self):
+        source = self.work / "rescan-summary-library"
+        for name in ("one", "two", "three", "four", "five", "six"):
+            (source / name).mkdir(parents=True)
+            (source / name / "track.flac").write_bytes(self.fixture.read_bytes())
+        database = self.work / "rescan-summary-db" / "catalog.sqlite"
+        config = self.work / "rescan-summary-config.json"
+        library_id = str(uuid.uuid4())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(self.work / "rescan-summary-output"), Incremental=True,
+                        Catalog={**settings.get("Catalog", {}), "DatabasePath": str(database)},
+                        MediaDirectoryList=[{"LibraryId": library_id, "isActive": True,
+                                             "mediaPath": str(source), "mediaName": "Summary"}])
+        config.write_text(json.dumps(settings), encoding="utf-8")
+
+        def scan(request_id, deep):
+            payload = {"protocolVersion": 1, "requestId": request_id, "type": "run", "operation": "catalog",
+                       "parameters": {"configPath": str(config), "inputPath": str(source),
+                                      "profile": "standard", "fullRescan": deep}}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    env=self.config_environment(), timeout=180)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            ready = next(event for event in events if event["type"] == "ready")
+            self.assertIn("catalog.rescan-summary.v1", ready["features"])
+            completion = next(event for event in events
+                              if event.get("requestId") == request_id and event["type"] == "completed")
+            self.assertEqual(completion["status"], "succeeded", events)
+            self.assertEqual(len(completion["catalogSummaries"]), 1, completion)
+            summary = completion["catalogSummaries"][0]
+            self.assertEqual(summary["libraryId"], library_id)
+            return (summary["mode"], summary["reusedTracks"], summary["readTracks"], summary["removedFiles"])
+
+        self.assertEqual(scan("first", False), ("quick", 0, 6, 0))
+        self.assertEqual(scan("quick", False), ("quick", 6, 0, 0))
+        self.assertEqual(scan("deep", True), ("deep", 0, 6, 0))
+        # The test owns this generated fixture; deleting one file simulates a library change.
+        (source / "three" / "track.flac").unlink()
+        (source / "three").rmdir()
+        self.assertEqual(scan("after-delete", False), ("quick", 5, 0, 1))
+
     def test_worker_database_maintenance_operations(self):
         source = self.work / "db-maintenance-library"
         kept_album, gone_album = source / "kept", source / "gone"

@@ -323,7 +323,7 @@ export function CollectionDatabaseActions({ collection, supported, busy, onChang
     collection: CatalogCollection;
     onChanged: () => void;
     onRelocated: (libraryId: string, sourcePath: string) => Promise<string>;
-    onRescan?: () => void;
+    onRescan?: (deep: boolean) => void;
   }) {
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState("");
@@ -436,10 +436,16 @@ export function CollectionDatabaseActions({ collection, supported, busy, onChang
           title="Shows how much removed-item and unused scan history can be pruned."
           onClick={() => void previewPrune()}>{working === "prune" && !pruneEstimate ? "Checking…" : "Prune history…"}</button>
         {onRescan && (
-          <button className="quiet-button compact-button" type="button" disabled={busy} onClick={onRescan}
-            title="Opens Catalog library with only this collection selected.">
-            Rescan in Catalog library
-          </button>
+          <>
+            <button className="quiet-button compact-button" type="button" disabled={busy} onClick={() => onRescan(false)}
+              title="Opens Catalog library with only this collection selected and Quick rescan chosen: unchanged files reuse saved data; new and changed files are read.">
+              Quick rescan…
+            </button>
+            <button className="quiet-button compact-button" type="button" disabled={busy} onClick={() => onRescan(true)}
+              title="Opens Catalog library with only this collection selected and Deep rescan chosen: every file is read again.">
+              Deep rescan…
+            </button>
+          </>
         )}
       </div>
       {missing && (

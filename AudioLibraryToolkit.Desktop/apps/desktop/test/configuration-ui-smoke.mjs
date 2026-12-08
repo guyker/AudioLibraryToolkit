@@ -845,14 +845,14 @@ async function exerciseTooltips() {
   await until(() => helpButton("MP3 quality (VBR)"));
   selectsHaveHelp();
   output.sidecar = await readHelp("Metadata sidecars");
-  await visit("Catalog library", "Re-read unchanged files");
-  const rescan = [...document.querySelectorAll(".check-field")]
-    .find((label) => label.textContent === "Re-read unchanged files").querySelector("input");
-  const before = rescan.checked;
-  output.rescan = await readHelp("Re-read unchanged files");
-  check(rescan.checked === before, "Reading help changed the full-rescan option");
-  check(rescan.getAttribute("aria-describedby") === helpButton("Re-read unchanged files").getAttribute("aria-describedby"),
-    "Checkbox and help trigger must describe the same behavior");
+  await visit("Catalog library", "Rescan");
+  const rescan = [...document.querySelectorAll(".operation-form select")]
+    .find((select) => [...select.options].some((option) => option.value === "deep"));
+  const before = rescan.value;
+  check(before === "quick", "Catalog library must default to a quick rescan");
+  output.rescan = await readHelp("Rescan");
+  check(rescan.value === before, "Reading help changed the rescan mode");
+  check(/Quick/.test(output.rescan) && /Deep/.test(output.rescan), "Rescan help must explain Quick and Deep");
   output.database = await readHelp("Catalog database (always saved)");
   output.archive = await readHelp("Original FLAC metadata archive");
   selectsHaveHelp();
@@ -893,7 +893,7 @@ app.whenReady().then(async () => {
       const help = await window.webContents.executeJavaScript(`(${exerciseTooltips})()`);
       assert.match(help.rescan, /unchanged files/);
       assert.match(help.rescan, /suspect stale data/);
-      assert.match(help.rescan, /takes longer/);
+      assert.match(help.rescan, /slower/);
       assert.match(help.database, /not the optional JSON/);
       assert.match(help.archive, /does not back up audio samples/);
       assert.match(help.filter, /keeps checked collections selected/);

@@ -44,6 +44,7 @@ export const CATALOG_EXPORT_OPTIONS_FEATURE = "catalog.export-options.v1";
 /** Workers advertising this feature support catalog-guided repair candidate selection. */
 export const REPAIR_CATALOG_FINDINGS_FEATURE = "repair.catalog-findings.v1";
 export const RESUME_MASS_REMOVAL_FEATURE = "jobs.resume-mass-removal.v1";
+export const CATALOG_RESCAN_SUMMARY_FEATURE = "catalog.rescan-summary.v1";
 /** Workers advertising this feature support the unfinished-work operations. */
 export const JOBS_FEATURE = "jobs.resume.v1";
 /** Workers advertising this feature support the database inspection and maintenance operations. */
@@ -484,6 +485,15 @@ export interface WorkerDiagnostic {
   recovery?: "chooseOutput";
 }
 
+export interface WorkerCatalogSummary {
+  libraryId: string;
+  /** `quick` reused unchanged files; `deep` re-read every file. */
+  mode: "quick" | "deep";
+  reusedTracks: number;
+  readTracks: number;
+  removedFiles: number;
+}
+
 export interface WorkerCompletedEvent extends WorkerEventBase {
   type: "completed";
   exitCode: number;
@@ -491,6 +501,8 @@ export interface WorkerCompletedEvent extends WorkerEventBase {
   status: "succeeded" | "failed" | "paused";
   jobId?: string;
   diagnostics?: WorkerDiagnostic[];
+  /** Committed catalog publications, when `catalog.rescan-summary.v1` is advertised. */
+  catalogSummaries?: WorkerCatalogSummary[];
 }
 
 /** The persistent job behind a resumable run. */
@@ -652,6 +664,14 @@ export function parseWorkerEvent(line: string): WorkerEvent {
             Array.isArray(diagnostic.actions) && diagnostic.actions.every((action: unknown) => typeof action === "string") &&
             (diagnostic.recovery === undefined || diagnostic.recovery === "chooseOutput")))) {
         throw new WorkerClientError("Invalid completion diagnostics.");
+      }
+      if (value.catalogSummaries !== undefined && (!Array.isArray(value.catalogSummaries) ||
+          !value.catalogSummaries.every((summary: unknown) =>
+            isObject(summary) && !Array.isArray(summary) && typeof summary.libraryId === "string" &&
+            (summary.mode === "quick" || summary.mode === "deep") &&
+            [summary.reusedTracks, summary.readTracks, summary.removedFiles].every((count) =>
+              Number.isSafeInteger(count) && (count as number) >= 0)))) {
+        throw new WorkerClientError("Invalid completion catalog summaries.");
       }
       return value as unknown as WorkerCompletedEvent;
     case "job":

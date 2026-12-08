@@ -99,7 +99,7 @@ flowchart LR
 | Mode | Entry | Notes |
 |---|---|---|
 | `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar\|--metadata-sidecar none\|binary\|json\|both] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--metadata-sidecar` chooses the run's sidecar format (`none` rejected for `required`); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
-| `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports |
+| `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan\|--deep] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports |
 | `catalog-export --library-id <id> [...] [--format csv\|json] [--include field] [--audio-format value] [--finding-code code] [--preview] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::ExportCatalogCsv` | Read-only committed snapshot preview or configurable CSV/JSON export; refuses existing outputs and source/database overlap |
 | `duplicates --library-id <id> ... [--open] [--report <file>]` | `ApplicationServices::Run` → `FindCatalogDuplicates` | Reads committed SQLite snapshots; `--report` writes a new JSON report; opens folders only with `--open` |
 | `track-duplicates --library-id <id> ... --report <file>` | `ApplicationServices::Run` → `FindCatalogTrackDuplicates` | Reports exact byte/PCM track matches from stored SQLite hashes; unavailable hashes remain insufficient evidence |
@@ -545,7 +545,11 @@ folders and does not imply a metadata/decode attempt.
 One bounded-depth recursive walk collects both folders and accepted audio files; it avoids a separate full-tree
 folder pass followed by per-folder enumeration. Discovery then
 reuses prior SQLite records for unchanged `(path, size, full-precision mtime)`
-when incremental cataloging is enabled (unless `--full-rescan` is specified), and recomputes album-level findings from current tracks.
+when incremental cataloging is enabled (a quick rescan; a deep rescan via `--deep`/`--full-rescan` rereads every file),
+and recomputes album-level findings from current tracks. `AlbumCollection::ImportMetadata` marks reused tracks
+(`MediaTrack::catalogRecordReused`); after a committed, non-replayed publication, `runCatalog` logs and emits a
+`CatalogRescanSummary` (reused/read tracks and `CatalogImportResult::filesRemoved`) that the worker reports as
+`completed.catalogSummaries`.
 It then reads remaining accepted formats from `CatalogExtensions` with `TagLibReader`, and container chapters through
 the linked FFmpeg libraries
 (`AlbumCollection::ImportMetadata`). When asynchronous metadata reads are enabled, a bounded worker pool is reused

@@ -107,13 +107,20 @@ struct CatalogPruneSummary
     std::uint64_t generation{ 0 }; // Generation after the prune (unchanged for a preview or no-op).
 };
 
+struct CatalogImportResult
+{
+    std::uint64_t filesRemoved{ 0 };
+    bool replayed{ false }; // The publication had already been committed; nothing changed.
+};
+
 class CatalogDatabase
 {
 public:
     static bool Import(const DirectoryContentEntryList& albums,
         const CatalogLibraryOptions& library,
         const std::filesystem::path& databasePath,
-        bool allowMassRemoval = false);
+        bool allowMassRemoval = false,
+        CatalogImportResult* result = nullptr);
     static bool PreviewReconciliation(const DirectoryContentEntryList& albums,
         const CatalogLibraryOptions& library,
         const std::filesystem::path& databasePath,
