@@ -62,6 +62,10 @@ import { mapInSlices } from "./mapInSlices.mjs";
 import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
 import { resumeNeedsAcceptChanges } from "./resumeChanges.mjs";
 import {
+  massRemovalConfirmation, massRemovalRetryRequest,
+  type MassRemovalRetry, type MassRemovalSubmittedRequest,
+} from "./catalogMassRemoval.mjs";
+import {
   catalogCsvParameters,
   catalogFindingParameters,
   trackDuplicateParameters,
@@ -561,6 +565,9 @@ export function App() {
     work: UnfinishedWork; skipSuspect: boolean;
   } | null>(null);
   const activeResumeRef = useRef<{ work: UnfinishedWork; skipSuspect: boolean } | null>(null);
+  const activeCatalogSubmissionRef = useRef<MassRemovalSubmittedRequest | null>(null);
+  const [pendingMassRemoval, setPendingMassRemoval] = useState<MassRemovalRetry | null>(null);
+  useEffect(() => { if (activeRequest) setPendingMassRemoval(null); }, [activeRequest]);
 
   async function refreshUnfinishedWork() {
     try {
@@ -1168,6 +1175,9 @@ export function App() {
             activeResumeRef.current) {
           setPendingResumeChanges(activeResumeRef.current);
         }
+        if (activeOperationRef.current === "catalog") {
+          setPendingMassRemoval(massRemovalRetryRequest(activeCatalogSubmissionRef.current, result));
+        }
         setPreviewReady(false);
         setOperationFailure({
           message: activeOperationRef.current === "duplicates" && copied.length > 0
@@ -1711,7 +1721,7 @@ export function App() {
     }
     const previewable = selectedOperation === "convert" || selectedOperation === "repair" ||
       selectedOperation === "exportCatalogCsv";
-    const mode = previewable && !previewReady ? "preview" : "run";
+    const mode: "preview" | "run" = previewable && !previewReady ? "preview" : "run";
     if (mode === "run" && isMutating(selectedOperation, parameters)) {
       const target = outputDirectory.trim() || "the configured output directory";
       const selectedCatalogNames = selectedCatalogs.map(({ name }) => name).join("\n");
@@ -1804,20 +1814,21 @@ export function App() {
     activeDuplicateCopyPathsRef.current = [];
     activeDuplicateCopyOutputRef.current = "";
     setActiveRequest(requestId);
+    const submission = {
+      operation: selectedOperation,
+      mode,
+      parameters,
+      ...(usesConfiguredSources && inputFolderExclusions.some((folders) => folders.length > 0)
+        ? { inputFolderExclusions } : {}),
+      ...(usesConfiguredSources
+        ? selectedOperation === "catalog"
+          ? { inputLibraryIds: selectedSourceIds }
+          : { inputPaths: selectedSources }
+        : {}),
+    };
+    activeCatalogSubmissionRef.current = selectedOperation === "catalog" ? submission : null;
     try {
-      await window.audioLibrary.startOperation({
-        requestId,
-        operation: selectedOperation,
-        mode,
-        parameters,
-        ...(usesConfiguredSources && inputFolderExclusions.some((folders) => folders.length > 0)
-          ? { inputFolderExclusions } : {}),
-        ...(usesConfiguredSources
-          ? selectedOperation === "catalog"
-            ? { inputLibraryIds: selectedSourceIds }
-            : { inputPaths: selectedSources }
-          : {}),
-      });
+      await window.audioLibrary.startOperation({ requestId, ...submission });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       activeRequestRef.current = "";
@@ -1829,6 +1840,54 @@ export function App() {
       setRunState("failed");
       setRunMessage(message);
       setPreviewReady(false);
+      setOperationFailure({ message, diagnostics: [], rawDiagnostics: "", canChooseOutput: false });
+    }
+  }
+
+  async function confirmCatalogMassRemoval() {
+    const retry = pendingMassRemoval;
+    if (!retry || activeRequestRef.current) return;
+    const library = sourceLibraries.find(({ LibraryId }) => LibraryId === retry.libraryId);
+    const sourceName = library?.mediaName || library?.mediaPath || retry.libraryId;
+    if (!window.confirm(massRemovalConfirmation(retry, sourceName))) return;
+    setPendingMassRemoval(null);
+    setErrorMessage("");
+    setOperationFailure(null);
+    setRunState("running");
+    runProgressRef.current = null;
+    setRunProgress(null);
+    setStructuredAvailable(null);
+    setPauseAvailable(false);
+    setPauseRequested(null);
+    setElapsedMs(0);
+    runStartedAtRef.current = performance.now();
+    setRunOperationLabel(operationInfo.catalog.title);
+    setRunMessage(`Updating the catalog for ${sourceName} with your confirmation…`);
+    pauseRequestedRef.current = null;
+    activePauseScopeRef.current = settings.pauseScope ?? "album";
+    const requestId = crypto.randomUUID();
+    activeRequestRef.current = requestId;
+    activeSourceRef.current = 0;
+    activeModeRef.current = "run";
+    activeOperationRef.current = "catalog";
+    activeResumeRef.current = null;
+    activeFindContextRef.current = null;
+    activeReportPathRef.current = "";
+    activeOutputPathRef.current = "";
+    activeDuplicateCopyPathsRef.current = [];
+    activeDuplicateCopyOutputRef.current = "";
+    // The authorization covers this retry only, so a later refusal asks again.
+    activeCatalogSubmissionRef.current = null;
+    setActiveRequest(requestId);
+    try {
+      await window.audioLibrary.startOperation({ requestId, ...retry.request });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      activeRequestRef.current = "";
+      activeOperationRef.current = null;
+      setActiveRequest("");
+      setRunState("failed");
+      setRunMessage(message);
       setOperationFailure({ message, diagnostics: [], rawDiagnostics: "", canChooseOutput: false });
     }
   }
@@ -2466,7 +2525,9 @@ export function App() {
 
         {operationFailure && <OperationFailure failure={operationFailure}
           onChooseOutput={() => void chooseRecoveryOutput()} onViewLogs={() => setLogsOpen(true)}
-          onDismiss={() => setOperationFailure(null)} />}
+          onConfirmCatalogUpdate={pendingMassRemoval && !isRunning
+            ? () => void confirmCatalogMassRemoval() : undefined}
+          onDismiss={() => { setOperationFailure(null); setPendingMassRemoval(null); }} />}
 
         {screen === "database" ? (
           <DatabaseOverview key={databaseRevision} supported={databaseSupported} busy={isRunning}

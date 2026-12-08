@@ -182,6 +182,8 @@ Feature `duplicates.libraryIds.v1` advertises stable-ID selection from the share
 `catalogs.inventory.v1` advertises `listCatalogs`, whose output contains one JSON record per line.
 If catalog reconciliation would remove more than 20% of currently present files or more than 500 files, the request
 must set `allowMassRemoval: true`; the publication transaction rechecks the threshold and fails closed otherwise.
+A refused request fails with completion diagnostic code `catalog-mass-removal-required`, whose `path` is the library
+root; the shared catalog is unchanged. Clients may offer an explicit one-off retry with `allowMassRemoval: true`.
 Inventory records include `libraryId`, `name`, `sourcePath`, `catalogPath`, `status`, `reason`, `contentKey`,
 `active`, `albumCount`, `trackCount`, `generation`, `lifecycleState`, `configuredState`, `lastFullRunUtc` and
 `conflicts`. `ready` identifies an active committed full snapshot with an available source and no configured root

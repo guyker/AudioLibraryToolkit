@@ -7,9 +7,10 @@ export interface OperationFailureDetails {
   canChooseOutput: boolean;
 }
 
-export function OperationFailure({ failure, onChooseOutput, onViewLogs, onDismiss }: {
+export function OperationFailure({ failure, onChooseOutput, onConfirmCatalogUpdate, onViewLogs, onDismiss }: {
   failure: OperationFailureDetails;
   onChooseOutput: () => void;
+  onConfirmCatalogUpdate?: () => void;
   onViewLogs: () => void;
   onDismiss: () => void;
 }) {
@@ -37,11 +38,16 @@ export function OperationFailure({ failure, onChooseOutput, onViewLogs, onDismis
         {failure.canChooseOutput && <button className="primary-button" type="button" onClick={onChooseOutput}>
           Choose another output folder
         </button>}
+        {onConfirmCatalogUpdate && <button className="primary-button" type="button" onClick={onConfirmCatalogUpdate}>
+          Confirm catalog update
+        </button>}
         <button className="quiet-button" type="button" onClick={onViewLogs}>View logs</button>
         <button className="quiet-button" type="button" onClick={onDismiss}>Dismiss</button>
       </div>
       {failure.canChooseOutput && <p>Previous outputs are kept. Selecting a folder does not start conversion;
         review a fresh preview before running again.</p>}
+      {onConfirmCatalogUpdate && <p>The catalog was not changed. Confirming marks the missing files as absent in the
+        catalog only; no audio file is deleted.</p>}
     </section>
   );
 }

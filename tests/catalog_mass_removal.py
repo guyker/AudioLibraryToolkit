@@ -50,6 +50,13 @@ def worker_catalog(executable, library_id, config, allow_mass_removal, env):
     return completed, result
 
 
+def unfinished_catalog_jobs(executable, env):
+    events, _ = worker_request(executable, "listUnfinishedWork", {}, env)
+    text = "".join(event.get("text", "") for event in events if event.get("type") == "output")
+    records = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+    return [(record["jobId"], record["status"]) for record in records if record.get("operation") == "catalog"]
+
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: catalog_mass_removal.py CONVERTER FFMPEG")
@@ -235,8 +242,15 @@ def main():
             raise AssertionError(
                 f"Worker import accepted mass removal without allowMassRemoval: "
                 f"{denied_worker}\n{worker_result.stderr}")
+        if not any(diagnostic.get("code") == "catalog-mass-removal-required"
+                   for diagnostic in denied_worker.get("diagnostics", [])):
+            raise AssertionError(
+                f"Worker mass-removal refusal lacked its structured diagnostic: {denied_worker}")
         if current_file_counts(worker_database) != (2, 0):
             raise AssertionError("Refused worker mass removal changed catalog rows.")
+        refused_jobs = [job for job, status in unfinished_catalog_jobs(executable, env) if status == "failed"]
+        if not refused_jobs:
+            raise AssertionError("Refused catalog runs left no failed unfinished-work record to supersede.")
 
         cli_approved = subprocess.run(
             [*catalog_command, "--allow-mass-removal"], env=env, capture_output=True,
@@ -253,6 +267,9 @@ def main():
                 f"Explicit worker approval failed: {worker_approved}\n{worker_result.stderr}")
         if current_file_counts(worker_database) != (1, 1):
             raise AssertionError("Explicit worker approval did not publish the removal.")
+        remaining = [job for job, _ in unfinished_catalog_jobs(executable, env) if job in refused_jobs]
+        if remaining:
+            raise AssertionError(f"Authorized catalog runs did not supersede refused jobs: {remaining}")
         if first_track.read_bytes() != original or sorted(path.name for path in library.iterdir()) != ["first.flac"]:
             raise AssertionError("Catalog publication or export modified the source library.")
 

@@ -30,6 +30,12 @@
 
 namespace {
 
+class MassRemovalRefused final : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
 struct Database
 {
     sqlite3* handle{ nullptr };
@@ -1316,7 +1322,7 @@ FROM catalog_runs r JOIN libraries l ON l.id=r.library_id WHERE r.run_id=?;
                 canonicalLibraryRoot, library.excludedFolders);
             const auto& removalPreview = reconciliation.preview;
             if (removalPreview.RequiresMassRemovalApproval() && !allowMassRemoval) {
-                throw std::runtime_error(std::format(
+                throw MassRemovalRefused(std::format(
                     "The complete scan would remove {} of {} currently present files; "
                     "explicit allowMassRemoval authorization is required.",
                     removalPreview.filesToRemove, removalPreview.presentFiles));
@@ -1447,6 +1453,14 @@ WHERE run_id=?;
             throw;
         }
         return true;
+    }
+    catch (const MassRemovalRefused& error) {
+        RunLogging::ReportDiagnostic({ "catalog-mass-removal-required",
+            std::format("Shared catalog import failed for '{}': {}", pathUtf8(databasePath), error.what()),
+            pathUtf8(library.currentRoot),
+            { "Confirm the catalog update to mark the missing files absent. Audio files are not deleted.",
+              "Otherwise restore or reselect the moved folders and scan again." }, false });
+        return false;
     }
     catch (const std::exception& error) {
         spdlog::error("Shared catalog import failed for '{}': {}",

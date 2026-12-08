@@ -1372,6 +1372,21 @@ bool JobRun::Finished(const std::string& status)
                 spdlog::warn("Cannot remove superseded failed job state '{}': {}", other.id, error);
             }
         }
+        // A completed catalog publication supersedes earlier failed runs for the same catalog and library,
+        // for example a run refused by the mass-removal safeguard and then rerun with authorization.
+        if (_record.operation == "catalog" && !_record.catalogReservation.empty()) {
+            for (const auto& other : ListRecords()) {
+                if (other.id == _record.id || other.operation != "catalog" ||
+                    other.catalogReservation != _record.catalogReservation ||
+                    (other.status != "failed" && other.status != "failed-items")) continue;
+                if (!RemoveRecord(other.id, error)) {
+                    spdlog::warn("Cannot remove superseded failed catalog job '{}': {}", other.id, error);
+                }
+                else {
+                    spdlog::info("Removed superseded failed catalog job '{}'.", other.id);
+                }
+            }
+        }
     }
     _journal.Close();
     if (usesScanCheckpoint(_record.operation)) {

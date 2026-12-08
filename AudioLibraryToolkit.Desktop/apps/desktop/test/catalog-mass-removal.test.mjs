@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  catalogMassRemovalRefusal, massRemovalConfirmation, massRemovalRetryRequest,
+} from "../renderer/src/catalogMassRemoval.mjs";
+
+const refusalText = "Shared catalog import failed for 'catalog.sqlite': The complete scan would remove 13 of 25 " +
+  "currently present files; explicit allowMassRemoval authorization is required.";
+const submitted = {
+  operation: "catalog",
+  mode: "run",
+  parameters: { profile: "standard", exportJson: false },
+  inputLibraryIds: ["first", "refused", "later"],
+  inputFolderExclusions: [[], ["Old"], []],
+};
+
+test("retries only the refused catalog source with one-off authorization", () => {
+  const retry = massRemovalRetryRequest(submitted, {
+    status: "failed",
+    sourceBatch: { completed: 1, failed: 0, total: 3 },
+    diagnostics: [{ code: "catalog-mass-removal-required", message: refusalText, actions: [] }],
+  });
+  assert.deepEqual(retry, {
+    filesToRemove: 13, presentFiles: 25, libraryId: "refused", remainingSources: 1,
+    request: {
+      operation: "catalog", mode: "run",
+      parameters: { profile: "standard", exportJson: false, allowMassRemoval: true },
+      inputLibraryIds: ["refused"], inputFolderExclusions: [["Old"]],
+    },
+  });
+  assert.equal(submitted.parameters.allowMassRemoval, undefined);
+  const prompt = massRemovalConfirmation(retry, "Hi-res");
+  assert.match(prompt, /13 of 25/);
+  assert.match(prompt, /No audio file is deleted/);
+  assert.match(prompt, /1 later selected source/);
+});
+
+test("log wording without the structured code never offers authorization", () => {
+  assert.equal(catalogMassRemovalRefusal({ status: "failed", stdout: refusalText, stderr: refusalText,
+    diagnostics: [{ code: "operation-error", message: refusalText, actions: [] }] }), null);
+  assert.deepEqual(catalogMassRemovalRefusal({ status: "failed",
+    diagnostics: [{ code: "catalog-mass-removal-required", message: "Refused.", actions: [] }] }),
+  { filesToRemove: null, presentFiles: null });
+});
+
+test("does not offer authorization for other failures or operations", () => {
+  const failure = { status: "failed", sourceBatch: { completed: 0, failed: 0, total: 3 },
+    diagnostics: [{ code: "operation-error", message: "Disk full", actions: [] }] };
+  assert.equal(massRemovalRetryRequest(submitted, failure), null);
+  assert.equal(massRemovalRetryRequest(submitted, { status: "succeeded", stdout: refusalText }), null);
+  assert.equal(massRemovalRetryRequest({ ...submitted, operation: "convert" },
+    { status: "failed", stdout: refusalText }), null);
+  assert.equal(massRemovalRetryRequest(null, { status: "failed", stdout: refusalText }), null);
+});

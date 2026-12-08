@@ -286,6 +286,9 @@ rather than an invented cause.
 - [ ] Recursive reports show nested CD/bonus metadata and hash-based artwork/companion differences; old reports never imply recursive coverage.
 - [ ] Failed conversion/configuration shows actual backend error details without opening logs. Known interrupted-output
       failures offer another-output selection; selection itself does not run or modify files and invalidates the preview.
+- [ ] A catalog run refused by the mass-removal safeguard offers **Confirm catalog update**; after confirmation only
+      the refused source reruns with one-off `allowMassRemoval: true` and its folder exclusions. Log wording alone
+      never offers this authorization.
 - [x] Client tests reject malformed recovery/diagnostic fields, preserve diagnostic messages and accept legacy workers.
 - [x] Error-panel rendering retains Unicode paths, displays remediation, escapes raw diagnostics and hides unsupported
       recovery actions.

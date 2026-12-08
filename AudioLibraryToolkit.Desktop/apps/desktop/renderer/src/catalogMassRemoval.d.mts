@@ -1,0 +1,31 @@
+export declare const massRemovalDiagnosticCode: "catalog-mass-removal-required";
+
+export interface MassRemovalRefusal {
+  filesToRemove: number | null;
+  presentFiles: number | null;
+}
+
+export interface MassRemovalSubmittedRequest {
+  operation: string;
+  mode?: string;
+  parameters: object;
+  inputLibraryIds?: string[];
+  inputFolderExclusions?: string[][];
+}
+
+export interface MassRemovalRetry extends MassRemovalRefusal {
+  libraryId: string;
+  remainingSources: number;
+  request: {
+    operation: "catalog";
+    mode: "run";
+    parameters: Record<string, unknown>;
+    inputLibraryIds: string[];
+    inputFolderExclusions?: string[][];
+  };
+}
+
+export declare function catalogMassRemovalRefusal(result: unknown): MassRemovalRefusal | null;
+export declare function massRemovalRetryRequest(
+  submitted: MassRemovalSubmittedRequest | null, result: unknown): MassRemovalRetry | null;
+export declare function massRemovalConfirmation(retry: MassRemovalRetry, sourceName: string): string;

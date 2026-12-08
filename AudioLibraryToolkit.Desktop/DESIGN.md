@@ -339,6 +339,11 @@ diagnostics. Logs remain available on demand.
 For conversion diagnostics explicitly offering `chooseOutput`, the user can select another output root. This only
 updates the form and invalidates the preview; the user must request a fresh preview and separately confirm execution.
 The app does not delete/move partial output or remove markers. Source-state blockers never offer this output recovery.
+A catalog run refused with diagnostic `catalog-mass-removal-required` offers **Confirm catalog update**. After an
+explicit confirmation naming the counts, the app reruns only the refused source, with its folder exclusions and
+`allowMassRemoval: true`; later sources in the batch are not started. The authorization is never saved or sent by
+default, and a second refusal does not chain another retry. The backend removes the refused run's failed job once
+the authorized run completes, so Unfinished work does not keep offering it.
 
 Run status, progress and the stop action live in a compact status strip independent of raw worker output.
 No log panel is docked in the workspace. `RunProgress` and `progressPresentation` provide the same fixed 76px strip and
