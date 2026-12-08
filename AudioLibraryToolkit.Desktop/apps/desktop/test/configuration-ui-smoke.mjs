@@ -358,7 +358,10 @@ async function exercise() {
     const start = performance.now();
     while (!probe()) {
       if (performance.now() - start > 5000)
-        throw Error(`Timed out waiting for configuration UI: ${document.body.innerText.slice(0, 1800)}`);
+        throw Error(`Timed out waiting for configuration UI: ${document.body.innerText.slice(0, 1800)}; ` +
+          `sources=${JSON.stringify([...document.querySelectorAll(".run-source-list input")].map((input) =>
+            ({ value: input.value, checked: input.checked, name: input.name })))}, ` +
+          `operations=${window.operations?.length}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return probe();
@@ -423,7 +426,7 @@ async function exercise() {
   button("Preview plan").click();
   await until(() => window.operations.length === 3 && button("Start conversion"));
   button("Start conversion").click();
-  await until(() => window.operations.length === 4 && button("Preview plan"));
+  await until(() => window.operations.length === 4 && button("Start conversion"));
   const executionBatch = structuredClone(window.operation);
   document.querySelector(".settings-link").click();
   await until(() => document.querySelectorAll(".library-editor fieldset").length === 2);
@@ -607,7 +610,7 @@ async function exerciseRepeatedSources() {
   window.holdOperation = false;
   await until(() => button("Start conversion"));
   button("Start conversion").click();
-  await until(() => window.operations.length === 2 && button("Preview plan"));
+  await until(() => window.operations.length === 2 && button("Start conversion"));
   const execution = structuredClone(window.operation);
   button("Catalog library").click();
   await until(() => button("Build catalog"));
@@ -649,6 +652,7 @@ async function exerciseFlacSession() {
   const target = () => [...document.querySelectorAll(".operation-form select")]
     .find((select) => [...select.options].some((option) => option.value === "opus"));
   const previewOnce = async (expected) => {
+    await until(() => button("Preview plan"));
     button("Preview plan").click();
     await until(() => window.operations.length === expected);
     await until(() => button("Start conversion"));

@@ -100,8 +100,8 @@ async function exercise() {
   button("Find duplicates").click();
   const find = () => [...document.querySelectorAll(".duplicate-results-status button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
   await until(find, "Find screen");
-  await until(() => document.querySelector('input[name="duplicate-catalog"]'), "ready catalog");
-  document.querySelector('input[name="duplicate-catalog"]').click();
+  await until(() => document.querySelector('input[name="duplicates-catalog"]'), "ready catalog");
+  document.querySelector('input[name="duplicates-catalog"]').click();
   const waitingForProfile = find().disabled;
   window.finishLoadingProfile();
   await until(() => !find().disabled, "saved profile ready");
