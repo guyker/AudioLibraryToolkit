@@ -22,6 +22,7 @@ interface Props {
   profiles: DuplicateSelectionProfile[];
   activeProfileId: string;
   isRunning: boolean;
+  copyUnavailableReason?: string;
   outputDirectory: string;
   onSelect(group: DuplicateReviewGroup, album: string, checked: boolean): void;
   onOpen(albums: string[]): Promise<void>;
@@ -459,7 +460,9 @@ function DuplicateGroup({ group, number, matchHelpId, sets, hidden, ...props }: 
                 onClick={() => props.onResetGroup(number - 1)}>Reset this group to suggestions</button>
             )}
             <button className="quiet-button compact-button copy-button" type="button"
-              disabled={props.isRunning || selected.length === 0 || !props.outputDirectory.trim()}
+              disabled={props.isRunning || !!props.copyUnavailableReason || selected.length === 0 ||
+                !props.outputDirectory.trim()}
+              title={props.copyUnavailableReason}
               onClick={() => void props.onCopy(selected, number)}>
               <DuplicateIcon name="copy" />Copy {selected.length} selected for review in this group
             </button>
@@ -527,6 +530,9 @@ export default function DuplicateGroups(props: Props) {
         </summary>
         {expanded && (
           <>
+            {props.copyUnavailableReason && <p className="comparison-warning" role="status">
+              {props.copyUnavailableReason}
+            </p>}
             {props.selection ? (
               <section className="auto-selection-banner" aria-label="Automatic duplicate selection">
                 <div className="field auto-profile-picker">
@@ -598,7 +604,9 @@ export default function DuplicateGroups(props: Props) {
                       : "Set the output directory in Settings > Library & paths to store review copies."}</p>
                   </div>
                   <button className="quiet-button copy-button" type="button"
-                    disabled={props.isRunning || props.selected.length === 0 || !props.outputDirectory.trim()}
+                    disabled={props.isRunning || !!props.copyUnavailableReason ||
+                      props.selected.length === 0 || !props.outputDirectory.trim()}
+                    title={props.copyUnavailableReason}
                     onClick={() => void props.onCopy(props.selected)}>
                     <DuplicateIcon name="copy" />Copy {props.selected.length} selected for review across groups
                   </button>

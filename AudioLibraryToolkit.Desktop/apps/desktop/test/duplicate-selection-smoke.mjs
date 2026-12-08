@@ -22,9 +22,11 @@ for (const report of [eligible, reviewOnly]) {
   report.statistics.pairsReported++;
 }
 
-function installBridge(reports, profiles) {
+function installBridge(reports, profiles, scoped = false) {
   let runs = 0;
   let result;
+  const scopeKey = JSON.stringify(["", "duplicates", "catalog-A", "source"]);
+  const scopes = scoped ? { [scopeKey]: ["Excluded"] } : {};
   window.copyPrompts = [];
   window.copyRequests = [];
   window.copyAttempts = 0;
@@ -41,8 +43,13 @@ function installBridge(reports, profiles) {
   };
   window.audioLibrary = {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
-    getFolderScopes: async () => ({ version: 1, scopes: {} }),
-    saveFolderScope: async () => ({ version: 1, scopes: {} }),
+    getFolderScopes: async () => ({ version: 1, scopes }),
+    saveFolderScope: async (key, folders) => {
+      if (folders.length) scopes[key] = folders;
+      else delete scopes[key];
+      return { version: 1, scopes };
+    },
+    listSourceFolders: async () => ["Included", "Excluded"],
     getDuplicateSelectionProfiles: () => new Promise((resolve) => {
       window.finishLoadingProfile = () => resolve(profiles);
     }),
@@ -57,6 +64,7 @@ function installBridge(reports, profiles) {
     onLogUpdate: () => () => {}, onOperationEvent: () => () => {}, onOperationError: () => () => {},
     onOperationResult: (handler) => { result = handler; return () => { result = undefined; }; },
     startOperation: async ({ requestId, parameters }) => {
+      window.lastFindParameters = parameters;
       if (parameters.duplicateSelectionAction || parameters.duplicateQuarantinePaths) {
         window.copyAttempts++;
         window.copyRequests.push(parameters);
@@ -232,6 +240,66 @@ async function exercise() {
 
 }
 
+async function exerciseScopedGroups() {
+  const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+  const until = async (probe, description) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Scoped selection timed out: ${description}; ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  await until(() => window.finishLoadingProfile && document.querySelector(".settings-page"), "initial load");
+  window.finishLoadingProfile();
+  button("Find duplicates").click();
+  await until(() => document.querySelector('input[name="duplicates-catalog"]'), "collection list");
+  document.querySelector('input[name="duplicates-catalog"]').click();
+  const find = () => [...document.querySelectorAll(".page-action-bar button")]
+    .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
+  await until(() => find() && !find().disabled, "search enabled");
+  find().click();
+  await until(() => document.querySelectorAll(".duplicate-group-summary").length === 4 &&
+    !document.querySelector(".duplicate-preparation"), "four result groups");
+  const submittedScope = window.lastFindParameters.catalogExcludedFolders;
+  for (const summary of document.querySelectorAll(".duplicate-group-summary")) summary.click();
+  await until(() => document.querySelectorAll(".duplicate-album-choice input").length === 8, "eight albums");
+  const firstChoices = [...document.querySelectorAll(".duplicate-group")].map((group) =>
+    group.querySelector(".duplicate-album-choice input"));
+  await until(() => firstChoices.every((input) => !input.disabled), "manual selection with exclusions");
+  for (const input of firstChoices) input.click();
+  await until(() => firstChoices.every((input) => input.checked), "one selection in each group");
+  const scopedCopy = button("Copy 4 selected for review across groups");
+  const copiesBlocked = scopedCopy?.disabled && [...document.querySelectorAll(".copy-button")]
+    .every((item) => item.disabled);
+  const warning = document.querySelector(".duplicate-review")?.textContent.includes(
+    "Include all folders and search again");
+  firstChoices[0].click();
+  await until(() => !firstChoices[0].checked, "unchecking a scoped selection");
+  document.querySelector(".folder-scope-trigger").click();
+  await until(() => document.querySelector(".folder-scope-reset"), "folder picker");
+  document.querySelector(".folder-scope-reset").click();
+  await until(() => document.querySelector(".folder-scope-trigger").textContent.includes("All folders") &&
+    find() && !find().disabled, "scope reset");
+  const staleReview = document.querySelector(".duplicate-review-summary");
+  if (!staleReview.parentElement.open) staleReview.click();
+  await until(() => button("Copy 3 selected for review across groups"), "stale review copy action");
+  const oldCopy = button("Copy 3 selected for review across groups");
+  const staleCopiesBlocked = oldCopy?.disabled === true;
+  find().click();
+  await until(() => window.findRuns === 2 && document.querySelectorAll(".duplicate-group-summary").length === 4 &&
+    !document.querySelector(".duplicate-preparation") &&
+    document.querySelector(".duplicate-output-chip")?.textContent.trim() === "Up to date", "fresh full search");
+  for (const summary of document.querySelectorAll(".duplicate-group-summary")) {
+    if (!summary.parentElement.open) summary.click();
+  }
+  await until(() => document.querySelectorAll(".duplicate-album-choice input").length === 8, "new album choices");
+  const freshChoice = document.querySelector(".duplicate-album-choice input");
+  freshChoice.click();
+  await until(() => button("Copy 1 selected for review across groups")?.disabled === false, "copy restored");
+  return { submittedScope, copiesBlocked, warning, staleCopiesBlocked };
+}
+
 let phase = "Electron startup";
 const timeout = setTimeout(() => { console.error(`Duplicate selection smoke test timed out: ${phase}`); app.exit(1); }, 20000);
 app.whenReady().then(async () => {
@@ -308,7 +376,26 @@ app.whenReady().then(async () => {
     assert.ok(Math.abs(layout.unusedInputSpace) <= 1, `inputs stretch to their buttons at ${width}px`);
     if (width > 1280) assert.ok(layout.inputMin >= 416, `the report path has enough reading space at ${width}px`);
   }
-  console.log("Duplicate review: selection, keyboard help, side-by-side differences, copy confirmation and responsive paths passed.");
+  phase = "scoped four-group selection";
+  const scopedReport = {
+    ...reviewOnly,
+    groups: Array.from({ length: 4 }, (_, index) => {
+      const albums = [`C:\\generated-fixture\\Album ${index + 1} A`, `C:\\generated-fixture\\Album ${index + 1} B`];
+      return { albums, pairs: [{ album1: albums[0], album2: albums[1], confidence: "strong", evidence: ["Same title"] }] };
+    }),
+    statistics: { ...reviewOnly.statistics, pairsReported: 4 },
+  };
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([[scopedReport, scopedReport], profiles, true])}
+  });`);
+  const scopedWindow = new BrowserWindow({ show: false, webPreferences: {
+    preload, partition: "scoped-duplicate-smoke", backgroundThrottling: false,
+  } });
+  await scopedWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const scopedUi = await scopedWindow.webContents.executeJavaScript(`(${exerciseScopedGroups})()`);
+  assert.deepEqual(scopedUi.submittedScope, { "catalog-A": ["Excluded"] });
+  assert.ok(scopedUi.copiesBlocked && scopedUi.warning && scopedUi.staleCopiesBlocked, JSON.stringify(scopedUi));
+  console.log("Duplicate review: selection, scoped four-group choices, copy safety, keyboard help and responsive paths passed.");
   clearTimeout(timeout);
   app.exit(0);
 }).catch((error) => {

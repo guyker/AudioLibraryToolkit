@@ -3764,7 +3764,11 @@ export function App() {
                   profiles={duplicateSelectionProfiles?.profiles ?? []}
                   activeProfileId={activeDuplicateProfileId}
                   isRunning={isRunning || duplicateInputsPending || !!duplicatePreparation || !duplicateReportAvailable ||
-                    !duplicateReportMatchesSelection || hasCatalogFolderExclusions}
+                    !duplicateReportMatchesSelection}
+                  copyUnavailableReason={hasCatalogFolderExclusions
+                    ? "You can select albums for review, but whole-album copying is unavailable for a search with " +
+                      "folder exclusions. Include all folders and search again to enable copying."
+                    : undefined}
                   reportAvailable={duplicateReportAvailable}
                   outputDirectory={outputDirectory}
                   onSelect={setAlbumSelected}

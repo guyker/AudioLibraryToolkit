@@ -156,7 +156,8 @@ Each selected source or saved catalog can also retain a folder scope in the Desk
 operation and collection identity with its source root as a guard. The picker loads one level on demand through
 `listSourceFolders`; it excludes subtrees without changing roots or membership. Batches carry exclusions by source
 entry, not by path, and duplicate freshness includes the submitted scope. Scoped searches cannot run whole-album
-review copies.
+review copies, but their report albums remain manually selectable. Copy buttons show the folder-scope restriction;
+including all folders requires a new search before copying becomes available.
 The collection availability filter defaults to **Ready only**. Three visible buttons (**Ready only**, **Not ready**,
 **All collections**) show their counts and apply immediately; the pressed state identifies the active filter.
 Filtering changes visibility only, retaining checked collections and displayed results without launching work.

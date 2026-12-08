@@ -133,6 +133,8 @@ configuration. If the source root changes, the picker starts with all folders in
 saved scope; all folders remain included by default, including newly added folders.
 Catalog refreshes keep previously saved rows under excluded folders and do not replace full JSON exports.
 Changing duplicate folder scope requires a fresh search; use an unscoped search for whole-album review copies.
+Scoped results still allow checking and unchecking album candidates. The restriction disables only copying, with
+a visible explanation to include all folders and search again; stale results remain unavailable for copying.
 The list defaults to **Ready only**; unready collections remain disabled when revealed. The user selects a ready set,
 then starts the search from the bottom action bar: **Not searched yet** offers **Find duplicates (N collections)**,
 **Up to date** offers **Search again**, and out-of-date results offer **Update results (N collections)**.
