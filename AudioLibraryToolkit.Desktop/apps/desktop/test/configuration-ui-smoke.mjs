@@ -214,7 +214,7 @@ async function exercisePauseSettings() {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, value);
     element.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  await until(() => document.querySelector(".run-source-list input:checked"));
+  await until(() => document.querySelector('.run-source-list input[name="operation-source"]:checked'));
   await until(() => window.jobListCalls >= 1);
   target().value = "flac";
   target().dispatchEvent(new Event("change", { bubbles: true }));
@@ -366,7 +366,7 @@ async function exercise() {
     while (!probe()) {
       if (performance.now() - start > 5000)
         throw Error(`Timed out waiting for configuration UI: ${document.body.innerText.slice(0, 1800)}; ` +
-          `sources=${JSON.stringify([...document.querySelectorAll(".run-source-list input")].map((input) =>
+          `sources=${JSON.stringify([...document.querySelectorAll('.run-source-list input[name="operation-source"]')].map((input) =>
             ({ value: input.value, checked: input.checked, name: input.name })))}, ` +
           `operations=${window.operations?.length}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -379,14 +379,35 @@ async function exercise() {
     Object.getOwnPropertyDescriptor(prototype, "value").set.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  await until(() => document.querySelector('.run-source-list input:checked')?.value === "C:\\fixture\\First");
+  await until(() => document.querySelector('.run-source-list input[name="operation-source"]:checked')?.value === "C:\\fixture\\First");
   const readSources = () => [...document.querySelectorAll(".run-source-option")]
     .map((label) => ({ text: label.textContent, disabled: label.querySelector("input").disabled }));
   const initialSources = readSources();
-  const secondSource = () => document.querySelectorAll('.run-source-list input')[1];
+  const secondSource = () => document.querySelectorAll('.run-source-list input[name="operation-source"]')[1];
   const defaultSecondUnchecked = !secondSource().checked;
   secondSource().click();
-  await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
+  await until(() => document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 2);
+  const scopeRow = document.querySelector(".configured-picker-row");
+  const scopeTrigger = scopeRow.querySelector(".folder-scope-trigger");
+  const compactRowHeight = scopeRow.getBoundingClientRect().height;
+  const defaultScopeLabel = scopeTrigger.textContent.includes("All folders");
+  scopeTrigger.click();
+  const scopePopover = await until(() => {
+    const popover = document.querySelector('.folder-scope-popover[aria-label="Included folders"]:not([hidden])');
+    return popover?.querySelector("input[type=checkbox]") ? popover : null;
+  });
+  const includedFolder = [...scopePopover.querySelectorAll("label")]
+    .find((label) => label.textContent.includes("Album"))?.querySelector("input");
+  if (!includedFolder) throw Error("Folder scope popover did not list the generated source folders");
+  includedFolder.click();
+  await until(() => scopeTrigger.textContent.includes("1 excluded"));
+  const scopeStayedInline = Math.abs(scopeRow.getBoundingClientRect().height - compactRowHeight) < 1;
+  const scopeDidNotChangeLibrarySelection =
+    document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 2;
+  scopePopover.querySelector(".folder-scope-reset").click();
+  await until(() => scopeTrigger.textContent.includes("All folders"));
+  scopeTrigger.click();
+  await until(() => document.querySelector(".folder-scope-popover[hidden]"));
   const temporarySelectionNotSaved = window.saveCount === 0;
   await until(() => document.querySelector(".run-source-estimate")?.textContent.includes("12 albums"));
   const row = document.querySelector(".run-source-option");
@@ -418,7 +439,7 @@ async function exercise() {
   await until(() => button("Preview plan"));
   const previewInvalidated = !button("Start conversion");
   secondSource().click();
-  await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
+  await until(() => document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 2);
   window.holdOperation = true;
   button("Preview plan").click();
   await until(() => window.operations.length === 2);
@@ -519,7 +540,7 @@ async function exercise() {
   const archive = document.querySelector(".catalog-outputs select").value;
   const sources = readSources();
   const savesBeforeSelecting = window.saveCount;
-  await until(() => document.querySelectorAll('.run-source-list input:checked').length === 2);
+  await until(() => document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 2);
   await until(() => [...document.querySelectorAll(".run-source-estimate")]
     .some((element) => element.textContent === "Estimate unavailable" && element.title === "Fixture access denied"));
   const estimateErrorVisible = true;
@@ -544,12 +565,13 @@ async function exercise() {
   await until(() => window.saveCount > savesBeforeDisabling);
   button("Convert audio").click();
   await until(() => button("Preview plan"));
-  const privateSelectionSurvivedSave = document.querySelectorAll('.run-source-list input:checked').length === 1;
-  for (const input of document.querySelectorAll('.run-source-list input:checked')) input.click();
-  await until(() => !document.querySelector('.run-source-list input:checked'));
+  const privateSelectionSurvivedSave =
+    document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 1;
+  for (const input of document.querySelectorAll('.run-source-list input[name="operation-source"]:checked')) input.click();
+  await until(() => !document.querySelector('.run-source-list input[name="operation-source"]:checked'));
   const allDisabledBlocked = button("Preview plan").disabled &&
-    !document.querySelector('.run-source-list input:checked');
-  document.querySelector('.run-source-list input').click();
+    !document.querySelector('.run-source-list input[name="operation-source"]:checked');
+  document.querySelector('.run-source-list input[name="operation-source"]').click();
   await until(() => !button("Preview plan").disabled);
   const temporaryOverrideAvailable = window.saveCount === savesBeforeDisabling + 1;
   button("Manage libraries").click();
@@ -565,7 +587,7 @@ async function exercise() {
   button("Convert audio").click();
   await until(() => button("Preview plan"));
   const emptyConvertBlocked = button("Preview plan").disabled &&
-    document.querySelectorAll('.run-source-list input').length === 0;
+    document.querySelectorAll('.run-source-list input[name="operation-source"]').length === 0;
   button("Catalog library").click();
   const emptyScanBlocked = (await until(() => button("Build catalog"))).disabled;
   button("Manage libraries").click();
@@ -589,6 +611,7 @@ async function exercise() {
     libraryResetDraftOnly, emptyLibraryPatch, emptyConvertBlocked, emptyScanBlocked, connectionCleared,
     savedProfiles: window.savedProfiles, restorePrompts: window.restorePrompts, allDisabledBlocked, profileResetDraftOnly,
     defaultSecondUnchecked, temporarySelectionNotSaved, singleLineSource, previewBatch, executionBatch, batchProgressReset,
+    defaultScopeLabel, scopeStayedInline, scopeDidNotChangeLibrarySelection,
     previewInvalidated, stalePreviewIgnored, staleEstimateIgnored, scanBatch, estimateErrorVisible, privateSelectionSurvivedSave,
     temporaryOverrideAvailable, runPrompts: window.runPrompts, sourceSelectionNotSaved };
 }
@@ -603,7 +626,7 @@ async function exerciseRepeatedSources() {
     return probe();
   };
   const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
-  const inputs = () => [...document.querySelectorAll(".run-source-list input")];
+  const inputs = () => [...document.querySelectorAll('.run-source-list input[name="operation-source"]')];
   await until(() => inputs().length === 2);
   const initialChecks = inputs().map((input) => input.checked);
   inputs()[0].click();
@@ -665,7 +688,7 @@ async function exerciseOverlappingSources() {
     }
     return probe();
   };
-  const inputs = () => [...document.querySelectorAll(".run-source-list input")];
+  const inputs = () => [...document.querySelectorAll('.run-source-list input[name="operation-source"]')];
   await until(() => inputs().length === 2);
   const initialChecks = inputs().map((input) => input.checked);
   inputs()[1].click();
@@ -712,7 +735,7 @@ async function exerciseFlacSession() {
     await until(() => button("Start conversion"));
     return structuredClone(window.operation.parameters);
   };
-  await until(() => document.querySelector(".run-source-list input:checked"));
+  await until(() => document.querySelector('.run-source-list input[name="operation-source"]:checked'));
   choose(target(), "mp3");
   await until(() => !document.querySelector(".session-settings"));
   const hiddenForLossy = true;
@@ -811,7 +834,7 @@ async function exerciseTooltips() {
       check(document.getElementById(select.getAttribute("aria-describedby")), "Select is missing contextual help");
     }
   };
-  await until(() => document.querySelector(".run-source-list input:checked"));
+  await until(() => document.querySelector('.run-source-list input[name="operation-source"]:checked'));
   const output = {};
   output.convert = await readHelp("Existing output files");
   selectsHaveHelp();
@@ -941,6 +964,8 @@ app.whenReady().then(async () => {
     result.libraryPatch.Library.MediaDirectoryList[1].LibraryId,
   ]);
   assert.ok(result.defaultSecondUnchecked && result.temporarySelectionNotSaved && result.sourceSelectionNotSaved);
+  assert.ok(result.defaultScopeLabel && result.scopeStayedInline && result.scopeDidNotChangeLibrarySelection,
+    "Folder scope should stay compact and separate from collection selection");
   assert.deepEqual(result.previewBatch.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\Second"]);
   assert.equal(result.previewBatch.mode, "preview");
   assert.ok(result.batchProgressReset);
@@ -1024,7 +1049,7 @@ app.whenReady().then(async () => {
   await pauseWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
   const pauseSettings = await pauseWindow.webContents.executeJavaScript(`(${exercisePauseSettings})()`);
   assert.ok(Object.values(pauseSettings).every(Boolean), JSON.stringify(pauseSettings));
-  console.log("Configuration UI: wrapping settings tabs, compact library rows, page defaults, configured-only sources and session-only FLAC settings passed.");
+  console.log("Configuration UI: compact folder scope, wrapping settings tabs, page defaults and configured-only sources passed.");
   clearTimeout(timeout);
   app.exit(0);
 }).catch((error) => { console.error(error); app.exit(1); });

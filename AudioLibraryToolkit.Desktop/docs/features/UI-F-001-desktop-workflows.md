@@ -120,9 +120,11 @@ the form scrolls. Operation pages summarize the selected libraries or collection
 Collection-specific actions and backup restore remain with their context.
 Duplicate review is report-first. **Find duplicates** lists shared SQLite catalogs from the worker inventory.
 Every collection starts unchecked on the first visit, regardless of its configured active state.
-On Convert, Catalog, Repair, Find duplicates, Track duplicates and Export, **Choose folders** defaults to all
-subfolders included. Expand a branch to browse it, uncheck a folder to skip its entire subtree, or use
-**Include all folders** to reset that collection for that action. Selection remains private to the current session.
+On Convert, Catalog, Repair, Find duplicates, Track duplicates and Export, the inline folder-scope control reads
+**All folders** by default and shows the excluded-folder count when narrowed. Open it to expand a branch and
+uncheck a folder to skip its entire subtree, or use **Include all** to reset that collection for that action.
+The folder tree opens in a compact popover without adding rows to the collection list. Selection remains private
+to the current session.
 Catalog refreshes keep previously saved rows under excluded folders and do not replace full JSON exports.
 Changing duplicate folder scope requires a fresh search; use an unscoped search for whole-album review copies.
 The list defaults to **Ready only**; unready collections remain disabled when revealed. The user selects a ready set,

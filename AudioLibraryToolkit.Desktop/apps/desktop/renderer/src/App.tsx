@@ -3121,28 +3121,28 @@ export function App() {
                       return (
                         <div className="catalog-picker-row" key={`${catalogSelectionKey(collection)}-${index}`}>
                           <div className="catalog-folder-row">
-                          <label className="run-source-option">
-                            <input type="checkbox" name={`${selectedOperation}-catalog`}
-                              value={catalogSelectionKey(collection)}
-                              checked={ready && selectedCatalogPaths.includes(catalogSelectionKey(collection))}
-                              disabled={!ready}
-                              onChange={(event) => setCatalogSelected(catalogSelectionKey(collection), event.target.checked)} />
-                            <span className="run-source-details">
-                              <strong title={name}>{name}</strong>
-                              <span title={location}>{location}</span>
-                            </span>
-                            <span className={ready ? "run-source-estimate" : "run-source-unavailable"}
-                              title={ready ? `${collection.albumCount} albums, ${collection.trackCount} tracks`
-                                : collection.reason || collection.status}>
-                              {ready ? `${collection.albumCount.toLocaleString()} albums` :
-                                collection.reason || collection.status}
-                            </span>
-                            {selectedOperation === "duplicates" && resultCatalogPaths.has(catalogSelectionKey(collection)) &&
-                              <span className="duplicate-result-collection-badge">In results</span>}
-                          </label>
-                          {ready && selectedCatalogPaths.includes(catalogSelectionKey(collection)) &&
-                            folderPicker(catalogSelectionKey(collection), collection.sourcePath,
-                              { libraryId: catalogSelectionKey(collection) })}
+                            <label className="run-source-option">
+                              <input type="checkbox" name={`${selectedOperation}-catalog`}
+                                value={catalogSelectionKey(collection)}
+                                checked={ready && selectedCatalogPaths.includes(catalogSelectionKey(collection))}
+                                disabled={!ready}
+                                onChange={(event) => setCatalogSelected(catalogSelectionKey(collection), event.target.checked)} />
+                              <span className="run-source-details">
+                                <strong title={name}>{name}</strong>
+                                <span title={location}>{location}</span>
+                              </span>
+                              <span className={ready ? "run-source-estimate" : "run-source-unavailable"}
+                                title={ready ? `${collection.albumCount} albums, ${collection.trackCount} tracks`
+                                  : collection.reason || collection.status}>
+                                {ready ? `${collection.albumCount.toLocaleString()} albums` :
+                                  collection.reason || collection.status}
+                              </span>
+                              {selectedOperation === "duplicates" && resultCatalogPaths.has(catalogSelectionKey(collection)) &&
+                                <span className="duplicate-result-collection-badge">In results</span>}
+                            </label>
+                            {ready && selectedCatalogPaths.includes(catalogSelectionKey(collection)) &&
+                              folderPicker(catalogSelectionKey(collection), collection.sourcePath,
+                                { libraryId: catalogSelectionKey(collection) })}
                           </div>
                         </div>
                       );

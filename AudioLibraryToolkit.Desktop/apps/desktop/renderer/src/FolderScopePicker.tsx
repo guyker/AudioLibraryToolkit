@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 type Source = { inputPath: string } | { libraryId: string };
 
@@ -11,6 +11,27 @@ export function FolderScopePicker({ source, excluded, onChange, disabled }: {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [listings, setListings] = useState<Record<string, { children?: string[]; error?: string }>>({});
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !pickerRef.current?.contains(event.target)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        pickerRef.current?.querySelector<HTMLButtonElement>(".folder-scope-trigger")?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [open]);
 
   async function load(parent: string) {
     setListings((current) => ({ ...current, [parent]: {} }));
@@ -57,14 +78,26 @@ export function FolderScopePicker({ source, excluded, onChange, disabled }: {
     })}</ul>;
   }
 
-  return <div className="folder-scope-picker">
-    <button type="button" className="quiet-button compact-button" aria-expanded={open} disabled={disabled}
+  return <div className="folder-scope-picker" ref={pickerRef}>
+    <button type="button" className="folder-scope-trigger" aria-expanded={open} aria-controls={popoverId}
+      disabled={disabled}
       onClick={() => {
         setOpen(!open);
         if (!open) void load("");
-      }}>Choose folders{excluded.length > 0 ? ` (${excluded.length} excluded)` : ""}</button>
-    {excluded.length > 0 && <button type="button" className="quiet-button compact-button"
-      disabled={disabled} onClick={() => onChange([])}>Include all folders</button>}
-    {open && tree("")}
+      }}>
+      {excluded.length > 0 ? `${excluded.length} excluded` : "All folders"}
+      <span aria-hidden="true">▾</span>
+    </button>
+    <div className="folder-scope-popover" id={popoverId} role="region" aria-label="Included folders" hidden={!open}>
+      <div className="folder-scope-heading">
+        <div>
+          <strong>Included folders</strong>
+          <p>All folders are included unless unchecked.</p>
+        </div>
+        {excluded.length > 0 && <button type="button" className="folder-scope-reset"
+          disabled={disabled} onClick={() => onChange([])}>Include all</button>}
+      </div>
+      {tree("")}
+    </div>
   </div>;
 }
