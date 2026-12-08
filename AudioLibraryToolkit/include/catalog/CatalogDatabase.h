@@ -60,6 +60,7 @@ struct CatalogRemovalPreview
 
 struct CatalogDatabaseInfo
 {
+    bool exists{ true };
     std::uintmax_t fileBytes{ 0 };
     std::uintmax_t walBytes{ 0 };
     std::int64_t pageSize{ 0 };

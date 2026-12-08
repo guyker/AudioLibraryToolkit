@@ -43,8 +43,9 @@ records and root reservation. **Delete saved data** requires a new SQLite backup
 library transactionally only after the backup validates. It never deletes source files or external JSON/archive
 exports. Both actions are generation-bound; a stale selection or a catalog job with an unfinished registered
 reservation is rejected. Overlap failures
-identify both the selected and retained collection and explain that disabled/removed Settings entries do not release
-the saved root.
+identify both the selected and retained collection, whether the selected folder contains or is inside the saved one,
+and the resolved selected root when it differs from the configured path (for example a mapped drive letter resolved
+to its network share). They explain that disabled/removed Settings entries do not release the saved root.
 
 Worker database maintenance (`database.maintenance.v1`) reports database facts, integrity, content statistics and
 saved files missing from disk; creates validated backups; optimizes the file; repoints a moved collection to its new

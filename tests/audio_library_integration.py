@@ -4212,6 +4212,7 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("overlaps saved collection", conflict_message)
         self.assertIn("Parent", conflict_message)
         self.assertIn("enabled in Settings", conflict_message)
+        self.assertIn("the selected folder is inside the saved one", conflict_message)
 
         _, deleted, delete_text = worker_request("managed-delete", "deleteCatalog", {
             "libraryId": parent_id, "generation": str(parent["generation"]), "backupPath": str(backup),
@@ -4329,6 +4330,15 @@ class ConversionTests(unittest.TestCase):
                     "SELECT (SELECT COUNT(*) FROM files), (SELECT COUNT(*) FROM albums), "
                     "(SELECT COUNT(*) FROM catalog_runs)").fetchone()
 
+        _, fresh_info, fresh_records = worker_request("db-info-fresh", "databaseInfo", {})
+        self.assertEqual(fresh_info["status"], "succeeded", fresh_info)
+        self.assertEqual((fresh_records[0]["exists"], fresh_records[0]["currentFiles"]), (False, 0))
+        _, fresh_stats, fresh_stats_records = worker_request("db-stats-fresh", "catalogStatistics", {})
+        self.assertEqual((fresh_stats["status"], fresh_stats_records[0]["files"]), ("succeeded", 0))
+        _, fresh_check, fresh_check_text = worker_request("db-check-fresh", "checkDatabase", {})
+        self.assertEqual(fresh_check["status"], "failed", fresh_check)
+        self.assertFalse(database.exists())
+
         events, scanned, _ = worker_request("db-scan", "catalog", {
             "inputPath": str(source), "profile": "standard", "fullRescan": True})
         self.assertEqual(scanned["status"], "succeeded", events)
@@ -4341,6 +4351,7 @@ class ConversionTests(unittest.TestCase):
         _, info, info_records = worker_request("db-info", "databaseInfo", {})
         self.assertEqual(info["status"], "succeeded", info)
         self.assertEqual(info_records[0]["type"], "databaseInfo")
+        self.assertTrue(info_records[0]["exists"])
         self.assertEqual((info_records[0]["activeCollections"], info_records[0]["currentFiles"]), (1, 2))
         _, checked, check_records = worker_request("db-check", "checkDatabase", {})
         self.assertEqual((checked["status"], check_records[0]["ok"]), ("succeeded", True))

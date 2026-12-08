@@ -215,7 +215,7 @@ them. Each emits one JSON record per line on the stdout output event, identified
 
 | Operation | Record `type` | Fields |
 |---|---|---|
-| `databaseInfo` | `databaseInfo` | `databasePath`, `fileBytes`, `walBytes`, `pageSize`, `pageCount`, `freelistCount`, `journalMode`, `schemaVersion`, `createdUtc`, `sqliteVersion`, `activeCollections`, `forgottenCollections`, `runs`, `currentAlbums`, `currentFiles`, `removedAlbums`, `removedFiles` |
+| `databaseInfo` | `databaseInfo` | `databasePath`, `exists` (false before the first catalog build; counts and sizes are then zero), `fileBytes`, `walBytes`, `pageSize`, `pageCount`, `freelistCount`, `journalMode`, `schemaVersion`, `createdUtc`, `sqliteVersion`, `activeCollections`, `forgottenCollections`, `runs`, `currentAlbums`, `currentFiles`, `removedAlbums`, `removedFiles` |
 | `checkDatabase` | `databaseCheck` | `ok: true`; integrity or foreign-key failures complete as `failed` with a diagnostic |
 | `backupDatabase` | `databaseBackup` | `backupPath` |
 | `catalogStatistics` | `catalogStatistics` | `albums`, `files`, `totalBytes`, `totalDurationSeconds`, and count maps `formats`, `sampleRates`, `bitDepths`, `channels`, `missingTags`, `findingSeverities`, `findingCodes` over current records |

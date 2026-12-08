@@ -53,6 +53,8 @@ export const DATABASE_MAINTENANCE_FEATURE = "database.maintenance.v1";
 export interface DatabaseInfoRecord {
   type: "databaseInfo";
   databasePath: string;
+  /** False when no catalog has been built yet; counts are then zero. Older workers omit it. */
+  exists?: boolean;
   fileBytes: number;
   walBytes: number;
   pageSize: number;

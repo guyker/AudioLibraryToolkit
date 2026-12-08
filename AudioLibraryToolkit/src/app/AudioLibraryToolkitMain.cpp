@@ -5293,11 +5293,23 @@ static int runCatalog(const CommandLineOptions& request,
                 &MediaDirectoryElement::libraryId);
             const auto configurationState = configured == settings->MediaDirectoryList.end()
                 ? "not in Settings" : configured->isActive ? "enabled in Settings" : "disabled in Settings";
-            spdlog::error("Selected collection '{}' ('{}') overlaps saved collection '{}' ('{}'; {}). "
-                "The saved catalog remains in this database even when its source is disabled or removed from "
-                "Settings. Use Manage saved collections to review or remove it.",
-                conflictingPlan->displayName, pathToUtf8(conflictingPlan->source),
-                entry.name, pathToUtf8(entry.currentRoot), configurationState);
+            // A mapped drive letter resolves to its network share, so both roots may look unrelated.
+            const auto selectedSource = pathToUtf8(conflictingPlan->source);
+            const auto resolvedSource = pathToUtf8(conflictingPlan->sourceKey);
+            const auto resolvedNote = selectedSource == resolvedSource
+                ? std::string{} : ", resolved as '" + resolvedSource + "'";
+            const auto savedKey = fs::weakly_canonical(entry.currentRoot);
+            const auto relation = isSameOrChildPath(savedKey, conflictingPlan->sourceKey) &&
+                    isSameOrChildPath(conflictingPlan->sourceKey, savedKey) ? "has the same folder as"
+                : isSameOrChildPath(savedKey, conflictingPlan->sourceKey) ? "contains"
+                : "is inside";
+            spdlog::error("Selected collection '{}' ('{}'{}) overlaps saved collection '{}' ('{}'; {}): the selected "
+                "folder {} the saved one. Collections in one database cannot overlap, because the same files would be "
+                "cataloged twice. The saved catalog remains in this database even when its source is disabled or "
+                "removed from Settings. To continue, permanently remove the saved collection (Saved collections > "
+                "Remove saved data; menu: Manage catalogs) or select a folder that does not overlap it.",
+                conflictingPlan->displayName, selectedSource, resolvedNote,
+                entry.name, pathToUtf8(entry.currentRoot), configurationState, relation);
             return 1;
         }
     }
@@ -5916,6 +5928,7 @@ int databaseInfo(const fs::path& databasePath, const AppSettingsJson& settings)
     if (!CatalogDatabase::ReadDatabaseInfo(databasePath, info, settings.CatalogStorageKind)) return 1;
     printDatabaseRecord("databaseInfo", [&](DatabaseJsonWriter& writer) {
         writeJsonString(writer, "databasePath", pathToUtf8(databasePath));
+        writer.Key("exists"); writer.Bool(info.exists);
         writer.Key("fileBytes"); writer.Uint64(info.fileBytes);
         writer.Key("walBytes"); writer.Uint64(info.walBytes);
         writer.Key("pageSize"); writer.Int64(info.pageSize);
@@ -6060,8 +6073,13 @@ int ApplicationServiceOperations::Database(const CommandLineOptions& options)
         if (!databaseHasNoCatalogJobs(databasePath, *settings, libraries)) return 1;
         CatalogDatabaseInfo before;
         CatalogDatabaseInfo after;
-        if (!CatalogDatabase::ReadDatabaseInfo(databasePath, before, settings->CatalogStorageKind) ||
-            !CatalogDatabase::Optimize(databasePath, settings->CatalogStorageKind) ||
+        if (!CatalogDatabase::ReadDatabaseInfo(databasePath, before, settings->CatalogStorageKind)) return 1;
+        if (!before.exists) {
+            spdlog::error("No catalog database exists yet at '{}'. Build a catalog to create it.",
+                pathToUtf8(databasePath));
+            return 1;
+        }
+        if (!CatalogDatabase::Optimize(databasePath, settings->CatalogStorageKind) ||
             !CatalogDatabase::ReadDatabaseInfo(databasePath, after, settings->CatalogStorageKind)) return 1;
         printDatabaseRecord("databaseOptimized", [&](DatabaseJsonWriter& writer) {
             writer.Key("bytesBefore"); writer.Uint64(before.fileBytes + before.walBytes);

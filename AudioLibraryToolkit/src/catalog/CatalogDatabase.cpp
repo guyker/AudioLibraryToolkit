@@ -1627,8 +1627,21 @@ WHERE l.library_uid=? AND l.lifecycle_state='active' AND r.status='committed' AN
 }
 
 namespace {
+bool catalogDatabaseMissing(const fs::path& databasePath)
+{
+    std::error_code ec;
+    const auto status = fs::status(databasePath, ec);
+    if (status.type() == fs::file_type::not_found) return true;
+    if (ec) throw std::runtime_error("Cannot inspect catalog database: " + ec.message());
+    return false;
+}
+
 void openCatalogSnapshot(Database& database, const fs::path& databasePath, std::string_view storageKind)
 {
+    if (catalogDatabaseMissing(databasePath)) {
+        throw std::runtime_error("No catalog database exists yet at '" + pathUtf8(databasePath) +
+            "'. Build a catalog to create it.");
+    }
     const auto file = fs::canonical(databasePath);
     std::string error;
     if (!PlatformUtils::IsLocalCatalogStorage(file, storageKind, error)) throw std::runtime_error(error);
@@ -2396,6 +2409,11 @@ bool CatalogDatabase::ReadDatabaseInfo(const fs::path& databasePath, CatalogData
 {
     try {
         CatalogDatabaseInfo result;
+        if (catalogDatabaseMissing(databasePath)) {
+            result.exists = false;
+            info = std::move(result);
+            return true;
+        }
         const auto file = fs::canonical(databasePath);
         result.fileBytes = fileSizeOrZero(file);
         auto wal = file;
@@ -2453,6 +2471,10 @@ bool CatalogDatabase::ReadStatistics(const fs::path& databasePath, const std::ve
 {
     try {
         CatalogStatistics result;
+        if (catalogDatabaseMissing(databasePath)) {
+            statistics = std::move(result);
+            return true;
+        }
         Database database;
         openCatalogSnapshot(database, databasePath, storageKind);
         execute(database.handle, "BEGIN;");

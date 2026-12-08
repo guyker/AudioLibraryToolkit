@@ -183,7 +183,16 @@ export function DatabaseOverview({ supported, busy, collections, actionBar, onOp
         </div>
       )}
 
-      {info && (
+      {info && info.exists === false && (
+        <div className="database-summary">
+          <p className="field-note">
+            No catalog database yet. Build a catalog in Catalog library to create it at{" "}
+            <code title={info.databasePath}>{info.databasePath}</code>.
+          </p>
+        </div>
+      )}
+
+      {info && info.exists !== false && (
         <div className="database-summary">
           <dl className="catalog-manager-facts">
             <div><dt>Collections</dt><dd>{info.activeCollections.toLocaleString()} active
@@ -205,7 +214,7 @@ export function DatabaseOverview({ supported, busy, collections, actionBar, onOp
         </div>
       )}
 
-      {statistics && (
+      {statistics && info?.exists !== false && (
         <div className="database-statistics">
           <div className="section-heading">
             <h2>Library statistics</h2>
