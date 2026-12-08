@@ -43,6 +43,8 @@ function installBridge(report, profiles) {
   window.confirm = () => true;
   window.audioLibrary = {
     getSettings: async () => settings,
+    getFolderScopes: async () => ({ version: 1, scopes: {} }),
+    saveFolderScope: async () => ({ version: 1, scopes: {} }),
     saveSettings: async (value) => Object.assign(settings, value),
     discoverBackend: async () => "backend-b",
     readBackendConfiguration: async () => ({ schemaVersion: 1, path: "config", exists: true,

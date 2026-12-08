@@ -21,6 +21,7 @@ import {
   defaultDuplicateSelectionProfiles,
   validateDuplicateSelectionProfiles,
 } from "./duplicate-selection-profiles.mjs";
+import { readFolderScopes, saveFolderScope } from "./folder-scopes.mjs";
 import { getUnpackagedToolkitCandidate } from "./worker-candidates.mjs";
 import { defaultDesktopSettings, normalizeDesktopSettings, updatePauseScope } from "./ui-settings.mjs";
 
@@ -164,6 +165,10 @@ function settingsFile() {
 
 function duplicateSelectionProfilesFile() {
   return path.join(app.getPath("userData"), "duplicate-selection-profiles.json");
+}
+
+function folderScopesFile() {
+  return path.join(app.getPath("userData"), "folder-scopes.json");
 }
 
 
@@ -587,6 +592,9 @@ ipcMain.handle("settings:save-pause-scope", (_event, value) => savePauseScope(va
 ipcMain.handle("duplicates:selection-profiles:get", getDuplicateSelectionProfiles);
 ipcMain.handle("duplicates:selection-profiles:defaults", defaultDuplicateSelectionProfiles);
 ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDuplicateSelectionProfiles(value));
+ipcMain.handle("folder-scopes:get", () => readFolderScopes(folderScopesFile()));
+ipcMain.handle("folder-scopes:save", (_event, key, excludedFolders) =>
+  saveFolderScope(folderScopesFile(), key, excludedFolders));
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("catalogs:list", listCatalogCollections);

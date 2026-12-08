@@ -5,7 +5,7 @@ title: "Keep run-source choices private to the session"
 area: [Desktop]
 status: active
 created: 2026-12-02
-reviewed: 2026-12-06
+reviewed: 2026-12-08
 cites:
   - path: apps/desktop/renderer/src/App.tsx
     symbol: App

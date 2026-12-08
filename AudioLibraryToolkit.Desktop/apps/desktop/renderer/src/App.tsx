@@ -422,6 +422,11 @@ export function App() {
   const [audioInputPath, setAudioInputPath] = useState("");
   const [sourceOverrides, setSourceOverrides] = useState<Record<string, boolean>>({});
   const [folderScopes, setFolderScopes] = useState<Record<string, string[]>>({});
+  const [folderScopesReady, setFolderScopesReady] = useState(false);
+  const [folderScopeSaving, setFolderScopeSaving] = useState(false);
+  const [folderScopeError, setFolderScopeError] = useState("");
+  const folderScopeDirtyRef = useRef(new Map<string, string[]>());
+  const folderScopePendingRef = useRef(0);
   const [databaseActionBar, setDatabaseActionBar] = useState<HTMLElement | null>(null);
   const [albumEstimates, setAlbumEstimates] = useState<Record<string, { count?: number; error?: string }>>({});
   const [operationPaths, setOperationPaths] = useState({
@@ -668,12 +673,68 @@ export function App() {
   const usesCatalogInput = selectedOperation === "duplicates" ||
     selectedOperation === "trackDuplicates" || selectedOperation === "exportCatalogCsv";
   const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "catalog";
-  const folderScopeKey = (identity: string, root: string) =>
-    JSON.stringify([settings.backendPath, settings.configPath, selectedOperation, identity, root]);
+  const folderScopeKey = (operation: string, identity: string, root: string) =>
+    JSON.stringify([settings.configPath.trim(), operation, identity, root]);
+  async function loadFolderScopes() {
+    setFolderScopesReady(false);
+    setFolderScopeError("");
+    try {
+      const store = await window.audioLibrary.getFolderScopes();
+      setFolderScopes(store.scopes);
+      setFolderScopesReady(true);
+    } catch (error) {
+      setFolderScopeError(`Could not load saved folder selections: ${
+        error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async function persistFolderScope(key: string, folders: string[]) {
+    folderScopeDirtyRef.current.set(key, folders);
+    folderScopePendingRef.current += 1;
+    setFolderScopeSaving(true);
+    try {
+      await window.audioLibrary.saveFolderScope(key, folders);
+      if (JSON.stringify(folderScopeDirtyRef.current.get(key)) === JSON.stringify(folders))
+        folderScopeDirtyRef.current.delete(key);
+      if (folderScopeDirtyRef.current.size === 0) setFolderScopeError("");
+    } catch (error) {
+      setFolderScopeError(`Could not save this folder selection: ${
+        error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      folderScopePendingRef.current -= 1;
+      setFolderScopeSaving(folderScopePendingRef.current > 0);
+    }
+  }
+  async function retryFolderScopePersistence() {
+    if (!folderScopesReady) {
+      await loadFolderScopes();
+      return;
+    }
+    folderScopePendingRef.current += 1;
+    setFolderScopeSaving(true);
+    try {
+      for (const [key, folders] of folderScopeDirtyRef.current) {
+        await window.audioLibrary.saveFolderScope(key, folders);
+        if (JSON.stringify(folderScopeDirtyRef.current.get(key)) === JSON.stringify(folders))
+          folderScopeDirtyRef.current.delete(key);
+      }
+      if (folderScopeDirtyRef.current.size === 0) setFolderScopeError("");
+    } catch (error) {
+      setFolderScopeError(`Could not save this folder selection: ${
+        error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      folderScopePendingRef.current -= 1;
+      setFolderScopeSaving(folderScopePendingRef.current > 0);
+    }
+  }
   const folderPicker = (identity: string, root: string, source: { inputPath: string } | { libraryId: string }) => {
-    const key = folderScopeKey(identity, root);
-    return <FolderScopePicker key={key} source={source} disabled={isRunning} excluded={folderScopes[key] ?? []}
-      onChange={(folders) => setFolderScopes((current) => ({ ...current, [key]: folders }))} />;
+    if (!selectedOperation) return null;
+    const key = folderScopeKey(selectedOperation, identity, root);
+    return <FolderScopePicker key={key} source={source} disabled={isRunning || !folderScopesReady}
+      excluded={folderScopes[key] ?? []}
+      onChange={(folders) => {
+        setFolderScopes((current) => ({ ...current, [key]: folders }));
+        void persistFolderScope(key, folders);
+      }} />;
   };
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
@@ -689,8 +750,11 @@ export function App() {
   const selectedSourceIds = selectedRows
     .map(({ library }) => library.LibraryId)
     .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
-  const inputFolderExclusions = selectedRows.map(({ key, library }) =>
-    folderScopes[folderScopeKey(key, library.mediaPath!)] ?? []);
+  const inputFolderExclusions = selectedRows.map(({ key, library }) => {
+    const identity = typeof library.LibraryId === "string" && library.LibraryId.trim()
+      ? library.LibraryId : key;
+    return folderScopes[folderScopeKey(selectedOperation ?? "", identity, library.mediaPath!)] ?? [];
+  });
   const selectedSourcesKey = JSON.stringify([selectedRows.map(({ key }) => key), inputFolderExclusions]);
   const sourcePathConflicts = findSourcePathConflicts(selectedRows.map(({ library }) => ({
     name: library.mediaName || library.mediaPath || "Unnamed library",
@@ -728,11 +792,11 @@ export function App() {
   const selectedCatalogIds = selectedCatalogs.map(catalogSelectionKey);
   const catalogFolderExclusions = Object.fromEntries(selectedCatalogs.flatMap((collection) => {
     const id = catalogSelectionKey(collection);
-    const folders = folderScopes[folderScopeKey(id, collection.sourcePath)];
+    const folders = folderScopes[folderScopeKey(selectedOperation ?? "", id, collection.sourcePath)];
     return folders?.length ? [[id, folders] as const] : [];
   }));
   const hasCatalogFolderExclusions = Object.keys(catalogFolderExclusions).length > 0;
-  const repairFolderExclusions = folderScopes[folderScopeKey("repair", audioInputPath)] ?? [];
+  const repairFolderExclusions = folderScopes[folderScopeKey("repair", "repair", audioInputPath)] ?? [];
   const folderPreviewKey = JSON.stringify([catalogFolderExclusions, repairFolderExclusions]);
   const inputPath = usesCatalogInput ? selectedCatalogIds[0] ?? "" : operationSourcePath;
   const readyCatalogCount = catalogInventory.filter((collection) => collection.status === "ready").length;
@@ -1014,6 +1078,10 @@ export function App() {
     }, 300);
     return () => { active = false; window.clearTimeout(timer); };
   }, [estimatePathsKey]);
+
+  useEffect(() => {
+    void loadFolderScopes();
+  }, []);
 
   useEffect(() => {
     void window.audioLibrary.getSettings().then((value) => {
@@ -1311,6 +1379,7 @@ export function App() {
   const duplicateSearchBusy = isRunning || !!duplicatePreparation;
   const duplicateSearchState = duplicateReportFreshness?.state ?? (duplicateSearchBusy ? "searching" : "none");
   const duplicateSearchDisabled = duplicateSearchBusy || duplicateInputsPending ||
+    !folderScopesReady || folderScopeSaving || !!folderScopeError ||
     (usesCatalogPicker && !catalogSetKey) || (!!reportPath.trim() && savedDuplicateProfile === undefined);
   const duplicateSearchScope = usesCatalogPicker && selectedCatalogs.length > 0
     ? ` (${selectedCatalogs.length} ${selectedCatalogs.length === 1 ? "collection" : "collections"})` : "";
@@ -1672,6 +1741,12 @@ export function App() {
   }
 
   async function startOperation() {
+    if (!folderScopesReady || folderScopeSaving || folderScopeError) {
+      setErrorMessage(folderScopeError || (folderScopeSaving
+        ? "Wait for folder selections to finish saving before starting an operation."
+        : "Wait for saved folder selections to load before starting an operation."));
+      return;
+    }
     const setKey = usesCatalogPicker ? catalogSetKey : "";
     if (usesCatalogInput && duplicateInputsPending) return;
     const operationInput = inputPath.trim();
@@ -2464,6 +2539,19 @@ export function App() {
           </div>
         )}
 
+        {(!folderScopesReady || folderScopeSaving || folderScopeError) && (
+          <div className="alert" role={folderScopeError ? "alert" : "status"}>
+            <strong>Folder selections</strong>
+            <span>{folderScopeError || (folderScopeSaving
+              ? "Saving folder selections…"
+              : "Loading saved folder selections…")}</span>
+            {folderScopeError && <button type="button" className="quiet-button compact-button"
+              onClick={() => void retryFolderScopePersistence()}>
+              {folderScopesReady ? "Retry save" : "Retry"}
+            </button>}
+          </div>
+        )}
+
         {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage || pendingResumeChanges) && (
           <section className="unfinished-work" aria-label="Unfinished work">
             <div className="unfinished-head">
@@ -2996,7 +3084,10 @@ export function App() {
                             </span>}
                             {unavailable && <span className="run-source-unavailable">Folder required</span>}
                           </label>
-                          {checked && folderPicker(key, library.mediaPath!, { inputPath: library.mediaPath! })}
+                          {checked && folderPicker(
+                            typeof library.LibraryId === "string" && library.LibraryId.trim()
+                              ? library.LibraryId : key,
+                            library.mediaPath!, { inputPath: library.mediaPath! })}
                           </div>
                         );
                       })}
@@ -3713,7 +3804,8 @@ export function App() {
               {duplicateSearchAction}
             </button>
           ) : (
-            <button className="primary-button" type="button" disabled={isRunning ||
+            <button className="primary-button" type="button"
+              disabled={!folderScopesReady || folderScopeSaving || !!folderScopeError || isRunning ||
               (usesConfiguredSources && selectedSources.length === 0) ||
               (usesCatalogInput && (duplicateInputsPending || selectedCatalogs.length === 0))}
               onClick={() => void startOperation()}>

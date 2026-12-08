@@ -49,6 +49,16 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
   };
   window.defaultReads = 0;
   window.saveCount = 0;
+  window.savedSecondSourceScope = JSON.stringify([
+    "generated-config.json", "convert", "d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841", "C:\\fixture\\Second",
+  ]);
+  window.staleFirstSourceScope = JSON.stringify([
+    "generated-config.json", "convert", "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", "C:\\fixture\\OldFirst",
+  ]);
+  window.folderScopeStore = { version: 1, scopes: {
+    [window.savedSecondSourceScope]: ["Album"], [window.staleFirstSourceScope]: ["Album"],
+  } };
+  window.folderScopeSaveCount = 0;
   window.operations = [];
   window.estimateRequests = [];
   window.jobListCalls = 0;
@@ -66,6 +76,13 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
   };
   window.audioLibrary = {
     getSettings: async () => structuredClone(window.desktopSettings),
+    getFolderScopes: async () => structuredClone(window.folderScopeStore),
+    saveFolderScope: async (key, excludedFolders) => {
+      window.folderScopeSaveCount++;
+      if (excludedFolders.length) window.folderScopeStore.scopes[key] = structuredClone(excludedFolders);
+      else delete window.folderScopeStore.scopes[key];
+      return structuredClone(window.folderScopeStore);
+    },
     listSourceFolders: async (_source, parent) => parent === "" ? ["Album", "Other"] :
       parent === "Album" ? ["Bonus"] : [],
     listCatalogCollections: async () => ({ supported: tooltipFixture, collections: tooltipFixture ? [{
@@ -387,8 +404,14 @@ async function exercise() {
   const defaultSecondUnchecked = !secondSource().checked;
   secondSource().click();
   await until(() => document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 2);
+  await until(() => !document.querySelector(".folder-scope-trigger").disabled);
+  const restoredSecondSourceScope = document.querySelectorAll(".configured-picker-row")[1]
+    .querySelector(".folder-scope-trigger").textContent.includes("1 excluded");
   const scopeRow = document.querySelector(".configured-picker-row");
   const scopeTrigger = scopeRow.querySelector(".folder-scope-trigger");
+  const firstSourceScope = JSON.stringify([
+    "generated-config.json", "convert", "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", "C:\\fixture\\First",
+  ]);
   const compactRowHeight = scopeRow.getBoundingClientRect().height;
   const defaultScopeLabel = scopeTrigger.textContent.includes("All folders");
   scopeTrigger.click();
@@ -401,11 +424,17 @@ async function exercise() {
   if (!includedFolder) throw Error("Folder scope popover did not list the generated source folders");
   includedFolder.click();
   await until(() => scopeTrigger.textContent.includes("1 excluded"));
+  await until(() => window.folderScopeStore.scopes[firstSourceScope]?.length === 1);
+  const folderScopeSavedOutsideConfiguration = window.folderScopeSaveCount === 1 &&
+    window.saveCount === 0;
   const scopeStayedInline = Math.abs(scopeRow.getBoundingClientRect().height - compactRowHeight) < 1;
   const scopeDidNotChangeLibrarySelection =
     document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 2;
   scopePopover.querySelector(".folder-scope-reset").click();
   await until(() => scopeTrigger.textContent.includes("All folders"));
+  await until(() => !Object.hasOwn(window.folderScopeStore.scopes, firstSourceScope));
+  const folderScopeResetSaved = window.folderScopeSaveCount === 2 &&
+    window.folderScopeStore.scopes[window.savedSecondSourceScope]?.[0] === "Album";
   scopeTrigger.click();
   await until(() => document.querySelector(".folder-scope-popover[hidden]"));
   const temporarySelectionNotSaved = window.saveCount === 0;
@@ -612,6 +641,8 @@ async function exercise() {
     savedProfiles: window.savedProfiles, restorePrompts: window.restorePrompts, allDisabledBlocked, profileResetDraftOnly,
     defaultSecondUnchecked, temporarySelectionNotSaved, singleLineSource, previewBatch, executionBatch, batchProgressReset,
     defaultScopeLabel, scopeStayedInline, scopeDidNotChangeLibrarySelection,
+    oldRootScopeIgnored: defaultScopeLabel,
+    restoredSecondSourceScope, folderScopeSavedOutsideConfiguration, folderScopeResetSaved,
     previewInvalidated, stalePreviewIgnored, staleEstimateIgnored, scanBatch, estimateErrorVisible, privateSelectionSurvivedSave,
     temporaryOverrideAvailable, runPrompts: window.runPrompts, sourceSelectionNotSaved };
 }
@@ -638,6 +669,7 @@ async function exerciseRepeatedSources() {
   await until(() => inputs().every((input) => input.checked) && document.querySelector(".source-repeat-warning"));
   const warning = document.querySelector(".source-repeat-warning").textContent;
   const pickers = [...document.querySelectorAll(".folder-scope-picker")];
+  await until(() => pickers.every((picker) => !picker.querySelector(".folder-scope-trigger").disabled));
   pickers[0].querySelector("button").click();
   await until(() => pickers[0].querySelector('[aria-label="Expand Album"]'));
   pickers[0].querySelector('[aria-label="Expand Album"]').click();
@@ -650,6 +682,7 @@ async function exerciseRepeatedSources() {
   await until(() => pickers[1].querySelectorAll(".folder-scope-list input").length === 2);
   pickers[1].querySelectorAll(".folder-scope-list input")[1].click();
   pickers[1].querySelector("button").click();
+  await until(() => !button("Preview plan").disabled);
   window.holdOperation = true;
   button("Preview plan").click();
   await until(() => window.operations.length === 1);
@@ -966,6 +999,10 @@ app.whenReady().then(async () => {
   assert.ok(result.defaultSecondUnchecked && result.temporarySelectionNotSaved && result.sourceSelectionNotSaved);
   assert.ok(result.defaultScopeLabel && result.scopeStayedInline && result.scopeDidNotChangeLibrarySelection,
     "Folder scope should stay compact and separate from collection selection");
+  assert.ok(result.oldRootScopeIgnored && result.restoredSecondSourceScope &&
+    result.folderScopeSavedOutsideConfiguration &&
+    result.folderScopeResetSaved,
+    "Folder exclusions should persist separately from backend configuration and reset durably");
   assert.deepEqual(result.previewBatch.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\Second"]);
   assert.equal(result.previewBatch.mode, "preview");
   assert.ok(result.batchProgressReset);

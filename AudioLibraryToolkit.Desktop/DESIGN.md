@@ -14,7 +14,7 @@ console wording are not APIs.
 | Renderer | `apps/desktop/renderer/src/App.tsx` | Operation forms, previews, results, tag choices, settings editors, saved-catalog management and duplicate review; request/selection and settings-patch rules live in UI-independent `duplicateReview.mjs`, `catalogOperations.mjs` and `configurationEditor.mjs`; the Settings tabs, control types, allowed values and tooltip text for every backend setting live in `configurationFields.mjs` |
 | Duplicate comparison and suggestions | `apps/desktop/renderer/src/DuplicateGroups.tsx`, `duplicateComparison.mjs`, `duplicateAutoSelect.mjs` | Lazy, collapsible group/pair/track presentation; report-only scoring and pre-check suggestions with per-album explanations |
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
-| Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, catalog inventory and maintenance, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
+| Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs`, `folder-scopes.mjs` | Settings, versioned Desktop-owned selection profiles and folder scopes, catalog inventory and maintenance, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Duplicate report reader | `apps/desktop/desktop/duplicate-report-reader.mjs`, `duplicate-report-worker.mjs` | Background file parsing/validation, one validated snapshot and bounded group transfers to the renderer |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
 | Source batches and estimates | `apps/desktop/desktop/source-batch.mjs`, `album-estimates.mjs` | Sequential Desktop-only source batches and asynchronous read-only album-folder estimates |
@@ -117,6 +117,14 @@ processed twice and that catalog publication refuses overlapping roots. Windows 
 separator, trailing-separator and extended-path-prefix variants. Warnings update with the session-only selection,
 appear inline and in execution confirmation, and do not block, uncheck or deduplicate entries. Background album
 estimates can still be shared for the same path.
+Folder exclusions persist in a separate versioned `folder-scopes.json` file under Electron's user-data directory,
+never in backend configuration. The store is loaded before operation actions are enabled and is exposed only through
+narrow preload methods. Each scope is keyed by backend-config path, operation, stable library/collection identity and
+source root; a changed root therefore starts with all folders included instead of inheriting stale exclusions.
+Exclusions are relative paths, so newly added folders remain included. Empty selections remove their stored entry.
+Writes are serialized and atomically replace the store; load or save errors stay visible and block starting an operation
+until the saved selection can be read or the pending change retried. Temporary library/collection checkboxes remain
+session-only.
 With no selected source, preview/start is disabled. Ad-hoc sources must be added in Library & paths; Repair retains
 its manual path field.
 Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinary explicit-input request per selected
@@ -144,10 +152,11 @@ collections by stable library ID. Unready entries are visible but disabled; ther
 All collections start unchecked when the app first opens Find;
 configuration activity does not select duplicate inputs. Choices are private to the current Desktop connection
 and survive navigation and inventory rechecks; newly discovered collections remain unchecked.
-Each selected source or saved catalog can also retain a session-only folder scope, keyed by action and collection.
-The picker loads one level on demand through `listSourceFolders`; it excludes subtrees without changing roots or
-membership. Batches carry exclusions by source entry, not by path, and duplicate freshness includes the submitted
-scope. Scoped searches cannot run whole-album review copies.
+Each selected source or saved catalog can also retain a folder scope in the Desktop user-data store, keyed by
+operation and collection identity with its source root as a guard. The picker loads one level on demand through
+`listSourceFolders`; it excludes subtrees without changing roots or membership. Batches carry exclusions by source
+entry, not by path, and duplicate freshness includes the submitted scope. Scoped searches cannot run whole-album
+review copies.
 The collection availability filter defaults to **Ready only**. Three visible buttons (**Ready only**, **Not ready**,
 **All collections**) show their counts and apply immediately; the pressed state identifies the active filter.
 Filtering changes visibility only, retaining checked collections and displayed results without launching work.

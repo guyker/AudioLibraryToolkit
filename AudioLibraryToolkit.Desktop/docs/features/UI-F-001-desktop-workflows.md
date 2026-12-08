@@ -127,8 +127,10 @@ Every collection starts unchecked on the first visit, regardless of its configur
 On Convert, Catalog, Repair, Find duplicates, Track duplicates and Export, the inline folder-scope control reads
 **All folders** by default and shows the excluded-folder count when narrowed. Open it to expand a branch and
 uncheck a folder to skip its entire subtree, or use **Include all** to reset that collection for that action.
-The folder tree opens in a compact popover without adding rows to the collection list. Selection remains private
-to the current session.
+The folder tree opens in a compact popover without adding rows to the collection list. Exclusions persist between
+sessions in Desktop user data, separated by operation and collection identity, and are not part of the backend
+configuration. If the source root changes, the picker starts with all folders included. Empty exclusions remove the
+saved scope; all folders remain included by default, including newly added folders.
 Catalog refreshes keep previously saved rows under excluded folders and do not replace full JSON exports.
 Changing duplicate folder scope requires a fresh search; use an unscoped search for whole-album review copies.
 The list defaults to **Ready only**; unready collections remain disabled when revealed. The user selects a ready set,

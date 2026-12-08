@@ -8,6 +8,9 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   getDefaultDuplicateSelectionProfiles: () => ipcRenderer.invoke("duplicates:selection-profiles:defaults"),
   saveDuplicateSelectionProfiles: (profiles) =>
     ipcRenderer.invoke("duplicates:selection-profiles:save", profiles),
+  getFolderScopes: () => ipcRenderer.invoke("folder-scopes:get"),
+  saveFolderScope: (key, excludedFolders) =>
+    ipcRenderer.invoke("folder-scopes:save", key, excludedFolders),
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
   listSourceFolders: (source, parent) => ipcRenderer.invoke("sources:folders", source, parent),

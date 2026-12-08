@@ -41,6 +41,8 @@ function installBridge(reports, profiles) {
   };
   window.audioLibrary = {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
+    getFolderScopes: async () => ({ version: 1, scopes: {} }),
+    saveFolderScope: async () => ({ version: 1, scopes: {} }),
     getDuplicateSelectionProfiles: () => new Promise((resolve) => {
       window.finishLoadingProfile = () => resolve(profiles);
     }),

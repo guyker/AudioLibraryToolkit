@@ -32,6 +32,8 @@ On Library & paths this clears the output root/source list, never the folders th
 Add and name source folders in **Settings > Library & paths**. Convert audio and Build a catalog use that configured
 list rather than a second manual source field. Check one or more **Libraries to process**; initial checks follow
 Settings, but changes (including temporarily checking a disabled source) stay private to this session.
+Folder exclusions selected from the inline **All folders** picker persist separately in Desktop user data, not in the
+backend configuration. They are remembered per operation and library and are not carried over when a library's root changes.
 Selected sources run sequentially, stopping on failure or cancellation. Conversion previews them all before confirmation.
 Convert, repair and scan offer one **Pause** button. Choose **After the current album** (default) or
 **After the current track** in **Settings > Library work > Pause policy**, then **Save library work settings**.

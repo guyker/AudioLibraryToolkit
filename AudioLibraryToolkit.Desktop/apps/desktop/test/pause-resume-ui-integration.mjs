@@ -76,6 +76,25 @@ async function runIntegration() {
     console.log("Loaded actual Electron main process");
     await loaded;
     console.log("Loaded actual Desktop renderer");
+    const folderScopeKey = JSON.stringify([
+      configPath, "convert", "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5", inputPath,
+    ]);
+    assert.deepEqual(await window.webContents.executeJavaScript("window.audioLibrary.getFolderScopes()"),
+      { version: 1, scopes: {} });
+    await window.webContents.executeJavaScript(
+      `window.audioLibrary.saveFolderScope(${JSON.stringify(folderScopeKey)}, ["Disc 1/Bonus"])`);
+    const folderScopeFile = path.join(app.getPath("userData"), "folder-scopes.json");
+    assert.deepEqual(JSON.parse(await readFile(folderScopeFile, "utf8")), {
+      version: 1, scopes: { [folderScopeKey]: ["Disc 1/Bonus"] },
+    });
+    assert.deepEqual(await window.webContents.executeJavaScript("window.audioLibrary.getFolderScopes()"),
+      { version: 1, scopes: { [folderScopeKey]: ["Disc 1/Bonus"] } });
+    assert.equal(JSON.parse(await readFile(path.join(app.getPath("userData"), "ui-settings.json"), "utf8"))
+      .folderScopes, undefined);
+    await window.webContents.executeJavaScript(
+      `window.audioLibrary.saveFolderScope(${JSON.stringify(folderScopeKey)}, [])`);
+    assert.deepEqual(await window.webContents.executeJavaScript("window.audioLibrary.getFolderScopes()"),
+      { version: 1, scopes: {} });
     const initial = await window.webContents.executeJavaScript(`(${async function exercise() {
       const until = async (probe) => {
         const start = performance.now();

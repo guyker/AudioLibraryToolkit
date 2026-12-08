@@ -19,6 +19,11 @@ export interface DuplicateSelectionProfiles {
   profiles: DuplicateSelectionProfile[];
 }
 
+export interface FolderScopeStore {
+  version: 1;
+  scopes: Record<string, string[]>;
+}
+
 interface DesktopSettings {
   backendPath: string;
   configPath: string;
@@ -60,6 +65,8 @@ interface AudioLibraryBridge {
   getDuplicateSelectionProfiles(): Promise<DuplicateSelectionProfiles>;
   getDefaultDuplicateSelectionProfiles(): Promise<DuplicateSelectionProfiles>;
   saveDuplicateSelectionProfiles(profiles: DuplicateSelectionProfiles): Promise<DuplicateSelectionProfiles>;
+  getFolderScopes(): Promise<FolderScopeStore>;
+  saveFolderScope(key: string, excludedFolders: string[]): Promise<FolderScopeStore>;
   getOperationPaths(libraryPath: string, outputDirectory: string): Promise<{
     catalogDirectory: string;
     reportPath: string;
