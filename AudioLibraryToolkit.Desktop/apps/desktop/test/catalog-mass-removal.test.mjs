@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  catalogMassRemovalRefusal, massRemovalConfirmation, massRemovalRetryRequest,
+  catalogMassRemovalRefusal, massRemovalConfirmation, massRemovalResumeRequest, massRemovalRetryRequest,
 } from "../renderer/src/catalogMassRemoval.mjs";
 
 const refusalText = "Shared catalog import failed for 'catalog.sqlite': The complete scan would remove 13 of 25 " +
@@ -41,6 +41,23 @@ test("log wording without the structured code never offers authorization", () =>
   assert.deepEqual(catalogMassRemovalRefusal({ status: "failed",
     diagnostics: [{ code: "catalog-mass-removal-required", message: "Refused.", actions: [] }] }),
   { filesToRemove: null, presentFiles: null });
+});
+
+test("resumes the refused catalog job with one-off authorization", () => {
+  const refused = { status: "failed",
+    diagnostics: [{ code: "catalog-mass-removal-required", message: refusalText, actions: [] }] };
+  const retry = massRemovalResumeRequest(
+    { work: { jobId: "catalog-1", operation: "catalog", input: "R:\\Music" }, skipSuspect: true }, refused);
+  assert.deepEqual(retry, {
+    filesToRemove: 13, presentFiles: 25, libraryId: null, sourceLabel: "R:\\Music", remainingSources: 0,
+    request: { operation: "resume", mode: "run",
+      parameters: { jobId: "catalog-1", skipSuspect: true, allowMassRemoval: true } },
+  });
+  assert.equal(massRemovalResumeRequest(
+    { work: { jobId: "convert-1", operation: "convert" }, skipSuspect: false }, refused), null);
+  assert.equal(massRemovalResumeRequest(null, refused), null);
+  assert.equal(massRemovalResumeRequest({ work: { jobId: "catalog-1", operation: "catalog" }, skipSuspect: false },
+    { status: "failed", diagnostics: [{ code: "operation-error", message: refusalText, actions: [] }] }), null);
 });
 
 test("does not offer authorization for other failures or operations", () => {

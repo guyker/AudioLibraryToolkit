@@ -404,7 +404,8 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         if (operation == "resume") {
             options.action = CommandAction::Resume;
             if (!getBool(params, "skipSuspect", options.skipSuspect, error) ||
-                !getBool(params, "acceptChanges", options.acceptJobChanges, error)) return false;
+                !getBool(params, "acceptChanges", options.acceptJobChanges, error) ||
+                !getBool(params, "allowMassRemoval", options.allowMassRemoval, error)) return false;
         }
         else {
             options.action = CommandAction::Jobs;
@@ -806,6 +807,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("source.folder-scope.v1");
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");
+        writer.String("jobs.resume-mass-removal.v1");
         writer.String("operation.pause.v1");
         writer.EndArray();
     });

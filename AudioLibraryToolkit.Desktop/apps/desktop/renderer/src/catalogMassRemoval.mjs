@@ -39,6 +39,30 @@ export function massRemovalRetryRequest(submitted, result) {
   };
 }
 
+// A resumed catalog job replays its saved request, so the confirmed retry resumes the same job with a
+// one-off authorization instead of starting a different run.
+export function massRemovalResumeRequest(resume, result) {
+  if (!resume || resume.work?.operation !== "catalog" || typeof resume.work.jobId !== "string" ||
+      !resume.work.jobId) return null;
+  const refusal = catalogMassRemovalRefusal(result);
+  if (!refusal) return null;
+  return {
+    ...refusal,
+    libraryId: null,
+    sourceLabel: typeof resume.work.input === "string" && resume.work.input ? resume.work.input : resume.work.jobId,
+    remainingSources: 0,
+    request: {
+      operation: "resume",
+      mode: "run",
+      parameters: {
+        jobId: resume.work.jobId,
+        ...(resume.skipSuspect ? { skipSuspect: true } : {}),
+        allowMassRemoval: true,
+      },
+    },
+  };
+}
+
 export function massRemovalConfirmation(retry, sourceName) {
   const counts = retry.filesToRemove !== null && retry.presentFiles !== null
     ? `${retry.filesToRemove} of ${retry.presentFiles} currently cataloged files`

@@ -42,7 +42,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | `validateConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
 | `saveConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
 | `listUnfinishedWork` | none | `includeStale`, `configPath` |
-| `resume` | `jobId` | `skipSuspect`, `acceptChanges`, `configPath` |
+| `resume` | `jobId` | `skipSuspect`, `acceptChanges`, `allowMassRemoval` (catalog jobs; feature `jobs.resume-mass-removal.v1`), `configPath` |
 | `dismissUnfinishedWork` | `jobId` | `configPath` |
 | `retryFailedItems` | `jobId` | `configPath` |
 
@@ -408,7 +408,10 @@ Older v1 workers may omit either field; clients must ignore unknown additive fie
 
 `resume` replays the job's original request with `resumed: true`: verified completed items are kept, and the item
 that was active when the job stopped is processed again. `skipSuspect` leaves out the recorded suspects;
-`acceptChanges` allows resuming after the output-shaping configuration changed (otherwise it fails). `retryFailedItems`
+`acceptChanges` allows resuming after the output-shaping configuration changed (otherwise it fails).
+`allowMassRemoval` authorizes a resumed catalog job's reconciliation above the safety threshold for that session only;
+the saved request keeps its original value, so a later resume asks again. Workers advertise it with
+`jobs.resume-mass-removal.v1`; clients must not send it to workers that do not advertise the feature. `retryFailedItems`
 reruns only failed items of a `failed-items` job in update mode. `dismissUnfinishedWork` forgets the job state only; it
 does not touch partial output or its marker. A `running` job cannot be resumed or dismissed.
 

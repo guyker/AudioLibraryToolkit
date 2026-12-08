@@ -261,6 +261,8 @@ int resumeJob(const CommandLineOptions& options)
     binding.skipSuspects = options.skipSuspect;
     binding.retryItems = record->retryItems;
     resumed.acceptJobChanges = options.acceptJobChanges;
+    // One-off authorization for this session only; the saved invocation keeps its original value.
+    if (resumed.action == CommandAction::Catalog && options.allowMassRemoval) resumed.allowMassRemoval = true;
     resumed.interactiveCatalogResume = options.interactiveCatalogResume;
     resumed.logLevel = options.logLevel;
     if (options.resumeJobs != -1) {

@@ -20,7 +20,9 @@ worker folder exclusion stops discovery and reconciliation under that subtree. E
 if the files are gone. The latest full scan remains visible, and partial JSON exports never replace a full export.
 Removals exceeding 20% of currently present files or exceeding 500 files require explicit authorization. The menu
 requests `REMOVE` after `RUN`; CLI `catalog` uses `--allow-mass-removal`, and worker `catalog` uses
-`allowMassRemoval: true`. The publication transaction recomputes the removal count and rolls back when mass removal
+`allowMassRemoval: true`. Resuming a refused catalog job takes the same one-off authorization (`resume
+--allow-mass-removal`, worker `resume` with `allowMassRemoval: true`); it is not saved with the job.
+The publication transaction recomputes the removal count and rolls back when mass removal
 is not authorized; a refused worker run reports diagnostic code `catalog-mass-removal-required`.
 Menu and `catalog` runs reject publication if another operation changed the library generation during the
 current extraction attempt. A different library ID cannot register an overlapping source root.

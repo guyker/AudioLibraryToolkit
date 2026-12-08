@@ -591,6 +591,8 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "Leave out items that were in progress during two consecutive interruptions (possible crash causes).");
     resume->add_flag("--accept-changes", options.acceptJobChanges,
         "Resume even though the configuration that shapes the output changed since the job started.");
+    resume->add_flag("--allow-mass-removal", options.allowMassRemoval,
+        "Catalog jobs only: authorize reconciliation above the safety threshold for this session.");
     resume->footer(command_footer(
         "Completed items are verified against the job journal and kept; the item that was in progress when the job stopped is redone. Sources are never modified. Exit code 3 means the job paused again; 1 means it needs review or failed.",
         "  AudioLibraryToolkit jobs list\n"

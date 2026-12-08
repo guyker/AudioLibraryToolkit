@@ -14,18 +14,28 @@ export interface MassRemovalSubmittedRequest {
 }
 
 export interface MassRemovalRetry extends MassRemovalRefusal {
-  libraryId: string;
+  /** Saved collection to update; null when the retry resumes an unfinished catalog job. */
+  libraryId: string | null;
+  /** Display fallback when no saved collection name applies. */
+  sourceLabel?: string;
   remainingSources: number;
   request: {
-    operation: "catalog";
+    operation: "catalog" | "resume";
     mode: "run";
     parameters: Record<string, unknown>;
-    inputLibraryIds: string[];
+    inputLibraryIds?: string[];
     inputFolderExclusions?: string[][];
   };
+}
+
+export interface MassRemovalResumeContext {
+  work: { jobId: string; operation: string; input?: string };
+  skipSuspect: boolean;
 }
 
 export declare function catalogMassRemovalRefusal(result: unknown): MassRemovalRefusal | null;
 export declare function massRemovalRetryRequest(
   submitted: MassRemovalSubmittedRequest | null, result: unknown): MassRemovalRetry | null;
+export declare function massRemovalResumeRequest(
+  resume: MassRemovalResumeContext | null, result: unknown): MassRemovalRetry | null;
 export declare function massRemovalConfirmation(retry: MassRemovalRetry, sourceName: string): string;

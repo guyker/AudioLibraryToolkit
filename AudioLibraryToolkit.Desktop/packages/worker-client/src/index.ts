@@ -43,6 +43,7 @@ export const CATALOG_CSV_EXPORT_FEATURE = "catalog.csv-export.v1";
 export const CATALOG_EXPORT_OPTIONS_FEATURE = "catalog.export-options.v1";
 /** Workers advertising this feature support catalog-guided repair candidate selection. */
 export const REPAIR_CATALOG_FINDINGS_FEATURE = "repair.catalog-findings.v1";
+export const RESUME_MASS_REMOVAL_FEATURE = "jobs.resume-mass-removal.v1";
 /** Workers advertising this feature support the unfinished-work operations. */
 export const JOBS_FEATURE = "jobs.resume.v1";
 /** Workers advertising this feature support the database inspection and maintenance operations. */
@@ -384,6 +385,7 @@ export interface WorkerOperationParameters {
   metadataSidecar?: "none" | "binary" | "json" | "both";
   tagIssueResolutions?: Partial<Record<TagIssueKind, TagIssueAction>>;
   fullRescan?: boolean;
+  /** catalog, or resume of a catalog job: one-off authorization above the reconciliation safety threshold. */
   allowMassRemoval?: boolean;
   profile?: "standard" | "verify" | "analyze";
   groupOverrides?: Partial<Record<"rawTags" | "findings" | "integrity" | "signal", boolean>>;
@@ -787,6 +789,8 @@ export class WorkerClient {
                     (request.parameters.catalogLibraryId !== undefined ||
                      request.parameters.catalogFindingCodes !== undefined)
                 ? REPAIR_CATALOG_FINDINGS_FEATURE
+                  : request.operation === "resume" && request.parameters.allowMassRemoval !== undefined
+                    ? RESUME_MASS_REMOVAL_FEATURE
                   : (DATABASE_OPERATIONS as readonly string[]).includes(request.operation)
                     ? DATABASE_MAINTENANCE_FEATURE
                   : undefined;

@@ -236,6 +236,7 @@ def main():
         if current_file_counts(cli_database) != (2, 0):
             raise AssertionError("Refused CLI mass removal changed catalog rows.")
 
+        jobs_before_worker = {job for job, _ in unfinished_catalog_jobs(executable, env)}
         denied_worker, worker_result = worker_catalog(
             executable, library_id, worker_config, None, env)
         if denied_worker.get("status") != "failed":
@@ -260,8 +261,21 @@ def main():
         if current_file_counts(cli_database) != (1, 1):
             raise AssertionError("Explicit CLI approval did not publish the removal.")
 
-        worker_approved, worker_result = worker_catalog(
-            executable, library_id, worker_config, True, env)
+        worker_jobs = [job for job in refused_jobs if job not in jobs_before_worker]
+        if len(worker_jobs) != 1:
+            raise AssertionError(f"Expected one refused worker catalog job, found {worker_jobs}.")
+        resume_events, worker_result = worker_request(
+            executable, "resume", {"jobId": worker_jobs[0]}, env)
+        resumed_denied = next(event for event in resume_events if event.get("type") == "completed")
+        if resumed_denied.get("status") != "failed" or not any(
+                diagnostic.get("code") == "catalog-mass-removal-required"
+                for diagnostic in resumed_denied.get("diagnostics", [])):
+            raise AssertionError(f"Resume bypassed the mass-removal safeguard: {resumed_denied}")
+        if current_file_counts(worker_database) != (2, 0):
+            raise AssertionError("Refused resume changed catalog rows.")
+        resume_events, worker_result = worker_request(
+            executable, "resume", {"jobId": worker_jobs[0], "allowMassRemoval": True}, env)
+        worker_approved = next(event for event in resume_events if event.get("type") == "completed")
         if worker_approved.get("status") != "succeeded":
             raise AssertionError(
                 f"Explicit worker approval failed: {worker_approved}\n{worker_result.stderr}")

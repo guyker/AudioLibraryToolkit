@@ -62,7 +62,7 @@ import { mapInSlices } from "./mapInSlices.mjs";
 import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
 import { resumeNeedsAcceptChanges } from "./resumeChanges.mjs";
 import {
-  massRemovalConfirmation, massRemovalRetryRequest,
+  massRemovalConfirmation, massRemovalResumeRequest, massRemovalRetryRequest,
   type MassRemovalRetry, type MassRemovalSubmittedRequest,
 } from "./catalogMassRemoval.mjs";
 import {
@@ -566,7 +566,9 @@ export function App() {
   } | null>(null);
   const activeResumeRef = useRef<{ work: UnfinishedWork; skipSuspect: boolean } | null>(null);
   const activeCatalogSubmissionRef = useRef<MassRemovalSubmittedRequest | null>(null);
-  const [pendingMassRemoval, setPendingMassRemoval] = useState<MassRemovalRetry | null>(null);
+  // The confirmed retry is valid only for the backend, configuration, output and database state that refused it.
+  const [pendingMassRemoval, setPendingMassRemoval] =
+    useState<(MassRemovalRetry & { context: string }) | null>(null);
   useEffect(() => { if (activeRequest) setPendingMassRemoval(null); }, [activeRequest]);
 
   async function refreshUnfinishedWork() {
@@ -585,6 +587,9 @@ export function App() {
   ]);
   const catalogContextRef = useRef(catalogContextKey);
   catalogContextRef.current = catalogContextKey;
+  useEffect(() => {
+    setPendingMassRemoval((pending) => pending && pending.context !== catalogContextKey ? null : pending);
+  }, [catalogContextKey]);
   const inventoryCurrent = inventoryContext === catalogContextKey;
   const catalogInventorySupported = inventoryCurrent ? inventorySupported : null;
   const catalogInventoryLoading = !inventoryCurrent || inventoryLoading;
@@ -830,6 +835,7 @@ export function App() {
   }
 
   function databaseChanged() {
+    setPendingMassRemoval(null);
     setDatabaseRevision((revision) => revision + 1);
     void refreshCatalogInventory();
   }
@@ -1169,15 +1175,17 @@ export function App() {
           : activeOperationRef.current === "exportCatalogCsv"
             ? `Catalog export saved in the catalog-export subfolder of ${activeOutputPathRef.current}.`
             : "";
-      if (activeOperationRef.current === "catalog") void refreshCatalogInventoryRef.current();
+      if (activeOperationRef.current === "catalog" || activeOperationRef.current === "resume") void refreshCatalogInventoryRef.current();
       if (result.status === "failed") {
         if (activeOperationRef.current === "resume" && resumeNeedsAcceptChanges(result) &&
             activeResumeRef.current) {
           setPendingResumeChanges(activeResumeRef.current);
         }
-        if (activeOperationRef.current === "catalog") {
-          setPendingMassRemoval(massRemovalRetryRequest(activeCatalogSubmissionRef.current, result));
-        }
+        const massRemoval = activeOperationRef.current === "catalog"
+          ? massRemovalRetryRequest(activeCatalogSubmissionRef.current, result)
+          : activeOperationRef.current === "resume"
+            ? massRemovalResumeRequest(activeResumeRef.current, result) : null;
+        setPendingMassRemoval(massRemoval ? { ...massRemoval, context: catalogContextRef.current } : null);
         setPreviewReady(false);
         setOperationFailure({
           message: activeOperationRef.current === "duplicates" && copied.length > 0
@@ -1235,7 +1243,7 @@ export function App() {
       if (activeOperationRef.current === "duplicates") {
         setReportRevision((current) => current + 1);
       }
-      if (activeOperationRef.current === "catalog") void refreshCatalogInventoryRef.current();
+      if (activeOperationRef.current === "catalog" || activeOperationRef.current === "resume") void refreshCatalogInventoryRef.current();
       setRunState("failed");
       setPreviewReady(false);
       const message = activeOperationRef.current === "duplicates" && activeDuplicateCopyPathsRef.current.length > 0
@@ -1847,9 +1855,15 @@ export function App() {
   async function confirmCatalogMassRemoval() {
     const retry = pendingMassRemoval;
     if (!retry || activeRequestRef.current) return;
-    const library = sourceLibraries.find(({ LibraryId }) => LibraryId === retry.libraryId);
-    const sourceName = library?.mediaName || library?.mediaPath || retry.libraryId;
+    if (retry.context !== catalogContextRef.current) {
+      setPendingMassRemoval(null);
+      return;
+    }
+    const library = retry.libraryId
+      ? sourceLibraries.find(({ LibraryId }) => LibraryId === retry.libraryId) : undefined;
+    const sourceName = library?.mediaName || library?.mediaPath || retry.sourceLabel || retry.libraryId || "this source";
     if (!window.confirm(massRemovalConfirmation(retry, sourceName))) return;
+    const resuming = retry.request.operation === "resume";
     setPendingMassRemoval(null);
     setErrorMessage("");
     setOperationFailure(null);
@@ -1861,7 +1875,7 @@ export function App() {
     setPauseRequested(null);
     setElapsedMs(0);
     runStartedAtRef.current = performance.now();
-    setRunOperationLabel(operationInfo.catalog.title);
+    setRunOperationLabel(resuming ? `Resume: ${operationInfo.catalog.title}` : operationInfo.catalog.title);
     setRunMessage(`Updating the catalog for ${sourceName} with your confirmation…`);
     pauseRequestedRef.current = null;
     activePauseScopeRef.current = settings.pauseScope ?? "album";
@@ -1869,7 +1883,8 @@ export function App() {
     activeRequestRef.current = requestId;
     activeSourceRef.current = 0;
     activeModeRef.current = "run";
-    activeOperationRef.current = "catalog";
+    // A confirmed resume is not re-offered if refused again; the user must start a new confirmation.
+    activeOperationRef.current = resuming ? "resume" : "catalog";
     activeResumeRef.current = null;
     activeFindContextRef.current = null;
     activeReportPathRef.current = "";

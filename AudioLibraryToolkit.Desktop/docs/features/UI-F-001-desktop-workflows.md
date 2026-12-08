@@ -288,7 +288,8 @@ rather than an invented cause.
       failures offer another-output selection; selection itself does not run or modify files and invalidates the preview.
 - [ ] A catalog run refused by the mass-removal safeguard offers **Confirm catalog update**; after confirmation only
       the refused source reruns with one-off `allowMassRemoval: true` and its folder exclusions. Log wording alone
-      never offers this authorization.
+      never offers this authorization. Resuming the refused job offers the same confirmation for that job, and a
+      pending confirmation is discarded after a backend, configuration, output or database change.
 - [x] Client tests reject malformed recovery/diagnostic fields, preserve diagnostic messages and accept legacy workers.
 - [x] Error-panel rendering retains Unicode paths, displays remediation, escapes raw diagnostics and hides unsupported
       recovery actions.

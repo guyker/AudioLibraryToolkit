@@ -343,7 +343,10 @@ A catalog run refused with diagnostic `catalog-mass-removal-required` offers **C
 explicit confirmation naming the counts, the app reruns only the refused source, with its folder exclusions and
 `allowMassRemoval: true`; later sources in the batch are not started. The authorization is never saved or sent by
 default, and a second refusal does not chain another retry. The backend removes the refused run's failed job once
-the authorized run completes, so Unfinished work does not keep offering it.
+the authorized run completes, so Unfinished work does not keep offering it. Resuming that job from Unfinished work
+is refused the same way and offers the same confirmation, which resumes the same job with one-off
+`allowMassRemoval: true`. A pending confirmation is discarded when the backend, configuration file or revision,
+output folder or database contents change, and when another operation starts.
 
 Run status, progress and the stop action live in a compact status strip independent of raw worker output.
 No log panel is docked in the workspace. `RunProgress` and `progressPresentation` provide the same fixed 76px strip and
