@@ -39,6 +39,9 @@ The saved policy also applies when resuming. Paused or interrupted (crashed or k
 are listed under **Unfinished work**, where you can resume, retry failed items or dismiss them; the desktop and
 toolkit must be updated together for this feature.
 Same-path entries can be selected independently; selecting both warns about repeated work and processes both.
+Selected parent/child source roots also warn immediately because the nested selection may process the same files;
+equivalent Windows paths such as `R:\music` and `\\?\R:\music` are treated as the same root. These warnings do not
+silently change the selection; the backend still rejects overlapping roots when publishing a catalog.
 Each selected source shows an approximate album-folder count, calculated in the background without reading audio.
 Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
@@ -60,7 +63,9 @@ it does not delete catalog records. **Forget** excludes saved records from dupli
 reserved. **Delete saved data** requires a SQLite backup and permanently removes only database rows after the backend
 validates the backup. Source files and external exports are never changed by these actions.
 **Find duplicates** lists committed libraries and sends their
-stable IDs to the worker; it does not open SQLite or read catalog exports directly.
+stable IDs to the worker; it does not open SQLite or read catalog exports directly. The duplicate, track-duplicate
+and export collection pickers warn when selected saved roots are identical or nested; changing the selection clears
+or updates the warning without starting work.
 On first opening the page, **Ready only** is selected and every collection is unchecked. The **Ready only**,
 **Not ready** and **All collections** buttons show counts and filter immediately without clearing selections.
 Choose the collections to compare, then click

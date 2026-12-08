@@ -523,7 +523,7 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .run-source-details > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .run-source-details > span, .run-source-unavailable, .run-source-estimate { color: var(--muted); font-size: 12px; }
 .run-source-estimate { flex: 0 0 auto; white-space: nowrap; }
-.configured-source-field .source-repeat-warning { margin: 12px 0 0; color: var(--brass); overflow-wrap: anywhere; }
+.configured-source-field .source-repeat-warning { margin: 12px 0 0; color: var(--brass); overflow-wrap: anywhere; white-space: pre-line; }
 .run-source-unavailable { flex: 0 1 auto; text-align: right; }
 .inline-message { color: var(--sage); font-size: 12px; margin-top: 14px; }
 .alert { display: flex; align-items: flex-start; gap: 10px; margin: 20px 0 0; padding: 12px 14px; border-left: 2px solid var(--coral); background: rgba(203, 107, 88, .08); color: #e5b3a9; font-size: 12px; }

@@ -66,6 +66,7 @@ import {
   catalogFindingParameters,
   trackDuplicateParameters,
 } from "./catalogOperations.mjs";
+import { findSourcePathConflicts } from "./sourceSelection.mjs";
 
 type WorkflowOperation = Exclude<WorkerOperation, "scan" | "databaseImport">;
 type Screen = WorkflowOperation | "settings" | "catalogManager" | "database" | "databaseMaintenance";
@@ -661,11 +662,21 @@ export function App() {
     .map(({ library }) => library.LibraryId)
     .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
   const selectedSourcesKey = JSON.stringify(selectedRows.map(({ key }) => key));
-  const repeatedPaths = [...new Set(selectedSources.filter((path, index) => selectedSources.indexOf(path) !== index))];
-  const repeatedSourceWarning = repeatedPaths.length
-    ? `Multiple selected entries use the same path: ${repeatedPaths.join(", ")}. ` +
-      "Each entry will run separately, which may repeat work or encounter existing outputs."
-    : "";
+  const sourcePathConflicts = findSourcePathConflicts(selectedRows.map(({ library }) => ({
+    name: library.mediaName || library.mediaPath || "Unnamed library",
+    path: library.mediaPath ?? "",
+  })));
+  const repeatedPaths = [...new Set(sourcePathConflicts.flatMap((conflict) =>
+    conflict.kind === "same-path" ? [conflict.first.path] : []))];
+  const repeatedSourceWarnings = repeatedPaths.length
+    ? [`Multiple selected entries use the same path: ${repeatedPaths.join(", ")}. ` +
+      "Each entry will run separately, which may repeat work or encounter existing outputs."]
+    : [];
+  repeatedSourceWarnings.push(...sourcePathConflicts
+    .filter((conflict) => conflict.kind === "nested")
+    .map(({ parent, child }) => `Selected source folders overlap: "${parent.path}" contains "${child.path}". ` +
+      "The nested selection may repeat work; Catalog library rejects overlapping source roots."));
+  const repeatedSourceWarning = repeatedSourceWarnings.join("\n");
   const estimatePathsKey = JSON.stringify([...new Set([
     ...sourceLibraries,
     ...configuredLibraries(configurationDraft.MediaDirectoryList),
@@ -674,6 +685,16 @@ export function App() {
   const catalogSourcePath = selectedSources[0] ?? audioInputPath;
   const selectedCatalogs = (inventoryCurrent ? catalogInventory : []).filter((collection) =>
     collection.status === "ready" && selectedCatalogPaths.includes(collection.libraryId));
+  const selectedCatalogPathConflicts = findSourcePathConflicts(selectedCatalogs.flatMap((collection) =>
+    typeof collection.sourcePath === "string" && collection.sourcePath.trim()
+      ? [{ name: collection.name || collection.sourcePath, path: collection.sourcePath }]
+      : []));
+  const selectedCatalogPathWarning = selectedCatalogPathConflicts.map((conflict) =>
+    conflict.kind === "same-path"
+      ? `Selected catalog collections "${conflict.first.name}" and "${conflict.second.name}" use the same source path.`
+      : `Selected catalog collections overlap: "${conflict.parent.path}" contains "${conflict.child.path}". ` +
+        "They may include the same files.")
+    .join("\n");
   const selectedCatalogIds = selectedCatalogs.map(catalogSelectionKey);
   const inputPath = usesCatalogInput ? selectedCatalogIds[0] ?? "" : operationSourcePath;
   const readyCatalogCount = catalogInventory.filter((collection) => collection.status === "ready").length;
@@ -2863,7 +2884,7 @@ export function App() {
                           </label>
                         );
                       })}
-                      {repeatedSourceWarning && <p className="source-repeat-warning" role="status">
+                      {repeatedSourceWarning && <p className="source-repeat-warning" role="status" aria-live="polite">
                         {repeatedSourceWarning}
                       </p>}
                     </fieldset>
@@ -3101,6 +3122,9 @@ export function App() {
                         </div>
                       );
                     })}
+                    {selectedCatalogPathWarning && <p className="source-repeat-warning" role="status" aria-live="polite">
+                      {selectedCatalogPathWarning}
+                    </p>}
                   </fieldset>
                   <div className="catalog-reload">
                     <button type="button" className="quiet-button compact-button"

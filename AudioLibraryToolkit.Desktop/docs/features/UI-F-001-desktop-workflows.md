@@ -40,8 +40,11 @@ Unknown entry members survive edits, and removing an entry never removes its sou
 Build a catalog show **Libraries to process** checkboxes with each name followed by its path on one line.
 Checks initially match saved enabled states, but session-only choices can temporarily include disabled libraries
 without changing Settings. Pathless entries cannot be selected; no checked sources disables preview/start.
-Entries sharing a source path stay independently selectable. Selecting both shows a repeated-work/output-conflict
-warning and processes both in order; no selected entry is silently dropped.
+Entries sharing or overlapping a source root stay independently selectable. Selecting the same root shows a
+repeated-work/output-conflict warning; selecting parent and child roots warns that files may be processed twice
+(catalog publication rejects this overlap). Windows path comparison accounts for case, separator, trailing-separator
+and extended-path-prefix variants. Warnings update immediately and do not silently change selection; they do not
+disable the UI operation, but backend validation still rejects overlapping roots for catalog publication.
 There is no separate manual source input. Add new sources in Settings. Selected sources run sequentially with
 common options; conversion previews them all before confirmation, and changed choices invalidate that preview.
 Failure/cancellation stops the batch without starting remaining sources or rolling back completed outputs.
@@ -77,7 +80,8 @@ The form states that extracted records go to the required catalog database and o
 FLAC metadata archives are separate. The worker client checks `catalog.group-overrides.v1` before sending non-empty
 group overrides.
 **Find track duplicates** and the Database panel's **Export** tab reuse the ready-catalog inventory and stable
-library-ID picker. The **Database** panel groups all database actions in Overview (info, statistics, needs attention,
+library-ID picker. Selected catalog roots that are identical or nested show an inline warning; changing the
+selection updates the warning without starting work. The **Database** panel groups all database actions in Overview (info, statistics, needs attention,
 integrity check, backup), Collections, Export and Maintenance (optimize, restore with a safety backup) tabs. Its
 **Collections** tab shows every database collection, including forgotten or unconfigured entries, with its
 saved root, configured state, row counts, generation, last complete scan and overlapping roots. Removing a source from

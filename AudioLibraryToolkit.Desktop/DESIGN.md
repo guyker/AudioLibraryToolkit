@@ -107,9 +107,12 @@ Convert audio and Build a catalog show configured libraries as **Libraries to pr
 by path on one line (long paths ellipsize with full text on hover). Initial checks follow saved enabled states.
 Checkbox changes are private to the session, survive navigation and do not write configuration; even a library
 disabled in Settings can be checked temporarily. Missing paths cannot be selected, and removed paths never run.
-Repeated paths have independent per-entry choices. Selecting multiple entries with the same path warns about
-repeated work/existing-output conflicts, both inline and in the execution confirmation; it does not block the run
-or silently deduplicate selected entries. Background album estimates can still be shared for the same path.
+Repeated and overlapping paths have independent per-entry choices. Selecting multiple entries with the same source
+root warns about repeated work/existing-output conflicts; selecting parent/child roots warns that their files may be
+processed twice and that catalog publication refuses overlapping roots. Windows root comparison normalizes case,
+separator, trailing-separator and extended-path-prefix variants. Warnings update with the session-only selection,
+appear inline and in execution confirmation, and do not block, uncheck or deduplicate entries. Background album
+estimates can still be shared for the same path.
 With no selected source, preview/start is disabled. Ad-hoc sources must be added in Library & paths; Repair retains
 its manual path field.
 Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinary explicit-input request per selected
@@ -160,7 +163,9 @@ loaded configuration revision; draft edits do not change the submitted identity.
 Once replacement report preparation begins, the displayed prior report remains visible but its folder, selection and
 copy actions are unavailable until a new Find successfully loads its report: the main-process reader may already
 own a different snapshot.
-Shared inventory rows are selected by stable library ID rather than the common database path. Their committed
+Shared inventory rows are selected by stable library ID rather than the common database path. Selected catalog
+roots are checked for identical or parent/child paths and show an inline warning without changing selection or
+starting work. Their committed
 generation keys invalidate the selection's previous duplicate results after a successful catalog update.
 Inventory support is initially unknown, not unsupported. Find shows readiness checking immediately,
 outside the picker. Report preparation shows progress only after an explicit search.

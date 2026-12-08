@@ -112,11 +112,13 @@ async function exercise() {
   };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
   const idle = () => new Promise((resolve) => setTimeout(resolve, 700));
-  const ready = { name: "Ready collection", libraryId: "catalog-A", catalogPath: "shared.sqlite", sourcePath: "source",
+  const ready = { name: "Ready collection", libraryId: "catalog-A", catalogPath: "shared.sqlite",
+    sourcePath: "\\\\?\\R:\\tmp\\24",
     active: true, status: "ready", contentKey: "content-A", albumCount: 12000, trackCount: 100000,
     generation: 4, lifecycleState: "active", configuredState: "enabled",
     lastFullRunUtc: "2026-01-02T03:04:05Z", conflicts: [] };
-  const readyB = { ...ready, name: "Second collection", libraryId: "catalog-B", contentKey: "content-B" };
+  const readyB = { ...ready, name: "Second collection", libraryId: "catalog-B", contentKey: "content-B",
+    sourcePath: "R:\\tmp\\24\\flac" };
   const unavailable = { ...ready, name: "Incomplete collection", libraryId: "catalog-incomplete",
     status: "not-scanned", reason: "No committed run" };
   const inventory = { supported: true, collections: [ready, readyB, unavailable] };
@@ -203,8 +205,17 @@ async function exercise() {
   checks()[0].click();
   checks()[0].click();
   await idle();
+  const selectedCatalogWarning = document.querySelector(".source-repeat-warning")?.textContent ?? "";
+  check(selectedCatalogWarning.includes("Selected catalog collections overlap") &&
+    selectedCatalogWarning.includes("\\\\?\\R:\\tmp\\24") &&
+    selectedCatalogWarning.includes("R:\\tmp\\24\\flac"),
+    "Selected saved collections warn when their Windows source roots overlap");
+  checks()[0].click();
+  await until(() => !document.querySelector(".source-repeat-warning"), "clear catalog overlap warning");
+  checks()[0].click();
+  await until(() => document.querySelector(".source-repeat-warning"), "restore catalog overlap warning");
   check(!find().disabled && window.findRequests.length === 0 && window.reportRequests.length === 0,
-    "Repeated checkbox changes must not search or load reports");
+    "Selection warnings update without searching or loading reports");
   filter("Not ready").click();
   await until(() => checks().length === 1, "hide selected ready collections");
   check(!find().disabled && find().textContent.includes("(2 collections)"),

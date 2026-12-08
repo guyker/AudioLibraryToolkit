@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow } from "electron";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
-function installBridge(profiles, repeatedSources = false, tooltipFixture = false) {
+function installBridge(profiles, repeatedSources = false, tooltipFixture = false, overlappingSources = false) {
   let operationResult;
   let operationEvent;
   const flacSettings = (extraEncoderOptions) => ({
@@ -36,6 +36,8 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
   } };
   if (repeatedSources)
     snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First";
+  if (overlappingSources)
+    snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First\\Nested";
   if (tooltipFixture) snapshot.configuration.Scan.Incremental = true;
   const copy = () => structuredClone(snapshot);
   const merge = (target, patch) => {
@@ -626,6 +628,30 @@ async function exerciseRepeatedSources() {
     saved: window.saveCount, confirmations: window.runPrompts };
 }
 
+async function exerciseOverlappingSources() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Overlapping-source UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const inputs = () => [...document.querySelectorAll(".run-source-list input")];
+  await until(() => inputs().length === 2);
+  const initialChecks = inputs().map((input) => input.checked);
+  inputs()[1].click();
+  const warning = await until(() => document.querySelector(".source-repeat-warning")?.textContent);
+  const warningNamesBothRoots = warning.includes("C:\\fixture\\First") &&
+    warning.includes("C:\\fixture\\First\\Nested") && warning.includes("rejects overlapping source roots");
+  inputs()[1].click();
+  await until(() => !document.querySelector(".source-repeat-warning"));
+  const warningClearsWhenResolved = !document.querySelector(".source-repeat-warning");
+  inputs()[1].click();
+  await until(() => document.querySelector(".source-repeat-warning"));
+  return { initialChecks, warningNamesBothRoots, warningClearsWhenResolved };
+}
+
 const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 45000);
 
 async function exerciseFlacSession() {
@@ -926,6 +952,15 @@ app.whenReady().then(async () => {
   assert.equal(repeated.scan.parameters.archiveFlacMetadata, "binary");
   assert.equal(repeated.saved, 0);
   assert.ok(repeated.confirmations.some((prompt) => prompt.includes("Each entry will run separately")));
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false, false, true])}
+  });`);
+  const overlappingWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "overlapping-source-smoke", backgroundThrottling: false } });
+  await overlappingWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const overlapping = await overlappingWindow.webContents.executeJavaScript(`(${exerciseOverlappingSources})()`);
+  assert.deepEqual(overlapping.initialChecks, [true, false]);
+  assert.ok(overlapping.warningNamesBothRoots && overlapping.warningClearsWhenResolved);
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
     func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
   });`);
