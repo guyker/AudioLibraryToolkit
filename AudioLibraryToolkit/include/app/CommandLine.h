@@ -19,6 +19,8 @@ enum class CommandAction
     Duplicates,
     TrackDuplicates,
     ListCatalogs,
+    ForgetCatalog,
+    DeleteCatalog,
     ExportCatalogCsv,
     InitializeConfig,
     InitializeDefaultConfig,
@@ -44,6 +46,13 @@ struct CommandLineOptions
     std::vector<std::string> duplicateLibraryIds;
     std::vector<std::string> trackDuplicateLibraryIds;
     std::vector<std::string> exportLibraryIds;
+    std::set<std::string> catalogExportFields{ "technical", "normalizedTags", "rawTags" };
+    std::vector<std::string> catalogExportFindingCodes;
+    std::string catalogExportFormat{ "csv" };
+    std::string catalogExportAudioFormat{ "all" };
+    std::string catalogMaintenanceLibraryId;
+    std::string catalogMaintenanceGeneration;
+    std::string catalogBackupPath;
     std::vector<std::string> catalogLibraries;
     std::set<std::string> repairRules;
     std::string repairCatalogLibraryId;

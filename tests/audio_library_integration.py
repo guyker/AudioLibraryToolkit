@@ -4015,6 +4015,119 @@ class ConversionTests(unittest.TestCase):
                 for path in source.rglob("*") if path.is_file()
             })
 
+    def test_worker_saved_catalog_management_preserves_backup_and_explains_overlap(self):
+        source = self.work / "managed-library"
+        child = source / "nested-library"
+        album = source / "album"
+        album.mkdir(parents=True)
+        child.mkdir()
+        track = album / "track.flac"
+        track.write_bytes(self.fixture.read_bytes())
+        source_before = {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()}
+
+        output = self.work / "managed-output"
+        database_directory = self.work / "managed-db"
+        database = database_directory / "catalog.sqlite"
+        backup = database_directory / "backup.sqlite"
+        config = self.work / "managed-config.json"
+        parent_id, child_id = str(uuid.uuid4()), str(uuid.uuid4())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), Incremental=False,
+                        Catalog={**settings.get("Catalog", {}), "DatabasePath": str(database)},
+                        MediaDirectoryList=[{
+                            "LibraryId": parent_id, "isActive": True,
+                            "mediaPath": str(source), "mediaName": "Parent",
+                        }])
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        environment = self.config_environment()
+
+        def worker_request(request_id, operation, parameters):
+            payload = {"protocolVersion": 1, "requestId": request_id, "type": "run",
+                       "operation": operation, "parameters": {"configPath": str(config), **parameters}}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    env=environment, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            completion = next((event for event in events
+                               if event.get("type") == "completed" and event.get("requestId") == request_id), None)
+            self.assertIsNotNone(completion, events)
+            text = "".join(event.get("text", "") for event in events
+                           if event.get("type") == "output" and event.get("requestId") == request_id)
+            return events, completion, text
+
+        scan_events, scanned, _ = worker_request("managed-scan", "catalog", {
+            "inputPath": str(source), "profile": "standard", "fullRescan": True,
+        })
+        self.assertEqual(scanned["status"], "succeeded", scanned)
+        ready = next(event for event in scan_events if event["type"] == "ready")
+        self.assertIn("forgetCatalog", ready["capabilities"])
+        self.assertIn("deleteCatalog", ready["capabilities"])
+        self.assertIn("catalogs.maintenance.v1", ready["features"])
+
+        settings["MediaDirectoryList"].append({
+            "LibraryId": child_id, "isActive": True,
+            "mediaPath": str(child), "mediaName": "Nested",
+        })
+        config.write_text(json.dumps(settings), encoding="utf-8")
+
+        _, _, inventory_text = worker_request("managed-inventory", "listCatalogs", {})
+        records = [json.loads(line) for line in inventory_text.splitlines() if line.startswith("{")]
+        parent = next(record for record in records if record["libraryId"] == parent_id)
+        self.assertEqual(parent["configuredState"], "enabled")
+        self.assertEqual(parent["status"], "ready")
+
+        _, stale_forget, _ = worker_request("managed-stale-forget", "forgetCatalog", {
+            "libraryId": parent_id, "generation": str(parent["generation"] + 1),
+        })
+        self.assertEqual(stale_forget["status"], "failed", stale_forget)
+
+        _, forgotten, _ = worker_request("managed-forget", "forgetCatalog", {
+            "libraryId": parent_id, "generation": str(parent["generation"]),
+        })
+        self.assertEqual(forgotten["status"], "succeeded", forgotten)
+        _, _, inventory_text = worker_request("managed-forgotten-inventory", "listCatalogs", {})
+        records = [json.loads(line) for line in inventory_text.splitlines() if line.startswith("{")]
+        parent = next(record for record in records if record["libraryId"] == parent_id)
+        self.assertEqual((parent["status"], parent["lifecycleState"]), ("forgotten", "forgotten"))
+        self.assertIn(child_id, {record["libraryId"] for record in records})
+
+        conflict_events, conflict, conflict_text = worker_request("managed-overlap", "catalog", {
+            "inputPath": str(child), "profile": "standard", "fullRescan": True,
+        })
+        self.assertEqual(conflict["status"], "failed", conflict_events)
+        conflict_diagnostics = " ".join(
+            item.get("message", "") for item in conflict.get("diagnostics", []))
+        conflict_message = conflict_text + conflict_diagnostics
+        self.assertIn("overlaps saved collection", conflict_message)
+        self.assertIn("Parent", conflict_message)
+        self.assertIn("enabled in Settings", conflict_message)
+
+        _, deleted, delete_text = worker_request("managed-delete", "deleteCatalog", {
+            "libraryId": parent_id, "generation": str(parent["generation"]), "backupPath": str(backup),
+        })
+        self.assertEqual(deleted["status"], "succeeded", deleted)
+        self.assertTrue(backup.is_file(), delete_text)
+        with closing(sqlite3.connect(backup)) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM libraries WHERE library_uid=?", (parent_id,)).fetchone()[0], 1)
+            self.assertGreater(connection.execute(
+                "SELECT COUNT(*) FROM files WHERE library_id=(SELECT id FROM libraries WHERE library_uid=?)",
+                (parent_id,)).fetchone()[0], 0)
+        with closing(sqlite3.connect(database)) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM libraries WHERE library_uid=?", (parent_id,)).fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM files").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM albums").fetchone()[0], 0)
+
+        _, nested_scan, nested_text = worker_request("managed-nested-scan", "catalog", {
+            "inputPath": str(child), "profile": "standard", "fullRescan": True,
+        })
+        self.assertEqual(nested_scan["status"], "succeeded", nested_text)
+        self.assertEqual(source_before, {
+            path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()
+        })
+
     def test_catalog_csv_export_preserves_tags_provenance_and_refuses_overwrite(self):
         source = self.work / "csv-source"
         track = source / "Album 音" / "track.flac"
@@ -4038,6 +4151,52 @@ class ConversionTests(unittest.TestCase):
                         "--config", config, env=self.config_environment())
         self.assertEqual(cataloged.returncode, 0, cataloged.stdout + cataloged.stderr)
 
+        preview_payload = {"protocolVersion": 1, "requestId": "csv-export-preview",
+                           "type": "preview", "operation": "exportCatalogCsv",
+                           "parameters": {"libraryIds": [library_id], "outputDirectory": str(output),
+                                          "format": "json", "fields": ["technical", "normalizedTags"],
+                                          "audioFormat": "FLAC", "configPath": str(config)}}
+        preview_result = subprocess.run([str(ARGS.converter), "--worker"],
+                                        input=json.dumps(preview_payload) + "\n",
+                                        capture_output=True, text=True, encoding="utf-8",
+                                        env=self.config_environment(), timeout=180)
+        self.assertEqual(preview_result.returncode, 0, preview_result.stderr)
+        preview_events = [json.loads(line) for line in preview_result.stdout.splitlines()]
+        preview_output = next(event["text"] for event in preview_events
+                              if event.get("type") == "output" and event.get("stream") == "stdout")
+        export_preview = json.loads(preview_output)
+        self.assertEqual(export_preview["matchingTrackCount"], 1)
+        self.assertEqual(export_preview["scannedTrackCount"], 1)
+        self.assertEqual(export_preview["sampleTracks"][0]["record"]["file"]["relativePath"],
+                         "Album 音/track.flac")
+        self.assertFalse((output / "catalog-export").exists(),
+                         "Preview must not create output folders or files")
+        cli_preview = run(
+            ARGS.converter, "catalog-export", "--library-id", library_id,
+            "--format", "json", "--include", "technical", "--include", "findings",
+            "--audio-format", "FLAC", "--preview", "--config", config,
+            env=self.config_environment(),
+        )
+        self.assertEqual(cli_preview.returncode, 0, cli_preview.stdout + cli_preview.stderr)
+        try:
+            cli_preview_json = json.loads(cli_preview.stdout)
+        except json.JSONDecodeError as error:
+            self.fail(f"CLI export preview was not JSON: {cli_preview.stdout!r}; {error}")
+        self.assertEqual(cli_preview_json["matchingTrackCount"], 1)
+
+        no_match_payload = {**preview_payload, "requestId": "csv-export-filter-preview",
+                            "parameters": {**preview_payload["parameters"],
+                                           "findingCodes": ["NOT_A_REAL_FINDING"]}}
+        no_match_result = subprocess.run([str(ARGS.converter), "--worker"],
+                                         input=json.dumps(no_match_payload) + "\n",
+                                         capture_output=True, text=True, encoding="utf-8",
+                                         env=self.config_environment(), timeout=180)
+        self.assertEqual(no_match_result.returncode, 0, no_match_result.stderr)
+        no_match_events = [json.loads(line) for line in no_match_result.stdout.splitlines()]
+        no_match_output = next(event["text"] for event in no_match_events
+                               if event.get("type") == "output" and event.get("stream") == "stdout")
+        self.assertEqual(json.loads(no_match_output)["matchingTrackCount"], 0)
+
         payload = {"protocolVersion": 1, "requestId": "csv-export", "type": "run",
                    "operation": "exportCatalogCsv",
                    "parameters": {"libraryIds": [library_id], "outputDirectory": str(output),
@@ -4053,6 +4212,7 @@ class ConversionTests(unittest.TestCase):
         ready = next(event for event in events if event["type"] == "ready")
         self.assertIn("exportCatalogCsv", ready["capabilities"])
         self.assertIn("catalog.csv-export.v1", ready["features"])
+        self.assertIn("catalog.export-options.v1", ready["features"])
 
         export = output / "catalog-export"
         manifest = json.loads((export / "manifest.json").read_text(encoding="utf-8"))
@@ -4077,6 +4237,30 @@ class ConversionTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
         self.assertEqual((export / "tracks.csv").read_bytes(), original_tracks)
         self.assertEqual(track.read_bytes(), track_bytes)
+
+        json_output = self.work / "json-catalog-output"
+        json_payload = {"protocolVersion": 1, "requestId": "json-catalog-export", "type": "run",
+                        "operation": "exportCatalogCsv",
+                        "parameters": {"libraryIds": [library_id], "outputDirectory": str(json_output),
+                                       "format": "json", "fields": ["technical", "rawTags"],
+                                       "configPath": str(config)}}
+        json_result = subprocess.run([str(ARGS.converter), "--worker"],
+                                     input=json.dumps(json_payload) + "\n",
+                                     capture_output=True, text=True, encoding="utf-8",
+                                     env=self.config_environment(), timeout=180)
+        self.assertEqual(json_result.returncode, 0, json_result.stderr)
+        json_events = [json.loads(line) for line in json_result.stdout.splitlines()]
+        json_completed = next(event for event in json_events
+                              if event.get("type") == "completed" and
+                              event.get("requestId") == "json-catalog-export")
+        self.assertEqual(json_completed["status"], "succeeded", json_events)
+        catalog_json = json.loads(
+            (json_output / "catalog-export" / "catalog.json").read_text(encoding="utf-8"))
+        self.assertEqual(catalog_json["tracks"][0]["record"]["file"]["relativePath"],
+                         "Album 音/track.flac")
+        self.assertIn("technical", catalog_json["tracks"][0]["record"])
+        self.assertIn("rawTags", catalog_json["tracks"][0]["record"])
+        self.assertNotIn("tags", catalog_json["tracks"][0]["record"])
 
     def test_track_duplicate_report_uses_stored_hashes_only(self):
         source = self.work / "track-duplicate-source"

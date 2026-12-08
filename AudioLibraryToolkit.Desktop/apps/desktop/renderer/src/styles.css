@@ -66,6 +66,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, pre:focus-visib
 .glyph-scan::after { content: ""; position: absolute; width: 8px; height: 1px; background: currentColor; left: 3px; top: 6px; transform: rotate(-35deg); }
 .glyph-duplicates::before, .glyph-duplicates::after { content: ""; position: absolute; width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 50%; top: 3px; }
 .glyph-duplicates::before { left: 1px; }.glyph-duplicates::after { right: 1px; }
+.glyph-trackDuplicates { border-radius: 50%; }
+.glyph-trackDuplicates::before, .glyph-trackDuplicates::after { content: ""; position: absolute; width: 3px; height: 3px; border: 1px solid currentColor; border-radius: 50%; top: 5px; }
+.glyph-trackDuplicates::before { left: 2px; }.glyph-trackDuplicates::after { right: 2px; }
+.glyph-exportCatalogCsv::after { content: ""; position: absolute; width: 7px; height: 5px; left: 3px; top: 4px; border-bottom: 1px solid currentColor; border-left: 1px solid currentColor; border-right: 1px solid currentColor; }
 .glyph-databaseImport { border-radius: 50% / 25%; }
 .glyph-repair::after { content: ""; position: absolute; width: 5px; height: 1px; background: currentColor; transform: rotate(-45deg); left: 5px; top: 6px; }
 .rail-bottom { margin-top: auto; }
@@ -436,6 +440,21 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .library-editor { display: grid; gap: 12px; }
 .library-editor > .quiet-button { justify-self: start; }
 .library-editor > p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--muted); }
+.catalog-manager-panel { display: grid; gap: 16px; max-width: 1120px; }
+.catalog-manager-toolbar, .catalog-manager-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.catalog-manager-list { display: grid; gap: 10px; }
+.catalog-manager-card { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--pine); }
+.catalog-manager-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.catalog-manager-card-head h3 { margin: 0 0 5px; font-size: 15px; }
+.catalog-manager-card-head code { overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
+.catalog-manager-state { flex: 0 0 auto; padding: 4px 8px; border-radius: 999px; background: rgba(209, 163, 63, .14); color: var(--gold); font-size: 11px; }
+.catalog-manager-state.muted { background: rgba(145, 161, 158, .12); color: var(--muted); }
+.catalog-manager-facts { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
+.catalog-manager-facts div { display: grid; gap: 3px; }
+.catalog-manager-facts dt { color: var(--muted); font-size: 11px; }
+.catalog-manager-facts dd { margin: 0; font-size: 12px; }
+.catalog-manager-conflicts { margin: 0; color: #e6b77c; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.catalog-manager-actions .danger-text { border-color: rgba(203, 107, 88, .42); }
 .library-row { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; min-width: 0; margin: 0; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); }
 .library-row .field { margin: 0; gap: 6px; }
 .library-name { flex: 1 1 9rem; }
@@ -561,6 +580,12 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .session-settings-heading { align-items: center; }
 .session-settings-heading .session-settings-status { margin: 0; }
 .check-list { display: grid; gap: 12px; }
+.export-field-groups { border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.export-field-groups > legend { padding: 0 6px; color: var(--mist); font-size: 12px; font-weight: 600; }
+.export-preview { border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.export-preview h3 { margin: 0 0 8px; color: var(--mist); font-size: 13px; }
+.export-preview p { margin: 8px 0; }
+.export-preview ul { margin: 6px 0 10px; padding-left: 20px; }
 .advanced-extraction { border: 1px solid var(--line); border-radius: 6px; padding: 0 14px; }
 .advanced-extraction > summary { cursor: pointer; padding: 11px 0; color: var(--mist); font-size: 12px; font-weight: 600; }
 .advanced-extraction > summary:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; border-radius: 4px; }

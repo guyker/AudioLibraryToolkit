@@ -12,12 +12,15 @@ test("catalog inputs point to the worker scan output, not the audio library", ()
   assert.equal(defaults.catalogDirectory, path.join(output, "catalog-json", "Music"));
   assert.equal(path.dirname(defaults.reportPath), output);
   assert.match(path.basename(defaults.reportPath), /^duplicates-[0-9a-f-]+\.json$/);
+  assert.equal(path.dirname(defaults.trackDuplicateReportPath), output);
+  assert.match(path.basename(defaults.trackDuplicateReportPath), /^track-duplicates-[0-9a-f-]+\.json$/);
+  assert.notEqual(defaults.reportPath, defaults.trackDuplicateReportPath);
   assert.notEqual(defaults.reportPath, getOperationPaths(library, output).reportPath);
 });
 
 test("missing output is not replaced with the source or current directory", () => {
   assert.deepEqual(getOperationPaths(path.resolve("library"), "  "), {
-    catalogDirectory: "", reportPath: "",
+    catalogDirectory: "", reportPath: "", trackDuplicateReportPath: "",
   });
   assert.equal(getOperationPaths("", path.resolve("output")).catalogDirectory, "");
   assert.equal(getOperationPaths(path.parse(process.cwd()).root, "output").catalogDirectory, "");

@@ -8,7 +8,7 @@ explains when to use non-obvious options, their cost and whether they affect out
 Help opens on hover, keyboard focus or click; Escape dismisses it without changing focus or field values.
 **Re-read unchanged files** explains normal incremental reuse, stale-data scenarios and the extra work of a full
 re-read. Output help distinguishes the catalog database, catalog JSON, FLAC archives and conversion sidecars.
-Forms expose conversion, scan, duplicate review, database import and repair through a separately selected executable.
+Forms expose conversion, catalog extraction, album and track duplicate reports, saved-catalog export and repair through a separately selected executable.
 First-run Settings supports bounded executable discovery and choosing whether to load an existing backend
 configuration or create an editable configuration from the backend's shipped template/defaults. Desktop connection preferences remain separate from the backend's
 per-user or explicitly selected configuration file. Grouped settings edit backend-serialized values through
@@ -73,7 +73,28 @@ written (shown checked and disabled, required for Find duplicates), **Catalog JS
 **Original FLAC metadata archive** (None, Binary, JSON or Both) starts from `Scan.ScanFlacMetadataArchives`, marked
 "(from Settings)"; another choice applies to this run only and is never saved. Catalog exposes optional extraction groups under **Choose what to extract** for one run; duplicate-matching identity,
 technical properties, normalized tags and structure remain mandatory, while signal measurements require integrity.
-The worker client checks `catalog.group-overrides.v1` before sending non-empty group overrides.
+The form states that extracted records go to the required catalog database and optionally to Catalog JSON; original
+FLAC metadata archives are separate. The worker client checks `catalog.group-overrides.v1` before sending non-empty
+group overrides.
+**Find track duplicates** and **Export saved catalog…** reuse the ready-catalog inventory and stable library-ID picker.
+**Manage saved collections…** shows every database collection, including forgotten or unconfigured entries, with its
+saved root, configured state, row counts, generation, last complete scan and overlapping roots. Removing a source from
+Settings asks for confirmation and states that database records and the overlap reservation remain. **Forget** excludes
+the selected collection from duplicate matching without releasing its root. **Delete saved data** requires a
+generation-current selection and a SQLite backup chosen through a save dialog; the backend validates the backup before
+removing database records. Neither Settings removal nor catalog maintenance modifies source files or external exports.
+Track duplicate reports compare stored whole-file hashes and verified decoded-audio hashes without reopening audio;
+they use an editable JSON destination and never overwrite an existing report. Export writes the selected committed
+catalog records into a new `catalog-export` output folder without rescanning audio. Saved
+catalog export is launched from **Catalog library**, not a top-level navigation item. It supports CSV or JSON,
+selectable technical/tag/structure/finding/verification groups, exact audio-format and finding-code filters, and a
+read-only preview showing match counts, sample tracks and optional-group coverage. Preview writes nothing and does
+not trigger a rescan; unavailable groups remain unavailable. The worker client checks `duplicates.tracks.v1` and
+`catalog.csv-export.v1` before sending the base operations, and requires `catalog.export-options.v1` for configurable
+export parameters.
+Repair may optionally select a ready catalog for the same source folder and enter exact finding codes. The filter only
+narrows candidate files; Repair freshly inspects them and catalog findings never authorize edits. The worker client
+requires `repair.catalog-findings.v1` before sending the filter.
 Settings tabs split their settings into titled sections. FLAC output holds the Sample rate, Bit
 depth, Channels, Encoder, Existing FLAC files, Sources and decoding, Tags, Cue sheets and Artwork sections (with a link
 to the Sidecars setting on Conversion); Lossy output holds the shared lossy options plus MP3, Opus and AAC; FFmpeg holds
@@ -273,6 +294,9 @@ rather than an invented cause.
       the report stays visible after a run and after a review copy.
 - [ ] Catalog inventory shows ready SQLite catalogs as selectable and other catalogs as disabled with a reason;
       all collections initially remain unchecked, including active ready ones.
+- [x] Saved collection management lists forgotten/unconfigured database rows, explains root overlaps, confirms that
+      Settings removal retains catalog data, distinguishes forget from permanent removal, and requires a backup for
+      deletion without modifying source files or external exports.
 - [x] Ready only is the default; counted availability buttons apply immediately, preserve selections across filters
       and navigation, and explain empty ready/not-ready views without changing catalog files or starting work.
 - [x] Collection selection changes do not search, cancel running work or clear previous groups; explicit Find sends

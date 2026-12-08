@@ -441,7 +441,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             RunLogging::SetConsoleToStderr(!(options.legacyRepairProgress && settings->RepairCategories.Legacy()));
 
         if (options.action != CommandAction::Duplicates && options.action != CommandAction::TrackDuplicates &&
-            options.action != CommandAction::ListCatalogs &&
+            options.action != CommandAction::ListCatalogs && options.action != CommandAction::ForgetCatalog &&
+            options.action != CommandAction::DeleteCatalog &&
             !options.outputDirectorySpecified &&
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
                 [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
@@ -690,6 +691,12 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         }
         case CommandAction::ListCatalogs:
             return ApplicationServiceOperations::ListSharedCatalogs(std::cout);
+
+        case CommandAction::ForgetCatalog:
+            return ApplicationServiceOperations::ForgetCatalog(options);
+
+        case CommandAction::DeleteCatalog:
+            return ApplicationServiceOperations::DeleteCatalog(options);
 
         case CommandAction::ExportCatalogCsv:
             return ApplicationServiceOperations::ExportCatalogCsv(options, outputRoot);

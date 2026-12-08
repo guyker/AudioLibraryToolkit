@@ -49,9 +49,12 @@ interface AudioLibraryBridge {
   getOperationPaths(libraryPath: string, outputDirectory: string): Promise<{
     catalogDirectory: string;
     reportPath: string;
+    trackDuplicateReportPath: string;
   }>;
   listCatalogCollections(requestId: string, onProgress: (progress: WorkerProgressSnapshot) => void):
-    Promise<{ supported: boolean; collections: CatalogCollection[] }>;
+    Promise<{ supported: boolean; maintenanceSupported?: boolean; collections: CatalogCollection[] }>;
+  forgetCatalogCollection(libraryId: string, generation: string): Promise<string>;
+  deleteCatalogCollection(libraryId: string, generation: string, name: string): Promise<string | null>;
   estimateSourceAlbums(paths: string[]): Promise<{ path: string; count?: number; error?: string }[]>;
   pickDirectory(): Promise<string | null>;
   pickFile(kind: "backend" | "config"): Promise<string | null>;
@@ -72,6 +75,7 @@ interface AudioLibraryBridge {
   ): Promise<BackendConfigurationSnapshot>;
   createDefaultBackendConfiguration(): Promise<BackendConfigurationSnapshot>;
   saveDuplicateReportPath(): Promise<string | null>;
+  saveTrackDuplicateReportPath(defaultPath: string): Promise<string | null>;
   /** Validated off the main thread; a new report replaces the previous snapshot. */
   loadDuplicateReport(reportPath: string, requestId: string): Promise<{
     id: number;

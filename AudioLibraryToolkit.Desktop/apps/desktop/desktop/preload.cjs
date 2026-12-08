@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     return ipcRenderer.invoke("catalogs:list", requestId)
       .finally(() => ipcRenderer.removeListener("catalogs:progress", listener));
   },
+  forgetCatalogCollection: (libraryId, generation) =>
+    ipcRenderer.invoke("catalogs:forget", libraryId, generation),
+  deleteCatalogCollection: (libraryId, generation, name) =>
+    ipcRenderer.invoke("catalogs:delete", libraryId, generation, name),
   estimateSourceAlbums: (paths) => ipcRenderer.invoke("sources:estimate-albums", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),
@@ -33,6 +37,8 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   createDefaultBackendConfiguration: () =>
     ipcRenderer.invoke("backend:configuration:create-default"),
   saveDuplicateReportPath: () => ipcRenderer.invoke("dialog:save-duplicate-report"),
+  saveTrackDuplicateReportPath: (defaultPath) =>
+    ipcRenderer.invoke("dialog:save-track-duplicate-report", defaultPath),
   loadDuplicateReport: (reportPath, requestId) => ipcRenderer.invoke("duplicates:read-report", reportPath, requestId),
   cancelDuplicateReport: (requestId) => ipcRenderer.invoke("duplicates:cancel-report", requestId),
   closeDuplicateReport: () => ipcRenderer.invoke("duplicates:close-report"),

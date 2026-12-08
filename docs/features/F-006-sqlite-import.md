@@ -23,6 +23,17 @@ is not authorized.
 Menu and `catalog` runs reject publication if another operation changed the library generation during the
 current extraction attempt. A different library ID cannot register an overlapping source root.
 
+The Catalog library page's **Manage saved collections** view lists committed and forgotten database entries
+independently of the current Settings list, including their source root, saved row counts, generation, last complete
+scan and overlaps with configured or saved roots. Removing a source from Settings only removes its default selection;
+it does not alter source files or catalog rows. **Forget** excludes a collection from matching but retains its saved
+records and root reservation. **Delete saved data** requires a new SQLite backup destination and removes the selected
+library transactionally only after the backup validates. It never deletes source files or external JSON/archive
+exports. Both actions are generation-bound; a stale selection or a catalog job with an unfinished registered
+reservation is rejected. Overlap failures
+identify both the selected and retained collection and explain that disabled/removed Settings entries do not release
+the saved root.
+
 Menu option 2 ("Catalog library") previews all selected libraries and uses the same SQLite-first operation as CLI/worker
 `catalog`, with optional JSON and FLAC archive exports. Menu option 3 reads committed rows by
 stable library ID. The catalog menu offers Standard (metadata), Verify (plus full decode and integrity hashes), and
@@ -39,19 +50,28 @@ Split albums are validated before publication; incomplete or inconsistent record
 Live progress separates extraction from transactional record processing.
 
 CLI `catalog-export --library-id <id> [...]` and worker `exportCatalogCsv` export selected committed snapshots without
-reopening source audio. They create `catalog-export/tracks.csv`, `tags.csv` (one row per normalized or raw tag value),
-and `manifest.json` with per-library run IDs and generations. The export refuses overwrite, stages files before
-installation, and rejects destinations overlapping source roots or the live database. Missing scalar values use `\N`;
-empty strings remain empty. Spreadsheet-like formula prefixes in text are apostrophe-prefixed and documented in the
-manifest. The initial projection is track records and tag values; album summaries and finding tables are not included.
+reopening source audio. They support CSV tables or a single JSON catalog, selected data groups, exact audio-format
+and finding-code filters, and a read-only preview with matching counts, sample tracks and extraction-group coverage.
+CSV always writes `tracks.csv`, with optional `tags.csv`, `structure.csv`, `findings.csv` and `verification.csv` tables
+according to the selected groups, plus a provenance `manifest.json`; JSON writes `catalog.json` with library/run
+provenance and the selected record projection. Identity and library-relative paths are always included. The export
+refuses overwrite, stages files before installation, and rejects destinations overlapping source roots or the live
+database. Preview reads the same committed snapshots but creates no output directories or files. Missing scalar CSV
+values use `\N`; empty strings remain empty. Spreadsheet-like formula prefixes in text are apostrophe-prefixed and
+documented in the manifest. Unavailable optional groups are reported in preview coverage rather than rescanned.
 
 ## Entry points
 - Menu option 2 → `app/AudioLibraryToolkitMain.cpp#CatalogConfiguredLibraries`
 - Menu option 3 → `catalog/CatalogDatabase.cpp#CatalogDatabase::ListLibraries`, `catalog/CatalogDatabase.cpp#CatalogDatabase::ReadAlbums`
 - `AudioLibraryToolkit catalog <library-id-or-path...> [--profile standard|verify|analyze] [--allow-mass-removal]` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::Catalog`
 - Worker `catalog` with optional `allowMassRemoval` → `app/WorkerProtocol.cpp#makeOptions`
+- Worker `listCatalogs`, `forgetCatalog` and `deleteCatalog` → `app/WorkerProtocol.cpp#makeOptions`
 - CLI `catalog-export --library-id <id> [...]` and worker `exportCatalogCsv` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ExportCatalogCsv`
 - `catalog/CatalogDatabase.cpp#CatalogDatabase::Import`
+- Saved collection maintenance → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ForgetCatalog`,
+  `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::DeleteCatalog`,
+  `catalog/CatalogDatabase.cpp#CatalogDatabase::ForgetLibrary`,
+  `catalog/CatalogDatabase.cpp#CatalogDatabase::DeleteLibrary`
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Shared SQLite catalog; Output-directory anchoring; Files and schemas
@@ -73,6 +93,14 @@ manifest. The initial projection is track records and tag values; album summarie
 - [ ] Duplicate menu reads the committed catalog by stable library ID and works without JSON exports.
 - [ ] Collection inventory returns full-run IDs and counts from existing v3 catalogs whose `library_status` view
       omits the run-ID column, without modifying the database.
+- [x] Desktop inventory includes saved records that are disabled, removed from Settings or forgotten, with their
+      root conflicts and generation; removing a Settings entry warns that its saved catalog remains.
+- [x] Forgetting a collection excludes it from duplicate matching but keeps its database records and root reservation.
+- [x] Permanent removal rejects stale generations and unsafe/overlapping backup paths; it requires a validated
+      backup, deletes only the selected database library and releases its root reservation without touching source
+      files or external exports.
+- [x] Catalog preflight explains the names and roots of both collections when a selected root overlaps a retained
+      saved catalog, including when that catalog is disabled or absent from Settings.
 - [ ] A complete run soft-removes files and albums absent from the successful catalog run.
 - [ ] Removals below or exactly at both thresholds publish without extra authorization; over-threshold publication is refused without it and leaves rows/run history unchanged.
 - [ ] CLI/worker mass removal fails closed without explicit authorization; an unreachable source cannot reconcile, even with authorization.
@@ -87,8 +115,11 @@ manifest. The initial projection is track records and tag values; album summarie
 - [ ] Re-cataloging in analysis profile updates the profile and both available SHA-256 projections.
 - [ ] An incomplete album record set is rejected without changing the existing database.
 - [ ] Catalog publication and mass-removal authorization are independent of whether JSON/archive exports are selected.
-- [ ] CSV export reads one committed generation per selected library, preserves repeated tag values, records run/generation provenance, and never reads source audio.
-- [ ] CSV export refuses overwrite and rejects destinations that overlap source libraries or the live database.
+- [ ] CSV and JSON exports read committed catalog records only, preserve selected data groups and library/run provenance, and never read source audio.
+- [ ] Export filters match exact cataloged audio formats and any selected exact finding code; preview reports match counts, sample records and optional-group availability without writes.
+- [ ] CSV export preserves repeated tag values, refuses overwrite and rejects destinations overlapping source libraries or the live database.
 
 ## Known limitations
 - JSON directory import and JSON-directory duplicate matching are not supported; SQLite is the sole duplicate source.
+- Overlapping saved roots remain rejected until the old saved entry is explicitly deleted; forgetting or removing it
+  from Settings deliberately does not release the reservation.

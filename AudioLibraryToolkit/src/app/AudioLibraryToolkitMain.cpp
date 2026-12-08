@@ -1528,6 +1528,13 @@ std::vector<fs::path> findConfiguredJsonFiles(
 
 struct CatalogInventoryEntry
 {
+    struct Conflict {
+        std::string libraryUid;
+        std::string name;
+        fs::path sourcePath;
+        bool active{ false };
+    };
+
     std::string name;
     std::string libraryUid;
     fs::path sourcePath;
@@ -1535,6 +1542,11 @@ struct CatalogInventoryEntry
     std::string status;
     std::string reason;
     std::string contentKey;
+    std::string lifecycleState;
+    std::string configuredState;
+    std::string latestFullRunUtc;
+    std::vector<Conflict> conflicts;
+    std::uint64_t generation{ 0 };
     bool active{ false };
     std::size_t albumCount{ 0 };
     std::size_t trackCount{ 0 };
@@ -1688,6 +1700,27 @@ void writeCatalogInventoryRecord(std::ostream& output, const CatalogInventoryEnt
     writer.Key("active"); writer.Bool(entry.active);
     writer.Key("albumCount"); writer.Uint64(entry.albumCount);
     writer.Key("trackCount"); writer.Uint64(entry.trackCount);
+    writer.Key("generation"); writer.Uint64(entry.generation);
+    writer.Key("lifecycleState"); writer.String(entry.lifecycleState.data(),
+        static_cast<rapidjson::SizeType>(entry.lifecycleState.size()));
+    writer.Key("configuredState"); writer.String(entry.configuredState.data(),
+        static_cast<rapidjson::SizeType>(entry.configuredState.size()));
+    writer.Key("lastFullRunUtc"); writer.String(entry.latestFullRunUtc.data(),
+        static_cast<rapidjson::SizeType>(entry.latestFullRunUtc.size()));
+    writer.Key("conflicts"); writer.StartArray();
+    for (const auto& conflict : entry.conflicts) {
+        const auto conflictPath = pathToUtf8(conflict.sourcePath);
+        writer.StartObject();
+        writer.Key("libraryId"); writer.String(conflict.libraryUid.data(),
+            static_cast<rapidjson::SizeType>(conflict.libraryUid.size()));
+        writer.Key("name"); writer.String(conflict.name.data(),
+            static_cast<rapidjson::SizeType>(conflict.name.size()));
+        writer.Key("sourcePath"); writer.String(conflictPath.data(),
+            static_cast<rapidjson::SizeType>(conflictPath.size()));
+        writer.Key("enabled"); writer.Bool(conflict.active);
+        writer.EndObject();
+    }
+    writer.EndArray();
     writer.EndObject();
     output.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
     output.put('\n');
@@ -5198,11 +5231,20 @@ static int runCatalog(const CommandLineOptions& request,
             return 1;
         }
         if (plan != plans.end()) plan->generation = entry.generation;
-        if (std::ranges::any_of(plans, [&](const auto& candidate) {
-                return candidate.library.libraryId != entry.libraryUid &&
-                    overlaps(candidate.sourceKey, entry.currentRoot);
-            })) {
-            spdlog::error("A selected source overlaps the registered catalog '{}'.", entry.libraryUid);
+        const auto conflictingPlan = std::ranges::find_if(plans, [&](const auto& candidate) {
+            return candidate.library.libraryId != entry.libraryUid &&
+                overlaps(candidate.sourceKey, entry.currentRoot);
+        });
+        if (conflictingPlan != plans.end()) {
+            const auto configured = std::ranges::find(settings->MediaDirectoryList, entry.libraryUid,
+                &MediaDirectoryElement::libraryId);
+            const auto configurationState = configured == settings->MediaDirectoryList.end()
+                ? "not in Settings" : configured->isActive ? "enabled in Settings" : "disabled in Settings";
+            spdlog::error("Selected collection '{}' ('{}') overlaps saved collection '{}' ('{}'; {}). "
+                "The saved catalog remains in this database even when its source is disabled or removed from "
+                "Settings. Use Manage saved collections to review or remove it.",
+                conflictingPlan->displayName, pathToUtf8(conflictingPlan->source),
+                entry.name, pathToUtf8(entry.currentRoot), configurationState);
             return 1;
         }
     }
@@ -5473,9 +5515,15 @@ int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
         "Reading SQLite catalog inventory", std::nullopt, "collections", "", "catalog.inventory");
     if (!CatalogDatabase::ListLibraries(database, libraries, settings->CatalogStorageKind)) return 1;
     std::set<std::string> registered;
+    const auto pathsOverlap = [](const fs::path& leftPath, const fs::path& rightPath) {
+        std::error_code leftError, rightError;
+        const auto left = fs::weakly_canonical(leftPath, leftError);
+        const auto right = fs::weakly_canonical(rightPath, rightError);
+        return !leftError && !rightError &&
+            (isSameOrChildPath(left, right) || isSameOrChildPath(right, left));
+    };
     for (const auto& library : libraries) {
         registered.insert(library.libraryUid);
-        if (library.lifecycleState != "active") continue;
         const auto configured = std::ranges::find(settings->MediaDirectoryList, library.libraryUid,
             &MediaDirectoryElement::libraryId);
         CatalogInventoryEntry entry;
@@ -5486,8 +5534,17 @@ int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
         entry.active = configured != settings->MediaDirectoryList.end() && configured->isActive;
         entry.albumCount = library.albumCount;
         entry.trackCount = library.fileCount;
+        entry.lifecycleState = library.lifecycleState;
+        entry.latestFullRunUtc = library.latestFullRunUtc;
+        entry.generation = library.generation;
+        entry.configuredState = configured == settings->MediaDirectoryList.end() ? "not-configured"
+            : configured->isActive ? "enabled" : "disabled";
         entry.contentKey = library.libraryUid + ":" + std::to_string(library.generation);
-        if (configured != settings->MediaDirectoryList.end() &&
+        if (library.lifecycleState != "active") {
+            entry.status = "forgotten";
+            entry.reason = "Excluded from matching; saved catalog records remain.";
+        }
+        else if (configured != settings->MediaDirectoryList.end() &&
             normalizedCatalogPath(pathFromUtf8(configured->mediaPath)) != normalizedCatalogPath(library.currentRoot)) {
             entry.status = "invalid";
             entry.reason = "Configured source root changed; relink the catalog.";
@@ -5499,6 +5556,20 @@ int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
             entry.reason = "No complete catalog run has been committed.";
         } else {
             entry.status = "ready";
+        }
+        for (const auto& other : settings->MediaDirectoryList) {
+            if (other.libraryId == library.libraryUid || other.mediaPath.empty()) continue;
+            const auto otherPath = pathFromUtf8(other.mediaPath);
+            if (!pathsOverlap(library.currentRoot, otherPath)) continue;
+            entry.conflicts.push_back({ other.libraryId, other.outputName(),
+                absoluteDisplayPath(otherPath), other.isActive });
+        }
+        for (const auto& other : libraries) {
+            if (other.libraryUid == library.libraryUid ||
+                std::ranges::any_of(entry.conflicts, [&](const auto& conflict) {
+                    return conflict.libraryUid == other.libraryUid;
+                }) || !pathsOverlap(library.currentRoot, other.currentRoot)) continue;
+            entry.conflicts.push_back({ other.libraryUid, other.name, other.currentRoot, false });
         }
         writeCatalogInventoryRecord(output, entry);
         progress.Advance();
@@ -5513,11 +5584,127 @@ int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
         entry.active = library.isActive;
         entry.status = "not-scanned";
         entry.reason = "No complete catalog run has been committed.";
+        entry.configuredState = library.isActive ? "enabled" : "disabled";
+        for (const auto& other : libraries) {
+            if (!pathsOverlap(entry.sourcePath, other.currentRoot)) continue;
+            entry.conflicts.push_back({ other.libraryUid, other.name, other.currentRoot, false });
+        }
         writeCatalogInventoryRecord(output, entry);
         progress.Advance();
     }
     progress.Finish(static_cast<bool>(output));
     return output ? 0 : 1;
+}
+
+namespace
+{
+bool findCatalogForMaintenance(const CommandLineOptions& options, fs::path& databasePath,
+    std::shared_ptr<AppSettingsJson>& settings, CatalogLibraryInfo& library)
+{
+    settings = AppSettingsJson::AppSetting();
+    if (!settings) {
+        spdlog::error("Cannot load settings for catalog maintenance.");
+        return false;
+    }
+    databasePath = absoluteDisplayPath(sharedCatalogDatabasePath(*settings));
+    std::uint64_t expectedGeneration{};
+    const auto parsed = std::from_chars(options.catalogMaintenanceGeneration.data(),
+        options.catalogMaintenanceGeneration.data() + options.catalogMaintenanceGeneration.size(),
+        expectedGeneration);
+    if (parsed.ec != std::errc{} ||
+        parsed.ptr != options.catalogMaintenanceGeneration.data() + options.catalogMaintenanceGeneration.size()) {
+        spdlog::error("Catalog maintenance requires a valid expected generation.");
+        return false;
+    }
+    std::vector<CatalogLibraryInfo> libraries;
+    if (!CatalogDatabase::ListLibraries(databasePath, libraries, settings->CatalogStorageKind)) return false;
+    const auto selected = std::ranges::find(libraries, options.catalogMaintenanceLibraryId,
+        &CatalogLibraryInfo::libraryUid);
+    if (selected == libraries.end() || selected->generation != expectedGeneration) {
+        spdlog::error("The saved collection changed or no longer exists. Refresh the collection list and try again.");
+        return false;
+    }
+    library = *selected;
+    const auto reservation = sha256Text(normalizedCatalogPath(databasePath) + '\n' + library.libraryUid);
+    if (!reservation) {
+        spdlog::error("Cannot identify catalog reservations for '{}'.", library.name);
+        return false;
+    }
+    const auto jobs = Jobs::ListRecords();
+    const auto activeJob = std::ranges::find_if(jobs, [&](const Jobs::JobRecord& job) {
+        return job.catalogReservation == *reservation &&
+            (job.status == "running" || job.status == "paused" || job.status == "interrupted" ||
+                job.status == "failed" || job.status == "failed-items" || job.status == "stale");
+    });
+    if (activeJob != jobs.end()) {
+        spdlog::error("Cannot change saved collection '{}' while catalog job '{}' is {}. "
+            "Resume or dismiss that job first.", library.name, activeJob->id, activeJob->status);
+        return false;
+    }
+    return true;
+}
+
+bool backupPathIsSafe(const fs::path& backupPath, const fs::path& databasePath,
+    const std::shared_ptr<AppSettingsJson>& settings, const std::vector<CatalogLibraryInfo>& libraries)
+{
+    const auto backupKey = fs::weakly_canonical(backupPath);
+    const auto databaseKey = fs::weakly_canonical(databasePath);
+    const auto overlaps = [](const fs::path& left, const fs::path& right) {
+        return isSameOrChildPath(left, right) || isSameOrChildPath(right, left);
+    };
+    if (overlaps(backupKey, databaseKey)) {
+        spdlog::error("Catalog backup destination overlaps the live database.");
+        return false;
+    }
+    for (const auto& library : libraries) {
+        if (overlaps(backupKey, fs::weakly_canonical(library.currentRoot))) {
+            spdlog::error("Catalog backup destination overlaps saved source '{}'.",
+                pathToUtf8(library.currentRoot));
+            return false;
+        }
+    }
+    for (const auto& configured : settings->MediaDirectoryList) {
+        if (configured.mediaPath.empty()) continue;
+        if (overlaps(backupKey, fs::weakly_canonical(pathFromUtf8(configured.mediaPath)))) {
+            spdlog::error("Catalog backup destination overlaps configured source '{}'.",
+                configured.mediaPath);
+            return false;
+        }
+    }
+    return true;
+}
+}
+
+int ApplicationServiceOperations::ForgetCatalog(const CommandLineOptions& options)
+{
+    fs::path databasePath;
+    std::shared_ptr<AppSettingsJson> settings;
+    CatalogLibraryInfo library;
+    if (!findCatalogForMaintenance(options, databasePath, settings, library)) return 1;
+    if (library.lifecycleState == "forgotten") {
+        std::cout << "Collection is already excluded from matching; its saved records remain.\n";
+        return 0;
+    }
+    if (!CatalogDatabase::ForgetLibrary(databasePath, library, settings->CatalogStorageKind)) return 1;
+    std::cout << "Collection excluded from matching. Its saved records, exports, source files, and root reservation remain.\n";
+    return 0;
+}
+
+int ApplicationServiceOperations::DeleteCatalog(const CommandLineOptions& options)
+{
+    fs::path databasePath;
+    std::shared_ptr<AppSettingsJson> settings;
+    CatalogLibraryInfo library;
+    if (!findCatalogForMaintenance(options, databasePath, settings, library)) return 1;
+    std::vector<CatalogLibraryInfo> libraries;
+    if (!CatalogDatabase::ListLibraries(databasePath, libraries, settings->CatalogStorageKind)) return 1;
+    const auto backupPath = absoluteDisplayPath(pathFromUtf8(options.catalogBackupPath));
+    if (!backupPathIsSafe(backupPath, databasePath, settings, libraries)) return 1;
+    if (!CatalogDatabase::Backup(databasePath, backupPath, settings->CatalogStorageKind)) return 1;
+    if (!CatalogDatabase::DeleteLibrary(databasePath, library, settings->CatalogStorageKind)) return 1;
+    std::cout << "Saved collection data permanently removed. Database backup: "
+        << pathToUtf8(backupPath) << ". Source files and external exports were not changed.\n";
+    return 0;
 }
 
 int ApplicationServiceOperations::ExportCatalogCsv(
@@ -5526,12 +5713,22 @@ int ApplicationServiceOperations::ExportCatalogCsv(
     const auto settings = AppSettingsJson::AppSetting();
     const auto database = absoluteDisplayPath(sharedCatalogDatabasePath(*settings));
     const auto outputDirectory = absoluteDisplayPath(outputRoot / "catalog-export");
-    const auto trackPath = outputDirectory / "tracks.csv";
-    const auto tagPath = outputDirectory / "tags.csv";
-    const auto manifestPath = outputDirectory / "manifest.json";
     if (options.exportLibraryIds.empty()) {
         spdlog::error("Select at least one committed catalog library ID.");
         return 1;
+    }
+    if (options.catalogExportFormat != "csv" && options.catalogExportFormat != "json") {
+        spdlog::error("Catalog export format must be csv or json.");
+        return 1;
+    }
+    static const std::set<std::string> validFields{
+        "technical", "normalizedTags", "rawTags", "structure", "findings", "verification"
+    };
+    for (const auto& field : options.catalogExportFields) {
+        if (!validFields.contains(field)) {
+            spdlog::error("Unknown catalog export field '{}'.", field);
+            return 1;
+        }
     }
 
     std::vector<CatalogLibraryInfo> libraries;
@@ -5550,6 +5747,223 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             return 1;
         }
         selected.push_back(*library);
+    }
+
+    DirectoryContentEntryList albums;
+    if (!CatalogDatabase::ReadAlbums(database, options.exportLibraryIds, albums,
+            settings->CatalogStorageKind, selected)) return 1;
+
+    struct TrackEntry
+    {
+        const CatalogLibraryInfo* library{};
+        const MediaRecord* record{};
+        std::string relativePath;
+    };
+    std::vector<TrackEntry> matchingTracks;
+    std::map<std::string, std::uint64_t> coverage;
+    std::uint64_t scannedTrackCount = 0;
+    const auto hasGroup = [](const MediaRecord& record, std::string_view group) {
+        return std::ranges::find(record.extractionGroups, group) != record.extractionGroups.end();
+    };
+    const auto hasFinding = [&](const MediaRecord& record) {
+        return std::ranges::any_of(record.findings, [&](const CatalogFinding& finding) {
+            return std::ranges::find(options.catalogExportFindingCodes, finding.code) !=
+                options.catalogExportFindingCodes.end();
+        });
+    };
+    const auto equalFormat = [](std::string left, std::string right) {
+        std::ranges::transform(left, left.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        std::ranges::transform(right, right.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        return left == right;
+    };
+    std::map<std::string, std::string> coverageGroups{
+        { "technical", "G2" }, { "normalizedTags", "G3" }, { "rawTags", "G4" },
+        { "structure", "G5" }, { "findings", "G6" }, { "verification", "G7" },
+        { "audioAnalysis", "G8" }
+    };
+    const auto csvText = [](std::string value) {
+        auto first = value.begin();
+        while (first != value.end() && std::isspace(static_cast<unsigned char>(*first)) != 0) {
+            ++first;
+        }
+        if (first != value.end() && (*first == '=' || *first == '+' || *first == '-' || *first == '@')) {
+            value.insert(value.begin(), '\'');
+        }
+        if (value == "\\N") value.insert(value.begin(), '\\');
+        if (value == "\\N") value.insert(value.begin(), '\\');
+        return value;
+    };
+    const auto csvField = [&](std::string value, bool text = true) {
+        if (text) value = csvText(std::move(value));
+        std::string result;
+        result.reserve(value.size() + 2);
+        result.push_back('"');
+        for (const char ch : value) {
+            if (ch == '"') result.push_back('"');
+            result.push_back(ch);
+        }
+        result.push_back('"');
+        return result;
+    };
+    const auto csvRow = [&](std::ostream& stream, const std::vector<std::string>& values) {
+        for (std::size_t index = 0; index < values.size(); ++index) {
+            if (index != 0) stream.put(',');
+            stream << csvField(values[index]);
+        }
+        stream.put('\n');
+    };
+    const auto optionalNumber = [](const auto& value) {
+        return value ? std::to_string(*value) : std::string("\\N");
+    };
+    const auto optionalDouble = [](const std::optional<double>& value) {
+        if (!value) return std::string("\\N");
+        std::ostringstream stream;
+        stream << std::setprecision(std::numeric_limits<double>::max_digits10) << *value;
+        return stream.str();
+    };
+    const auto projectedRecord = [&](const TrackEntry& entry) {
+        rapidjson::Document complete;
+        const auto serialized = SerializeMediaRecord(*entry.record);
+        complete.Parse(serialized.c_str(), serialized.size());
+        if (complete.HasParseError() || !complete.IsObject()) {
+            throw std::runtime_error("Cannot serialize a committed catalog record for export.");
+        }
+        rapidjson::Document projection;
+        projection.SetObject();
+        auto& allocator = projection.GetAllocator();
+        const auto copyMember = [&](const char* name) {
+            const auto member = complete.FindMember(name);
+            if (member != complete.MemberEnd()) {
+                rapidjson::Value key(name, allocator);
+                rapidjson::Value value;
+                value.CopyFrom(member->value, allocator);
+                projection.AddMember(key, value, allocator);
+            }
+        };
+        copyMember("schemaVersion");
+        copyMember("metadataInventoryVersion");
+        copyMember("extractionGroups");
+        copyMember("file");
+        auto file = projection.FindMember("file");
+        if (file != projection.MemberEnd()) {
+            auto path = file->value.FindMember("relativePath");
+            if (path != file->value.MemberEnd()) {
+                path->value.SetString(entry.relativePath.data(),
+                    static_cast<rapidjson::SizeType>(entry.relativePath.size()), allocator);
+            }
+        }
+        if (options.catalogExportFields.contains("technical")) copyMember("technical");
+        if (options.catalogExportFields.contains("normalizedTags")) copyMember("tags");
+        if (options.catalogExportFields.contains("rawTags")) copyMember("rawTags");
+        if (options.catalogExportFields.contains("structure")) {
+            copyMember("pictures");
+            copyMember("chapters");
+        }
+        if (options.catalogExportFields.contains("findings")) copyMember("findings");
+        if (options.catalogExportFields.contains("verification")) {
+            copyMember("integrity");
+            copyMember("support");
+            copyMember("audioAnalysis");
+        }
+        return projection;
+    };
+    const auto stringifyJson = [](const rapidjson::Value& value) {
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        value.Accept(writer);
+        return std::string(buffer.GetString(), buffer.GetSize());
+    };
+    const auto makeTrackJson = [&](const TrackEntry& entry) {
+        auto record = projectedRecord(entry);
+        rapidjson::Document wrapper;
+        wrapper.SetObject();
+        auto& allocator = wrapper.GetAllocator();
+        wrapper.AddMember("libraryId",
+            rapidjson::Value(entry.library->libraryUid.data(),
+                static_cast<rapidjson::SizeType>(entry.library->libraryUid.size()), allocator), allocator);
+        wrapper.AddMember("libraryName",
+            rapidjson::Value(entry.library->name.data(),
+                static_cast<rapidjson::SizeType>(entry.library->name.size()), allocator), allocator);
+        wrapper.AddMember("catalogRunId",
+            rapidjson::Value(entry.library->latestFullRunId.data(),
+                static_cast<rapidjson::SizeType>(entry.library->latestFullRunId.size()), allocator), allocator);
+        wrapper.AddMember("catalogGeneration", rapidjson::Value(entry.library->generation), allocator);
+        rapidjson::Value recordValue;
+        recordValue.CopyFrom(record, allocator);
+        wrapper.AddMember("record", recordValue, allocator);
+        return wrapper;
+    };
+
+    for (const auto& album : albums) {
+        const auto library = std::ranges::find(selected, album.catalogLibraryId,
+            &CatalogLibraryInfo::libraryUid);
+        if (library == selected.end() || album.catalogRelativePath.empty()) {
+            spdlog::error("Catalog snapshot contains an album outside the selected libraries.");
+            return 1;
+        }
+        const auto albumRelative = album.catalogRelativePath;
+        if (albumRelative.is_absolute() ||
+            std::ranges::any_of(albumRelative, [](const auto& component) { return component == ".."; })) {
+            spdlog::error("Catalog snapshot contains an unsafe library-relative album path.");
+            return 1;
+        }
+        for (const auto& track : album.trackList) {
+            if (!track.catalogRecord) {
+                spdlog::error("Catalog snapshot contains a track without a committed metadata record.");
+                return 1;
+            }
+            const auto& record = *track.catalogRecord;
+            auto libraryRelativePath = (albumRelative /
+                pathFromUtf8(record.relativePath)).lexically_normal();
+            if (libraryRelativePath.is_absolute() ||
+                std::ranges::any_of(libraryRelativePath, [](const auto& component) {
+                    return component == "..";
+                })) {
+                spdlog::error("Catalog snapshot contains an unsafe library-relative track path.");
+                return 1;
+            }
+            auto trackRelativePath = pathToUtf8(libraryRelativePath);
+            std::ranges::replace(trackRelativePath, '\\', '/');
+            ++scannedTrackCount;
+            if (!equalFormat(options.catalogExportAudioFormat, "all") &&
+                !equalFormat(record.format, options.catalogExportAudioFormat)) continue;
+            if (!options.catalogExportFindingCodes.empty() &&
+                (!hasGroup(record, "G6") || !hasFinding(record))) continue;
+            matchingTracks.push_back({ &*library, &record, std::move(trackRelativePath) });
+            for (const auto& [field, group] : coverageGroups) {
+                if (hasGroup(record, group)) ++coverage[field];
+            }
+        }
+    }
+    if (options.preview) {
+        rapidjson::StringBuffer buffer;
+        rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
+        writer.StartObject();
+        writer.Key("matchingTrackCount"); writer.Uint64(matchingTracks.size());
+        writer.Key("scannedTrackCount"); writer.Uint64(scannedTrackCount);
+        writer.Key("sampleTracks"); writer.StartArray();
+        const auto sampleCount = std::min<std::size_t>(matchingTracks.size(), 10);
+        for (std::size_t index = 0; index < sampleCount; ++index) {
+            auto sample = makeTrackJson(matchingTracks[index]);
+            sample.Accept(writer);
+        }
+        writer.EndArray();
+        writer.Key("extractionCoverage"); writer.StartObject();
+        for (const auto& [field, group] : coverageGroups) {
+            writer.Key(field.c_str()); writer.StartObject();
+            writer.Key("availableTracks"); writer.Uint64(coverage[field]);
+            writer.Key("unavailableTracks"); writer.Uint64(matchingTracks.size() - coverage[field]);
+            writer.EndObject();
+        }
+        writer.EndObject();
+        writer.EndObject();
+        std::cout.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
+        std::cout.put('\n');
+        return std::cout ? 0 : 1;
     }
 
     std::error_code ec;
@@ -5582,37 +5996,40 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             return 1;
         }
     }
-    DirectoryContentEntryList albums;
-    if (!CatalogDatabase::ReadAlbums(database, options.exportLibraryIds, albums,
-            settings->CatalogStorageKind, selected)) return 1;
 
+    std::vector<std::string> outputNames;
+    if (options.catalogExportFormat == "json") {
+        outputNames.push_back("catalog.json");
+    } else {
+        outputNames.push_back("tracks.csv");
+        if (options.catalogExportFields.contains("normalizedTags") ||
+            options.catalogExportFields.contains("rawTags")) outputNames.push_back("tags.csv");
+        if (options.catalogExportFields.contains("structure")) outputNames.push_back("structure.csv");
+        if (options.catalogExportFields.contains("findings")) outputNames.push_back("findings.csv");
+        if (options.catalogExportFields.contains("verification")) outputNames.push_back("verification.csv");
+        outputNames.push_back("manifest.json");
+    }
     bool outputCreated = false;
     if (!fs::exists(outputDirectory, ec)) {
-        if (ec) {
-            spdlog::error("Cannot inspect catalog export destination '{}': {}",
-                pathToUtf8(outputDirectory), ec.message());
-            return 1;
-        }
-        if (!fs::create_directories(outputDirectory, ec) || ec) {
+        if (ec || !fs::create_directories(outputDirectory, ec) || ec) {
             spdlog::error("Cannot create catalog export destination '{}': {}",
                 pathToUtf8(outputDirectory), ec.message());
             return 1;
         }
         outputCreated = true;
-    }
-    else if (!fs::is_directory(outputDirectory, ec) || ec) {
+    } else if (!fs::is_directory(outputDirectory, ec) || ec) {
         spdlog::error("Catalog export destination is not a directory: '{}'.",
             pathToUtf8(outputDirectory));
         return 1;
     }
-    for (const auto& destination : { trackPath, tagPath, manifestPath }) {
-        if (fs::exists(destination, ec) || ec) {
-            spdlog::error("Catalog export refuses to overwrite '{}'.", pathToUtf8(destination));
+    for (const auto& name : outputNames) {
+        if (fs::exists(outputDirectory / name, ec) || ec) {
+            spdlog::error("Catalog export refuses to overwrite '{}'.",
+                pathToUtf8(outputDirectory / name));
             if (outputCreated) fs::remove(outputDirectory, ec);
             return 1;
         }
     }
-
     const auto stagingDirectory = outputDirectory /
         (".stage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     if (!fs::create_directory(stagingDirectory, ec) || ec) {
@@ -5634,175 +6051,265 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             }
         }
     };
-    const auto csvText = [](std::string value) {
-        auto first = value.begin();
-        while (first != value.end() && std::isspace(static_cast<unsigned char>(*first)) != 0) {
-            ++first;
-        }
-        if (first != value.end() && (*first == '=' || *first == '+' || *first == '-' || *first == '@')) {
-            value.insert(value.begin(), '\'');
-        }
-        if (value == "\\N") value.insert(value.begin(), '\\');
-        return value;
-    };
-    const auto csvField = [&](std::string value, bool text = true) {
-        if (text) value = csvText(std::move(value));
-        std::string result;
-        result.reserve(value.size() + 2);
-        result.push_back('"');
-        for (const char ch : value) {
-            if (ch == '"') result.push_back('"');
-            result.push_back(ch);
-        }
-        result.push_back('"');
-        return result;
-    };
-    const auto csvRow = [&](std::ostream& stream, const std::vector<std::string>& values,
-                            const std::vector<bool>& textFields) {
-        for (std::size_t index = 0; index < values.size(); ++index) {
-            if (index != 0) stream.put(',');
-            stream << csvField(values[index], textFields[index]);
-        }
+    std::vector<std::pair<fs::path, fs::path>> outputs;
+    std::vector<fs::path> installed;
+    const auto writeJsonFile = [&](const fs::path& filePath, const auto& writeContent) {
+        std::ofstream stream(filePath, std::ios::binary);
+        if (!stream) return false;
+        writeContent(stream);
         stream.put('\n');
+        stream.flush();
+        return static_cast<bool>(stream);
     };
-    const auto optionalNumber = [](const auto& value) {
-        return value ? std::to_string(*value) : std::string("\\N");
-    };
-    const auto optionalDouble = [](const std::optional<double>& value) {
-        if (!value) return std::string("\\N");
-        std::ostringstream stream;
-        stream << std::setprecision(std::numeric_limits<double>::max_digits10) << *value;
-        return stream.str();
-    };
-    std::ofstream tracks(stagingDirectory / "tracks.csv", std::ios::binary);
-    std::ofstream tags(stagingDirectory / "tags.csv", std::ios::binary);
-    if (!tracks || !tags) {
-        spdlog::error("Cannot create staged catalog CSV files.");
-        cleanup();
-        return 1;
-    }
-    const std::vector<bool> trackTextFields{
-        true, true, true, false, true, false, true, false, false, false, false, false, false, true, true, true, true
-    };
-    csvRow(tracks, { "library_id", "library_name", "catalog_run_id", "catalog_generation",
-        "relative_path", "size_bytes", "format", "duration_seconds", "bit_rate_kbps",
-        "sample_rate_hz", "channels", "declared_bits_per_sample", "total_samples",
-        "tag_support", "scan_tier", "integrity_status", "analysis_status" }, trackTextFields);
-    const std::vector<bool> tagTextFields{ true, true, true, true, true, false, true };
-    csvRow(tags, { "library_id", "relative_path", "kind", "scope", "key", "ordinal", "value" },
-        tagTextFields);
-
-    std::uint64_t trackCount = 0;
-    std::uint64_t tagCount = 0;
-    for (const auto& album : albums) {
-        const auto library = std::ranges::find(selected, album.catalogLibraryId,
-            &CatalogLibraryInfo::libraryUid);
-        if (library == selected.end() || album.catalogRelativePath.empty()) {
-            spdlog::error("Catalog snapshot contains an album outside the selected libraries.");
+    if (options.catalogExportFormat == "json") {
+        const auto staged = stagingDirectory / "catalog.json";
+        const bool written = writeJsonFile(staged, [&](std::ostream& stream) {
+            rapidjson::StringBuffer buffer;
+            rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
+            writer.StartObject();
+            writer.Key("schemaVersion"); writer.Int(1);
+            writer.Key("createdUtc"); writeJsonString(writer, Jobs::NowUtc());
+            writer.Key("snapshotKind"); writer.String("committed-sqlite-catalog");
+            writer.Key("nullValue"); writer.String("\\N");
+            writer.Key("spreadsheetFormulaSafety");
+            writer.String("Text beginning (after whitespace) with =, +, -, or @ is prefixed with an apostrophe.");
+            writer.Key("selectedFields"); writer.StartArray();
+            for (const auto& field : options.catalogExportFields) writeJsonString(writer, field);
+            writer.EndArray();
+            writer.Key("libraries"); writer.StartArray();
+            for (const auto& library : selected) {
+                writer.StartObject();
+                writer.Key("libraryId"); writeJsonString(writer, library.libraryUid);
+                writer.Key("name"); writeJsonString(writer, library.name);
+                writer.Key("catalogRunId"); writeJsonString(writer, library.latestFullRunId);
+                writer.Key("catalogCommittedUtc"); writeJsonString(writer, library.latestFullRunUtc);
+                writer.Key("generation"); writer.Uint64(library.generation);
+                writer.EndObject();
+            }
+            writer.EndArray();
+            writer.Key("tracks"); writer.StartArray();
+            for (const auto& track : matchingTracks) {
+                auto item = makeTrackJson(track);
+                item.Accept(writer);
+            }
+            writer.EndArray();
+            writer.EndObject();
+            stream.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
+        });
+        if (!written) {
+            spdlog::error("Cannot write staged catalog JSON export.");
             cleanup();
             return 1;
         }
-        const auto albumRelative = album.catalogRelativePath;
-        if (albumRelative.is_absolute() ||
-            std::ranges::any_of(albumRelative, [](const auto& component) { return component == ".."; })) {
-            spdlog::error("Catalog snapshot contains an unsafe library-relative album path.");
-            cleanup();
-            return 1;
+        outputs.emplace_back(staged, outputDirectory / "catalog.json");
+    } else {
+        std::vector<std::string> headers{ "library_id", "library_name", "catalog_run_id",
+            "catalog_generation", "relative_path", "size_bytes", "format" };
+        if (options.catalogExportFields.contains("technical")) {
+            const std::vector<std::string> technicalHeaders{ "duration_seconds", "bit_rate_kbps",
+                "sample_rate_hz", "channels", "declared_bits_per_sample", "total_samples" };
+            headers.insert(headers.end(), technicalHeaders.begin(), technicalHeaders.end());
         }
-        for (const auto& track : album.trackList) {
-            if (!track.catalogRecord) {
-                spdlog::error("Catalog snapshot contains a track without a committed metadata record.");
+        if (options.catalogExportFields.contains("verification")) {
+            headers.insert(headers.end(), { "integrity_status", "analysis_status" });
+        }
+        const auto trackStage = stagingDirectory / "tracks.csv";
+        {
+            std::ofstream stream(trackStage, std::ios::binary);
+            if (!stream) {
+                spdlog::error("Cannot create staged catalog track CSV.");
                 cleanup();
                 return 1;
             }
-            const auto& record = *track.catalogRecord;
-            auto libraryRelativePath = (albumRelative /
-                pathFromUtf8(record.relativePath)).lexically_normal();
-            if (libraryRelativePath.is_absolute() ||
-                std::ranges::any_of(libraryRelativePath, [](const auto& component) {
-                    return component == "..";
-                })) {
-                spdlog::error("Catalog snapshot contains an unsafe library-relative track path.");
+            csvRow(stream, headers);
+            for (const auto& entry : matchingTracks) {
+                const auto& record = *entry.record;
+                std::vector<std::string> row{ entry.library->libraryUid, entry.library->name,
+                    entry.library->latestFullRunId, std::to_string(entry.library->generation),
+                    entry.relativePath, std::to_string(record.sizeBytes), record.format };
+                if (options.catalogExportFields.contains("technical")) {
+                    row.insert(row.end(), { optionalDouble(record.durationSeconds),
+                        optionalNumber(record.bitRateKbps), optionalNumber(record.sampleRateHz),
+                        optionalNumber(record.channels), optionalNumber(record.declaredBitsPerSample),
+                        optionalNumber(record.totalSamples) });
+                }
+                if (options.catalogExportFields.contains("verification")) {
+                    row.insert(row.end(), { record.integrity.status, record.analysisStatus });
+                }
+                csvRow(stream, row);
+            }
+            if (!stream) {
+                spdlog::error("Cannot write staged catalog track CSV.");
                 cleanup();
                 return 1;
             }
-            auto trackRelativePath = pathToUtf8(libraryRelativePath);
-            std::ranges::replace(trackRelativePath, '\\', '/');
-            csvRow(tracks, { library->libraryUid, library->name, library->latestFullRunId,
-                std::to_string(library->generation), trackRelativePath, std::to_string(record.sizeBytes),
-                record.format, optionalDouble(record.durationSeconds), optionalNumber(record.bitRateKbps),
-                optionalNumber(record.sampleRateHz), optionalNumber(record.channels),
-                optionalNumber(record.declaredBitsPerSample), optionalNumber(record.totalSamples),
-                record.tagSupport, record.scanTier, record.integrity.status, record.analysisStatus },
-                trackTextFields);
-            ++trackCount;
-            for (const auto& [key, values] : record.tags) {
-                for (std::size_t index = 0; index < values.size(); ++index) {
-                    csvRow(tags, { library->libraryUid, trackRelativePath, "normalized", "",
-                        key, std::to_string(index), values[index] }, tagTextFields);
-                    ++tagCount;
+        }
+        outputs.emplace_back(trackStage, outputDirectory / "tracks.csv");
+        if (std::ranges::find(outputNames, "tags.csv") != outputNames.end()) {
+            const auto staged = stagingDirectory / "tags.csv";
+            std::ofstream stream(staged, std::ios::binary);
+            if (!stream) {
+                spdlog::error("Cannot create staged catalog tag CSV.");
+                cleanup();
+                return 1;
+            }
+            csvRow(stream, { "library_id", "relative_path", "kind", "scope", "key", "ordinal", "value" });
+            for (const auto& entry : matchingTracks) {
+                const auto& record = *entry.record;
+                if (options.catalogExportFields.contains("normalizedTags")) {
+                    for (const auto& [key, values] : record.tags) {
+                        for (std::size_t index = 0; index < values.size(); ++index) {
+                            csvRow(stream, { entry.library->libraryUid, entry.relativePath, "normalized",
+                                "", key, std::to_string(index), values[index] });
+                        }
+                    }
+                }
+                if (options.catalogExportFields.contains("rawTags")) {
+                    for (const auto& tag : record.rawTags) {
+                        csvRow(stream, { entry.library->libraryUid, entry.relativePath, "raw",
+                            tag.scope, tag.key, std::to_string(tag.ordinal), tag.value });
+                    }
                 }
             }
-            for (const auto& tag : record.rawTags) {
-                csvRow(tags, { library->libraryUid, trackRelativePath, "raw", tag.scope,
-                    tag.key, std::to_string(tag.ordinal), tag.value }, tagTextFields);
-                ++tagCount;
+            stream.flush();
+            if (!stream) {
+                spdlog::error("Cannot write staged catalog tag CSV.");
+                cleanup();
+                return 1;
             }
+            outputs.emplace_back(staged, outputDirectory / "tags.csv");
         }
-    }
-    tracks.flush();
-    tags.flush();
-    if (!tracks || !tags) {
-        spdlog::error("Cannot write staged catalog CSV files.");
-        cleanup();
-        return 1;
-    }
-    tracks.close();
-    tags.close();
-
-    rapidjson::StringBuffer manifestBuffer;
-    rapidjson::PrettyWriter<rapidjson::StringBuffer> manifestWriter(manifestBuffer);
-    manifestWriter.StartObject();
-    manifestWriter.Key("schemaVersion"); manifestWriter.Int(1);
-    manifestWriter.Key("createdUtc"); writeJsonString(manifestWriter, Jobs::NowUtc());
-    manifestWriter.Key("snapshotKind"); manifestWriter.String("committed-sqlite-catalog");
-    manifestWriter.Key("nullValue"); manifestWriter.String("\\N");
-    manifestWriter.Key("spreadsheetFormulaSafety");
-    manifestWriter.String("Text beginning (after whitespace) with =, +, -, or @ is prefixed with an apostrophe.");
-    manifestWriter.Key("tracksFile"); manifestWriter.String("tracks.csv");
-    manifestWriter.Key("tagsFile"); manifestWriter.String("tags.csv");
-    manifestWriter.Key("trackCount"); manifestWriter.Uint64(trackCount);
-    manifestWriter.Key("tagValueCount"); manifestWriter.Uint64(tagCount);
-    manifestWriter.Key("libraries"); manifestWriter.StartArray();
-    for (const auto& library : selected) {
-        manifestWriter.StartObject();
-        manifestWriter.Key("libraryId"); writeJsonString(manifestWriter, library.libraryUid);
-        manifestWriter.Key("name"); writeJsonString(manifestWriter, library.name);
-        manifestWriter.Key("catalogRunId"); writeJsonString(manifestWriter, library.latestFullRunId);
-        manifestWriter.Key("catalogCommittedUtc"); writeJsonString(manifestWriter, library.latestFullRunUtc);
-        manifestWriter.Key("generation"); manifestWriter.Uint64(library.generation);
-        manifestWriter.EndObject();
-    }
-    manifestWriter.EndArray();
-    manifestWriter.EndObject();
-    {
-        std::ofstream manifest(stagingDirectory / "manifest.json", std::ios::binary);
-        manifest.write(manifestBuffer.GetString(), static_cast<std::streamsize>(manifestBuffer.GetSize()));
-        manifest.put('\n');
-        manifest.flush();
-        if (!manifest) {
+        if (std::ranges::find(outputNames, "structure.csv") != outputNames.end()) {
+            const auto staged = stagingDirectory / "structure.csv";
+            std::ofstream stream(staged, std::ios::binary);
+            if (!stream) {
+                spdlog::error("Cannot create staged catalog structure CSV.");
+                cleanup();
+                return 1;
+            }
+            csvRow(stream, { "library_id", "relative_path", "kind", "ordinal", "data_json" });
+            for (const auto& entry : matchingTracks) {
+                auto complete = rapidjson::Document{};
+                const auto serialized = SerializeMediaRecord(*entry.record);
+                complete.Parse(serialized.c_str(), serialized.size());
+                if (complete.HasParseError()) {
+                    spdlog::error("Cannot serialize a committed record for catalog structure CSV.");
+                    cleanup();
+                    return 1;
+                }
+                for (const auto* key : { "pictures", "chapters" }) {
+                    const auto member = complete.FindMember(key);
+                    if (member == complete.MemberEnd()) continue;
+                    for (rapidjson::SizeType index = 0; index < member->value.Size(); ++index) {
+                        csvRow(stream, { entry.library->libraryUid, entry.relativePath, key,
+                            std::to_string(index), stringifyJson(member->value[index]) });
+                    }
+                }
+            }
+            stream.flush();
+            if (!stream) {
+                spdlog::error("Cannot write staged catalog structure CSV.");
+                cleanup();
+                return 1;
+            }
+            outputs.emplace_back(staged, outputDirectory / "structure.csv");
+        }
+        if (std::ranges::find(outputNames, "findings.csv") != outputNames.end()) {
+            const auto staged = stagingDirectory / "findings.csv";
+            std::ofstream stream(staged, std::ios::binary);
+            if (!stream) {
+                spdlog::error("Cannot create staged catalog findings CSV.");
+                cleanup();
+                return 1;
+            }
+            csvRow(stream, { "library_id", "relative_path", "code", "severity", "confidence", "evidence" });
+            for (const auto& entry : matchingTracks) {
+                for (const auto& finding : entry.record->findings) {
+                    csvRow(stream, { entry.library->libraryUid, entry.relativePath, finding.code,
+                        finding.severity, finding.confidence, finding.evidence });
+                }
+            }
+            stream.flush();
+            if (!stream) {
+                spdlog::error("Cannot write staged catalog findings CSV.");
+                cleanup();
+                return 1;
+            }
+            outputs.emplace_back(staged, outputDirectory / "findings.csv");
+        }
+        if (std::ranges::find(outputNames, "verification.csv") != outputNames.end()) {
+            const auto staged = stagingDirectory / "verification.csv";
+            std::ofstream stream(staged, std::ios::binary);
+            if (!stream) {
+                spdlog::error("Cannot create staged catalog verification CSV.");
+                cleanup();
+                return 1;
+            }
+            csvRow(stream, { "library_id", "relative_path", "integrity_json", "audio_analysis_json", "support_json" });
+            for (const auto& entry : matchingTracks) {
+                auto complete = rapidjson::Document{};
+                const auto serialized = SerializeMediaRecord(*entry.record);
+                complete.Parse(serialized.c_str(), serialized.size());
+                if (complete.HasParseError()) {
+                    spdlog::error("Cannot serialize a committed record for catalog verification CSV.");
+                    cleanup();
+                    return 1;
+                }
+                csvRow(stream, { entry.library->libraryUid, entry.relativePath,
+                    stringifyJson(complete["integrity"]), stringifyJson(complete["audioAnalysis"]),
+                    stringifyJson(complete["support"]) });
+            }
+            stream.flush();
+            if (!stream) {
+                spdlog::error("Cannot write staged catalog verification CSV.");
+                cleanup();
+                return 1;
+            }
+            outputs.emplace_back(staged, outputDirectory / "verification.csv");
+        }
+        const auto manifestPath = stagingDirectory / "manifest.json";
+        const bool manifestWritten = writeJsonFile(manifestPath, [&](std::ostream& stream) {
+            rapidjson::StringBuffer buffer;
+            rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
+            writer.StartObject();
+            writer.Key("schemaVersion"); writer.Int(2);
+            writer.Key("createdUtc"); writeJsonString(writer, Jobs::NowUtc());
+            writer.Key("snapshotKind"); writer.String("committed-sqlite-catalog");
+            writer.Key("selectedFields"); writer.StartArray();
+            for (const auto& field : options.catalogExportFields) writeJsonString(writer, field);
+            writer.EndArray();
+            writer.Key("audioFormat"); writeJsonString(writer, options.catalogExportAudioFormat);
+            writer.Key("findingCodes"); writer.StartArray();
+            for (const auto& code : options.catalogExportFindingCodes) writeJsonString(writer, code);
+            writer.EndArray();
+            writer.Key("trackCount"); writer.Uint64(matchingTracks.size());
+            writer.Key("files"); writer.StartArray();
+            for (const auto& name : outputNames) {
+                if (name != "manifest.json") writeJsonString(writer, name);
+            }
+            writer.EndArray();
+            writer.Key("libraries"); writer.StartArray();
+            for (const auto& library : selected) {
+                writer.StartObject();
+                writer.Key("libraryId"); writeJsonString(writer, library.libraryUid);
+                writer.Key("name"); writeJsonString(writer, library.name);
+                writer.Key("catalogRunId"); writeJsonString(writer, library.latestFullRunId);
+                writer.Key("catalogCommittedUtc"); writeJsonString(writer, library.latestFullRunUtc);
+                writer.Key("generation"); writer.Uint64(library.generation);
+                writer.EndObject();
+            }
+            writer.EndArray();
+            writer.EndObject();
+            stream.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
+        });
+        if (!manifestWritten) {
             spdlog::error("Cannot write staged catalog export manifest.");
             cleanup();
             return 1;
         }
+        outputs.emplace_back(manifestPath, outputDirectory / "manifest.json");
     }
 
-    std::vector<fs::path> installed;
-    const std::array<std::pair<fs::path, fs::path>, 3> outputs{ {
-        { stagingDirectory / "tracks.csv", trackPath },
-        { stagingDirectory / "tags.csv", tagPath },
-        { stagingDirectory / "manifest.json", manifestPath }
-    } };
     for (const auto& [staged, destination] : outputs) {
         fs::create_hard_link(staged, destination, ec);
         if (ec) {
@@ -5819,10 +6326,12 @@ int ApplicationServiceOperations::ExportCatalogCsv(
         installed.push_back(destination);
     }
     cleanup();
-    std::cout << "Catalog CSV export completed from one committed SQLite snapshot.\n"
-        << "  Tracks: " << pathToUtf8(trackPath) << '\n'
-        << "  Tag values: " << pathToUtf8(tagPath) << '\n'
-        << "  Provenance: " << pathToUtf8(manifestPath) << '\n';
+    std::cout << "Catalog " << options.catalogExportFormat
+        << " export completed from committed SQLite snapshots.\n";
+    for (const auto& [staged, destination] : outputs) {
+        (void)staged;
+        std::cout << "  " << pathToUtf8(destination) << '\n';
+    }
     return 0;
 }
 
@@ -6997,6 +7506,8 @@ const char* workerOperationName(CommandAction action)
     case CommandAction::Duplicates: return "duplicates";
     case CommandAction::TrackDuplicates: return "trackDuplicates";
     case CommandAction::ListCatalogs: return "listCatalogs";
+    case CommandAction::ForgetCatalog: return "forgetCatalog";
+    case CommandAction::DeleteCatalog: return "deleteCatalog";
     case CommandAction::ExportCatalogCsv: return "exportCatalogCsv";
     case CommandAction::InitializeDefaultConfig: return "initialize default config";
     case CommandAction::ReadConfiguration: return "read configuration";
@@ -7068,6 +7579,16 @@ int RunWithArguments(const std::vector<const char*>& arguments)
         ? "interactive menu" : (arguments[1] == nullptr ? "command line" : arguments[1]);
     // A configured category override requires JSON-only stdout, while legacy runs keep all console progress.
     bool deferRepairConsole = false;
+    if (operation == "catalog-export") {
+        for (auto it = arguments.begin() + 2; it != arguments.end(); ++it) {
+            const std::string_view arg(*it);
+            if (arg == "--") break;
+            if (arg == "--preview" || arg.starts_with("--preview=")) {
+                RunLogging::SetConsoleToStderr(true);
+                break;
+            }
+        }
+    }
     if (operation == "repair") {
         for (auto it = arguments.begin() + 2; it != arguments.end(); ++it) {
             const std::string_view arg(*it);

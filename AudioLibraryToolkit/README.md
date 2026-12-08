@@ -36,7 +36,7 @@ own system. On Linux, use Linux paths instead.
 ```text
 AudioLibraryToolkit catalog "D:\Music"
 AudioLibraryToolkit catalogs
-AudioLibraryToolkit catalog-export --library-id <id>
+AudioLibraryToolkit catalog-export --library-id <id> --format json --include technical --include findings --preview
 AudioLibraryToolkit duplicates --library-id <id>
 AudioLibraryToolkit track-duplicates --library-id <id> --report "E:\\Reports\\tracks.json"
 AudioLibraryToolkit repair "D:\Music" --output-dir "E:\AudioOutput" --dry-run
@@ -48,11 +48,18 @@ By default, cataloging stores tags and technical data in the shared SQLite catal
 `--store json` or `--store archive` to select optional file exports. Optional extraction groups can be selected
 per run with repeatable `--include-group`/`--exclude-group` flags (`raw-tags`, `findings`, `integrity`, `signal`);
 identity, technical properties, normalized tags and structure remain mandatory.
-Use `catalog-export --library-id <id> [...]` to export a committed SQLite snapshot as UTF-8 track and tag CSV files
-with run/generation provenance; it does not reopen source audio and refuses to overwrite an existing export.
+Use `catalog-export --library-id <id> [...]` to preview or export committed SQLite records without reopening source
+audio. Choose CSV or JSON with `--format`, select data groups with repeatable `--include`, and optionally filter by
+`--audio-format` or exact `--finding-code`. `--preview` returns matching counts, sample records and optional-group
+coverage without writing. CSV creates selected data tables and a provenance manifest; JSON creates one projected
+catalog file. Existing export files are never overwritten.
 Use `track-duplicates --library-id <id> [...] --report <file>` to report exact track matches from hashes already
 stored in SQLite. It distinguishes byte-identical files from equal decoded PCM, reports missing evidence without
 decoding on demand, and does not add track groups to album quarantine.
+In Desktop, **Catalog library > Manage saved collections** shows database collections even after their Settings
+entries are removed. Forgetting excludes a collection from matching but retains its data and root reservation;
+permanent removal first requires a validated backup of the shared SQLite database. Neither action modifies source
+files or external catalog exports.
 Run `AudioLibraryToolkit` without arguments for the interactive menu. The conversion command requires an FFmpeg
 executable; lossy targets also require its `libmp3lame` (MP3) or `libopus` (Opus) encoder; AAC uses FFmpeg's native
 `aac` encoder.

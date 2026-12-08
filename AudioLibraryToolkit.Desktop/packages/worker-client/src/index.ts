@@ -7,13 +7,15 @@ export const WORKER_PROTOCOL_VERSION = 1;
 export type WorkerOperation =
   | "convert"
   | "duplicates"
+  | "trackDuplicates"
+  | "exportCatalogCsv"
   | "catalog"
   | "repair";
 
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
   "checkConfigurationUpgrade" | "migrateConfiguration" |
-  "listUnfinishedWork" | "listCatalogs" | "trackDuplicates" | "exportCatalogCsv" |
+  "listUnfinishedWork" | "listCatalogs" | "forgetCatalog" | "deleteCatalog" |
   "resume" | "dismissUnfinishedWork" | "retryFailedItems";
 
 /** Where a requested pause stops: after the current album (default) or after the files already running. */
@@ -23,6 +25,14 @@ export type PauseScope = "album" | "item";
 export const PAUSE_FEATURE = "operation.pause.v1";
 /** Workers advertising this feature honor catalog optional-group overrides. */
 export const CATALOG_GROUP_OVERRIDES_FEATURE = "catalog.group-overrides.v1";
+/** Workers advertising this feature support track-level duplicate reports. */
+export const TRACK_DUPLICATES_FEATURE = "duplicates.tracks.v1";
+/** Workers advertising this feature support the base committed-catalog export operation. */
+export const CATALOG_CSV_EXPORT_FEATURE = "catalog.csv-export.v1";
+/** Workers advertising this feature support configurable and previewable catalog exports. */
+export const CATALOG_EXPORT_OPTIONS_FEATURE = "catalog.export-options.v1";
+/** Workers advertising this feature support catalog-guided repair candidate selection. */
+export const REPAIR_CATALOG_FINDINGS_FEATURE = "repair.catalog-findings.v1";
 /** Workers advertising this feature support the unfinished-work operations. */
 export const JOBS_FEATURE = "jobs.resume.v1";
 
@@ -73,12 +83,17 @@ export interface CatalogCollection {
   libraryId: string;
   sourcePath: string;
   catalogPath: string;
-  status: "ready" | "invalid" | "not-scanned" | "source-missing";
+  status: "ready" | "invalid" | "not-scanned" | "source-missing" | "forgotten";
   reason: string;
   contentKey: string;
   active: boolean;
   albumCount: number;
   trackCount: number;
+  generation: number;
+  lifecycleState: string;
+  configuredState: "enabled" | "disabled" | "not-configured" | string;
+  lastFullRunUtc: string;
+  conflicts: { libraryId: string; name: string; sourcePath: string; enabled: boolean }[];
 }
 
 /** Parses `listCatalogs` output; lines that are not records are ignored. */
@@ -92,7 +107,8 @@ export function parseCatalogInventory(text: string): CatalogCollection[] {
           typeof value.libraryId !== "string" || !value.libraryId.trim() ||
           typeof value.sourcePath !== "string" || typeof value.catalogPath !== "string" ||
           (value.status !== "ready" && value.status !== "invalid" &&
-            value.status !== "not-scanned" && value.status !== "source-missing") ||
+            value.status !== "not-scanned" && value.status !== "source-missing" &&
+            value.status !== "forgotten") ||
           typeof value.reason !== "string" ||
           typeof value.contentKey !== "string" || typeof value.active !== "boolean" ||
           (value.status === "ready" && !value.contentKey) ||
@@ -101,7 +117,18 @@ export function parseCatalogInventory(text: string): CatalogCollection[] {
         continue;
       }
       const { name, libraryId, sourcePath, catalogPath, status, reason, contentKey, active, albumCount, trackCount } = value;
-      records.push({ name, libraryId, sourcePath, catalogPath, status, reason, contentKey, active, albumCount, trackCount });
+      const conflicts = Array.isArray(value.conflicts) ? value.conflicts.filter((item: unknown) =>
+        isObject(item) && typeof item.libraryId === "string" && typeof item.name === "string" &&
+        typeof item.sourcePath === "string" && typeof item.enabled === "boolean") : [];
+      records.push({
+        name, libraryId, sourcePath, catalogPath, status, reason, contentKey, active, albumCount, trackCount,
+        lifecycleState: typeof value.lifecycleState === "string" ? value.lifecycleState : "",
+        configuredState: typeof value.configuredState === "string" ? value.configuredState : "not-configured",
+        lastFullRunUtc: typeof value.lastFullRunUtc === "string" ? value.lastFullRunUtc : "",
+        generation: typeof value.generation === "number" &&
+          Number.isSafeInteger(value.generation) && value.generation >= 0 ? value.generation : 0,
+        conflicts,
+      });
     } catch {
       // Output may contain non-record text.
     }
@@ -206,6 +233,13 @@ export interface WorkerOperationParameters {
   inputPath?: string;
   libraryPath?: string;
   libraryIds?: string[];
+  libraryId?: string;
+  generation?: string;
+  backupPath?: string;
+  format?: "csv" | "json";
+  fields?: ("technical" | "normalizedTags" | "rawTags" | "structure" | "findings" | "verification")[];
+  audioFormat?: string;
+  findingCodes?: string[];
   exportJson?: boolean;
   outputDirectory?: string;
   configPath?: string;
@@ -618,6 +652,25 @@ export class WorkerClient {
                 !(event.features ?? []).includes(CATALOG_GROUP_OVERRIDES_FEATURE)) {
               throw new WorkerClientError(
                 "Backend does not advertise support for catalog extraction-group overrides.",
+                stderr,
+              );
+            }
+            const exportOptionsRequested = request.operation === "exportCatalogCsv" &&
+              (request.mode === "preview" || request.parameters.format !== undefined ||
+               request.parameters.fields !== undefined ||
+               request.parameters.audioFormat !== undefined || request.parameters.findingCodes !== undefined);
+            const requiredFeature = request.operation === "trackDuplicates"
+              ? TRACK_DUPLICATES_FEATURE
+              : request.operation === "exportCatalogCsv"
+                ? exportOptionsRequested ? CATALOG_EXPORT_OPTIONS_FEATURE : CATALOG_CSV_EXPORT_FEATURE
+                : request.operation === "repair" &&
+                    (request.parameters.catalogLibraryId !== undefined ||
+                     request.parameters.catalogFindingCodes !== undefined)
+                  ? REPAIR_CATALOG_FINDINGS_FEATURE
+                  : undefined;
+            if (requiredFeature && !(event.features ?? []).includes(requiredFeature)) {
+              throw new WorkerClientError(
+                `Backend does not advertise support for feature "${requiredFeature}".`,
                 stderr,
               );
             }

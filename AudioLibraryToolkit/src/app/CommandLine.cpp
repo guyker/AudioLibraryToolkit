@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <set>
 
 namespace
 {
@@ -484,6 +485,29 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     catalogExport->add_option("--library-id", options.exportLibraryIds,
         "Select a committed library ID; repeat to select multiple libraries.")
         ->required()->expected(1, -1);
+    catalogExport->add_option("--format", options.catalogExportFormat,
+        "Export as csv or json.")
+        ->check([](const std::string& value) {
+            return value == "csv" || value == "json"
+                ? std::string{} : "format must be csv or json";
+        });
+    std::vector<std::string> requestedExportFields;
+    catalogExport->add_option("--include", requestedExportFields,
+        "Data groups to include (repeatable); identity is always included.")
+        ->expected(1, -1);
+    catalogExport->add_option("--audio-format", options.catalogExportAudioFormat,
+        "Include only tracks whose cataloged format matches this value (default: all).")
+        ->check([](const std::string& value) {
+            return isBlankPath(value) ? "audio format must not be blank" : std::string{};
+        });
+    catalogExport->add_option("--finding-code", options.catalogExportFindingCodes,
+        "Include only tracks with this exact finding code (repeatable; codes are ORed).")
+        ->check([](const std::string& value) {
+            return isBlankPath(value) ? "finding code must not be empty" : std::string{};
+        })
+        ->expected(1, -1);
+    catalogExport->add_flag("--preview", options.preview,
+        "Show matching counts and sample records without writing files.");
     catalogExport->add_option("--output-dir", options.outputDirectory,
         "Base directory for the new catalog-export folder.")
         ->check([](const std::string& value) {
@@ -491,12 +515,34 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         })
         ->each([&options](const std::string&) { options.outputDirectorySpecified = true; });
     add_config_option(catalogExport, options);
-    catalogExport->callback([&options] {
+    catalogExport->callback([&options, &requestedExportFields] {
         options.action = CommandAction::ExportCatalogCsv;
+        if (!requestedExportFields.empty()) {
+            static const std::set<std::string> validFields{
+                "technical", "normalizedTags", "rawTags", "structure", "findings", "verification"
+            };
+            options.catalogExportFields.clear();
+            for (const auto& field : requestedExportFields) {
+                if (!validFields.contains(field)) {
+                    throw CLI::ValidationError("catalog-export",
+                        "--include must be technical, normalizedTags, rawTags, structure, findings or verification");
+                }
+                if (!options.catalogExportFields.insert(field).second) {
+                    throw CLI::ValidationError("catalog-export", "--include field was selected more than once");
+                }
+            }
+        }
+        std::set<std::string> uniqueFindingCodes;
+        for (const auto& code : options.catalogExportFindingCodes) {
+            if (!uniqueFindingCodes.insert(code).second) {
+                throw CLI::ValidationError("catalog-export", "--finding-code was selected more than once");
+            }
+        }
     });
     catalogExport->footer(command_footer(
-        "Exports the selected committed SQLite snapshots without reading source audio. Creates tracks.csv, tags.csv and manifest.json under <output-dir>/catalog-export; existing files are never overwritten.",
+        "Exports selected committed SQLite records without reading source audio. CSV writes selected tables; JSON writes catalog.json. Use --include to choose technical, normalizedTags, rawTags, structure, findings and verification data. --audio-format and --finding-code filter matching tracks. --preview shows the matching count and sample records without writing. Existing export files are never overwritten.",
         "  AudioLibraryToolkit catalog-export --library-id <id>\n"
+        "  AudioLibraryToolkit catalog-export --library-id <id> --format json --include technical --include findings --finding-code MISSING_TITLE --preview\n"
         "  AudioLibraryToolkit catalog-export --library-id <id> --library-id <other-id> --output-dir \"E:\\Reports\""));
 
     auto* duplicates = app.add_subcommand("duplicates", "Find duplicate albums in a committed catalog.");

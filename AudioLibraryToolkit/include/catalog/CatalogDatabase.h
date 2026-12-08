@@ -75,6 +75,8 @@ public:
         const CatalogLibraryOptions& library, std::map<std::string, MediaRecord>& records);
     static bool ForgetLibrary(const std::filesystem::path& databasePath, const CatalogLibraryInfo& library,
         std::string_view storageKind);
+    static bool DeleteLibrary(const std::filesystem::path& databasePath, const CatalogLibraryInfo& library,
+        std::string_view storageKind);
     static bool RelinkLibrary(const std::filesystem::path& databasePath, const CatalogLibraryInfo& library,
         const std::filesystem::path& newRoot, std::string_view storageKind);
     static bool Validate(const std::filesystem::path& databasePath, std::string_view storageKind);

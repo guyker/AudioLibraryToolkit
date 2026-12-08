@@ -39,7 +39,7 @@ reads committed SQLite catalog snapshots.
 | Catalog metadata | `src/metadata/TagLibReader.cpp`, `include/metadata/TagLibReader.h`, `include/catalog/MediaRecord.h`, `include/catalog/CatalogExtractionSelection.h`, `src/catalog/MediaRecordJson.cpp` | Read-only TagLib extraction, mandatory and optional extraction groups, group coverage, normalized multi-value tags, source-scoped raw tags, picture descriptors, and schema-v2 JSON |
 | Track/album model | `src/media/MediaTrack.cpp`, `include/media/MediaTrack.h`, `include/media/MediaInformation.h`, `include/media/MediaAlbum.h` | `MediaTrack` (legacy probe parsing/comparison), `FFprobeOutput`, `MediaAlbum` |
 | Catalog database | `src/catalog/CatalogDatabase.cpp`, `include/catalog/CatalogDatabase.h` | Shared schema-v3 SQLite catalog, stable library IDs, transactional full-run publication and library inventory |
-| Catalog CSV export | `src/app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ExportCatalogCsv` | Reads selected committed snapshots, writes track and repeated-tag CSV tables with run/generation provenance, without reopening source audio |
+| Catalog export | `src/app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ExportCatalogCsv` | Reads selected committed snapshots; previews counts/sample records/coverage or exports selected fields and filters as staged CSV tables or JSON, without reopening source audio |
 | Album collection | `src/catalog/AlbumCollection.cpp`, `include/catalog/AlbumCollection.h` | Discovery (`AlbumCollection::LoadAlbumsCo`), metadata import/cache reuse, JSON save/load, `AlbumCollection::ExportToDatabase` |
 | Duplicate matching | `src/duplicates/DuplicateMatcher.cpp`, `include/duplicates/DuplicateMatcher.h` | `DuplicateMatcher::FindDuplicates`: aliases, candidate indexes, pair evaluation, confidence and grouping |
 | Exact track duplicates | `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::FindCatalogTrackDuplicates` | Separate report-only comparison of stored whole-file and verified PCM hashes; never decodes source audio or feeds album quarantine |
@@ -86,7 +86,7 @@ flowchart LR
     DB --> SQL[(UserConfigDirectory/catalog.sqlite)]
     SQL --> MDUP[Interactive menu duplicates]
     SQL --> DUP[CLI/worker SQLite duplicates]
-    SQL --> CSV[CLI/worker CSV export]
+    SQL --> CSV[CLI/worker configurable CSV or JSON export]
     SQL --> TD[CLI/worker exact track-duplicate report]
     DUP --> REP[Console report / open folders]
     DUP -->|worker report and selected paths| QR[Recompute groups and validate selection]
@@ -100,7 +100,7 @@ flowchart LR
 |---|---|---|
 | `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar\|--metadata-sidecar none\|binary\|json\|both] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--metadata-sidecar` chooses the run's sidecar format (`none` rejected for `required`); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
 | `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports |
-| `catalog-export --library-id <id> [...] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::ExportCatalogCsv` | Read-only committed snapshot export to UTF-8 track/tag CSV plus a provenance manifest; refuses existing outputs |
+| `catalog-export --library-id <id> [...] [--format csv\|json] [--include field] [--audio-format value] [--finding-code code] [--preview] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::ExportCatalogCsv` | Read-only committed snapshot preview or configurable CSV/JSON export; refuses existing outputs and source/database overlap |
 | `duplicates --library-id <id> ... [--open] [--report <file>]` | `ApplicationServices::Run` → `FindCatalogDuplicates` | Reads committed SQLite snapshots; `--report` writes a new JSON report; opens folders only with `--open` |
 | `track-duplicates --library-id <id> ... --report <file>` | `ApplicationServices::Run` → `FindCatalogTrackDuplicates` | Reports exact byte/PCM track matches from stored SQLite hashes; unavailable hashes remain insufficient evidence |
 | `catalogs` | `ApplicationServices::Run` → `ApplicationServiceOperations::ListCatalogs` | Lists SQLite catalog readiness and stable library IDs |
@@ -132,6 +132,13 @@ without overwriting newer configuration. The worker also accepts explicit duplic
 copies; current matches and copy safety are revalidated by the backend. The obsolete `duplicateSelectionAction`
 parameter is rejected. Unspecified MP3 tag choices retain the configured `TagIssueResolution` policy. Copy requests
 require active source library roots in `MediaDirectoryList` and do not update catalog JSON or databases.
+
+`listCatalogs` includes saved SQLite rows even when their source is disabled or absent from Settings and exposes
+generation, lifecycle/configuration state, last full-run time and root conflicts. `forgetCatalog` excludes a row from
+matching but keeps its data and root reservation. `deleteCatalog` is generation-bound and requires a separately
+validated backup path; the backend backs up the shared SQLite database before deleting the chosen library row and its
+cascaded records. Neither Settings removal nor either maintenance operation modifies source files or external exports.
+Workers advertise `catalogs.maintenance.v1`; the protocol documents these operations and their required fields.
 
 Failed completions include bounded, request-local typed diagnostics captured from ordinary error logging and explicit
 configuration failures (`RunLogging::SetDiagnosticHandler`, `EmitDiagnostic`, `ReportDiagnostic`).
@@ -613,7 +620,14 @@ reservations may have to retry while any copy holds the registry lock; existing 
 CLI `catalogs` and worker `listCatalogs` use `ListSharedCatalogs` to serialize SQLite inventory as JSON lines.
 Records use stable library IDs and a generation-based content key. They never discover, parse, or delete export
 folders, and do not rescan audio. Configured libraries without a committed catalog appear as not scanned; forgotten
-libraries are omitted.
+libraries remain visible with a forgotten status but are excluded from matching. The Desktop saved-collection manager
+shows saved rows that are no longer configured and makes explicit that Settings removal retains both records and the
+root reservation.
+
+`ForgetCatalog` and `DeleteCatalog` require the selected library ID and generation. Permanent deletion first creates
+and validates a non-overlapping SQLite backup, then deletes the library in a generation-checked transaction with
+foreign-key cascades. The root is released only after deletion succeeds. Catalog preflight names both overlapping
+roots so a retained database entry can be identified even when it is no longer configured.
 
 Worker `duplicates` accepts one or more committed `libraryIds`; optional JSON exports are not matching inputs.
 Inventory does not delete export folders.

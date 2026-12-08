@@ -1,12 +1,14 @@
 #include "WorkerProtocol.h"
 
 #include <array>
+#include <cctype>
 #include <condition_variable>
 #include <deque>
 #include <istream>
 #include <mutex>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -27,6 +29,14 @@ namespace
 {
 constexpr unsigned kProtocolVersion = 1;
 using JsonWriter = rapidjson::Writer<rapidjson::StringBuffer>;
+
+bool hasNonWhitespace(std::string_view value)
+{
+    for (const unsigned char character : value) {
+        if (std::isspace(character) == 0) return true;
+    }
+    return false;
+}
 
 void writeEvent(std::ostream& output, const std::string& requestId, std::string_view type,
     const std::function<void(JsonWriter&)>& fields = {})
@@ -222,6 +232,14 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             return false;
         }
     }
+    else if (operation == "forgetCatalog" || operation == "deleteCatalog") {
+        options.action = operation == "forgetCatalog"
+            ? CommandAction::ForgetCatalog : CommandAction::DeleteCatalog;
+        if (!getString(params, "libraryId", options.catalogMaintenanceLibraryId, true, error) ||
+            !getString(params, "generation", options.catalogMaintenanceGeneration, true, error)) return false;
+        if (operation == "deleteCatalog" &&
+            !getString(params, "backupPath", options.catalogBackupPath, true, error)) return false;
+    }
     else if (operation == "exportCatalogCsv") {
         options.action = CommandAction::ExportCatalogCsv;
         if (!params.HasMember("libraryIds") || !params["libraryIds"].IsArray() ||
@@ -235,6 +253,73 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
                 return false;
             }
             options.exportLibraryIds.emplace_back(id.GetString(), id.GetStringLength());
+        }
+        if (params.HasMember("format")) {
+            if (!params["format"].IsString()) {
+                error = "format must be csv or json.";
+                return false;
+            }
+            options.catalogExportFormat.assign(params["format"].GetString(),
+                params["format"].GetStringLength());
+            if (options.catalogExportFormat != "csv" && options.catalogExportFormat != "json") {
+                error = "format must be csv or json.";
+                return false;
+            }
+        }
+        if (params.HasMember("fields")) {
+            if (!params["fields"].IsArray()) {
+                error = "fields must be an array of catalog export field names.";
+                return false;
+            }
+            static const std::set<std::string> validFields{
+                "technical", "normalizedTags", "rawTags", "structure", "findings", "verification"
+            };
+            options.catalogExportFields.clear();
+            for (const auto& field : params["fields"].GetArray()) {
+                if (!field.IsString() || field.GetStringLength() == 0) {
+                    error = "fields must contain only non-empty strings.";
+                    return false;
+                }
+                std::string value(field.GetString(), field.GetStringLength());
+                if (!validFields.contains(value)) {
+                    error = "Unknown catalog export field '" + value + "'.";
+                    return false;
+                }
+                if (!options.catalogExportFields.insert(std::move(value)).second) {
+                    error = "fields must not contain duplicate catalog export field names.";
+                    return false;
+                }
+            }
+        }
+        if (params.HasMember("audioFormat")) {
+            if (!params["audioFormat"].IsString() ||
+                !hasNonWhitespace(std::string_view(params["audioFormat"].GetString(),
+                    params["audioFormat"].GetStringLength()))) {
+                error = "audioFormat must be a non-empty string.";
+                return false;
+            }
+            options.catalogExportAudioFormat.assign(params["audioFormat"].GetString(),
+                params["audioFormat"].GetStringLength());
+        }
+        if (params.HasMember("findingCodes")) {
+            if (!params["findingCodes"].IsArray()) {
+                error = "findingCodes must be an array of exact finding codes.";
+                return false;
+            }
+            std::set<std::string> uniqueCodes;
+            for (const auto& code : params["findingCodes"].GetArray()) {
+                if (!code.IsString() ||
+                    !hasNonWhitespace(std::string_view(code.GetString(), code.GetStringLength()))) {
+                    error = "findingCodes must contain only non-empty strings.";
+                    return false;
+                }
+                std::string value(code.GetString(), code.GetStringLength());
+                if (!uniqueCodes.insert(value).second) {
+                    error = "findingCodes must not contain duplicates.";
+                    return false;
+                }
+                options.catalogExportFindingCodes.push_back(std::move(value));
+            }
         }
     }
     else if (operation == "listUnfinishedWork") {
@@ -590,7 +675,8 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.Key("capabilities");
         writer.StartArray();
         for (const auto* capability : std::array{
-                "convert", "catalog", "duplicates", "trackDuplicates", "listCatalogs", "exportCatalogCsv", "repair", "initializeConfig",
+                "convert", "catalog", "duplicates", "trackDuplicates", "listCatalogs", "forgetCatalog",
+                "deleteCatalog", "exportCatalogCsv", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
                 "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
                 "listUnfinishedWork", "resume", "dismissUnfinishedWork", "retryFailedItems" }) {
@@ -603,7 +689,9 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("progress.structured.v1");
         writer.String("duplicates.libraryIds.v1");
         writer.String("catalogs.inventory.v1");
+        writer.String("catalogs.maintenance.v1");
         writer.String("catalog.csv-export.v1");
+        writer.String("catalog.export-options.v1");
         writer.String("duplicates.tracks.v1");
         writer.String("repair.catalog-findings.v1");
         writer.String("catalog.group-overrides.v1");
@@ -716,8 +804,9 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         }
         options.preview = type == "preview";
         if (options.preview && options.action != CommandAction::Convert &&
-            options.action != CommandAction::Repair) {
-            emitError(requestId, "Preview is supported only for convert and repair operations.");
+            options.action != CommandAction::Repair &&
+            options.action != CommandAction::ExportCatalogCsv) {
+            emitError(requestId, "Preview is supported only for convert, repair and catalog export operations.");
             continue;
         }
 

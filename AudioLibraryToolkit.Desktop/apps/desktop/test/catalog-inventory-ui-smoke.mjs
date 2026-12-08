@@ -9,9 +9,12 @@ function installBridge(report, profiles) {
   const settings = { backendPath: "backend-a", configPath: "config", outputDirectory: "out",
     libraryPath: "", pauseScope: "album" };
   window.inventoryRequests = [];
+  window.operationRequests = [];
   window.reportRequests = [];
   window.cancelledReports = [];
   window.groupRequests = [];
+  window.forgetRequests = [];
+  window.deleteRequests = [];
   window.holdGroups = false;
   window.openedFolders = [];
   window.resultReport = report;
@@ -27,17 +30,31 @@ function installBridge(report, profiles) {
       revision: "revision", configuration: { OutDirectory: "out", MediaDirectoryList: [] } }),
     listUnfinishedWork: async () => [],
     getDuplicateSelectionProfiles: async () => profiles,
-    getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),
+    getOperationPaths: async () => ({
+      catalogDirectory: "catalog", reportPath: "out/report.json",
+      trackDuplicateReportPath: "out/track-duplicates.json",
+    }),
     listCatalogCollections: (_id, progress) => new Promise((resolve, reject) => {
       window.inventoryRequests.push({ resolve, reject, progress, backend: settings.backendPath });
     }),
+    forgetCatalogCollection: async (libraryId, generation) => {
+      window.forgetRequests.push({ libraryId, generation });
+      return "Collection excluded from matching. Its records and root reservation remain.";
+    },
+    deleteCatalogCollection: async (libraryId, generation, name) => {
+      window.deleteRequests.push({ libraryId, generation, name });
+      return "Saved catalog data removed after backup.";
+    },
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
     onLogUpdate: () => () => {},
     onOperationEvent: () => () => {},
     onOperationError: () => () => {},
     onOperationResult: (handler) => { window.completeFind = handler; return () => {}; },
-    startOperation: async (request) => { window.findRequests.push(request); },
+    startOperation: async (request) => {
+      window.operationRequests.push(request);
+      window.findRequests.push(request);
+    },
     cancelOperation: async (requestId) => { window.cancelledFinds.push(requestId); },
     loadDuplicateReport: (path, id) => new Promise((resolve, reject) =>
       window.reportRequests.push({ path, id, resolve, reject })),
@@ -55,7 +72,7 @@ async function exercise() {
   const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
   const find = () => [...document.querySelectorAll(".duplicate-results-status button")]
     .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
-  const checks = () => [...document.querySelectorAll('input[name="duplicate-catalog"]')];
+  const checks = () => [...document.querySelectorAll('input[name$="-catalog"]')];
   const filter = (label) => [...document.querySelectorAll(".catalog-picker-filter button")]
     .find((item) => item.textContent.trim().startsWith(label));
   const catalogPath = () => document.querySelector('input[placeholder="Path to generated catalog JSON"]');
@@ -73,7 +90,9 @@ async function exercise() {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
   const idle = () => new Promise((resolve) => setTimeout(resolve, 700));
   const ready = { name: "Ready collection", libraryId: "catalog-A", catalogPath: "shared.sqlite", sourcePath: "source",
-    active: true, status: "ready", contentKey: "content-A", albumCount: 12000, trackCount: 100000 };
+    active: true, status: "ready", contentKey: "content-A", albumCount: 12000, trackCount: 100000,
+    generation: 4, lifecycleState: "active", configuredState: "enabled",
+    lastFullRunUtc: "2026-01-02T03:04:05Z", conflicts: [] };
   const readyB = { ...ready, name: "Second collection", libraryId: "catalog-B", contentKey: "content-B" };
   const unavailable = { ...ready, name: "Incomplete collection", libraryId: "catalog-incomplete",
     status: "not-scanned", reason: "No committed run" };
@@ -380,6 +399,125 @@ async function exercise() {
   check(find().disabled && filter("Ready only").textContent.includes("(0)") &&
     window.findRequests.length === 7 && window.reportRequests.length === 7,
     "Unready inventory stays unselectable and availability changes never start work");
+
+  const operationRequestOffset = window.operationRequests.length;
+  button("Find track duplicates").click();
+  await until(() => window.inventoryRequests.length === 11, "track-duplicate inventory");
+  window.inventoryRequests[10].resolve({ supported: true, collections: [ready] });
+  await until(() => checks().length === 1 && !checks()[0].disabled, "track-duplicate collection");
+  checks()[0].click();
+  await settle();
+  document.querySelector(".form-actions .primary-button").click();
+  await until(() => window.operationRequests.length === operationRequestOffset + 1, "track-duplicate request");
+  const trackRequest = window.operationRequests[operationRequestOffset];
+  check(trackRequest.operation === "trackDuplicates" && trackRequest.mode === "run" &&
+    trackRequest.parameters.libraryIds.includes(ready.libraryId) &&
+    trackRequest.parameters.reportPath === "out/track-duplicates.json",
+    "Track duplicate UI sends selected collection IDs and its default report path");
+  window.completeFind({ requestId: trackRequest.requestId, status: "succeeded", exitCode: 0, stdout: "", stderr: "" });
+  await until(() => document.querySelector(".run-chip")?.textContent.includes("Complete"),
+    "track-duplicate completion");
+
+  button("Catalog library").click();
+  await until(() => button("Export saved catalog…"), "catalog export action");
+  button("Export saved catalog…").click();
+  await until(() => window.inventoryRequests.length === 12, "CSV export inventory");
+  window.inventoryRequests[11].resolve({ supported: true, collections: [ready] });
+  await until(() => checks().length === 1 && !checks()[0].disabled, "CSV export collection");
+  checks()[0].click();
+  await settle();
+  document.querySelector(".form-actions .primary-button").click();
+  await until(() => window.operationRequests.length === operationRequestOffset + 2, "CSV export preview request");
+  const exportPreviewRequest = window.operationRequests[operationRequestOffset + 1];
+  check(exportPreviewRequest.operation === "exportCatalogCsv" && exportPreviewRequest.mode === "preview" &&
+    exportPreviewRequest.parameters.format === "csv" &&
+    exportPreviewRequest.parameters.fields.includes("normalizedTags"),
+    "Export saved catalog previews the selected format and data groups");
+  window.completeFind({
+    requestId: exportPreviewRequest.requestId, status: "succeeded", exitCode: 0,
+    stdout: JSON.stringify({
+      matchingTrackCount: 1, scannedTrackCount: 1, sampleTracks: [],
+      extractionCoverage: { technical: { availableTracks: 1, unavailableTracks: 0 } },
+    }), stderr: "",
+  });
+  await until(() => document.querySelector(".export-preview")?.textContent.includes("1 matching tracks"),
+    "catalog export preview result");
+  document.querySelector(".form-actions .primary-button").click();
+  await until(() => window.operationRequests.length === operationRequestOffset + 3, "CSV export request");
+  const exportRequest = window.operationRequests[operationRequestOffset + 2];
+  check(exportRequest.operation === "exportCatalogCsv" && exportRequest.mode === "run" &&
+    exportRequest.parameters.libraryIds.includes(ready.libraryId),
+    "CSV export UI sends the selected collection IDs after preview");
+  check(!("outputDirectory" in exportRequest.parameters),
+    "CSV export omits an unchanged output-directory override");
+  window.completeFind({ requestId: exportRequest.requestId, status: "succeeded", exitCode: 0, stdout: "", stderr: "" });
+  await until(() => document.querySelector(".run-chip")?.textContent.includes("Complete"),
+    "CSV export completion");
+
+  button("Back to Catalog library").click();
+  await until(() => button("Manage saved collections…"), "saved collection manager action");
+  button("Manage saved collections…").click();
+  await until(() => window.inventoryRequests.length === 13, "saved collection inventory");
+  const savedCollection = { ...ready, conflicts: [{
+    libraryId: "catalog-retired", name: "Retired collection", sourcePath: "source\\old", enabled: false,
+  }] };
+  const forgottenCollection = { ...ready, name: "Retired collection", libraryId: "catalog-retired",
+    sourcePath: "source\\old", status: "forgotten", lifecycleState: "forgotten",
+    configuredState: "not-configured", generation: 7, contentKey: "content-retired:7",
+    reason: "Excluded from matching; saved catalog records remain.", conflicts: [] };
+  const managerInventory = [savedCollection, forgottenCollection];
+  window.inventoryRequests[12].resolve({ supported: true, maintenanceSupported: true,
+    collections: managerInventory });
+  await until(() => document.querySelectorAll(".catalog-manager-card").length === 2, "saved collection cards");
+  check(document.querySelector(".catalog-manager-panel").textContent.includes("Retired collection") &&
+    document.querySelector(".catalog-manager-conflicts")?.textContent.includes("source\\old") &&
+    [...document.querySelectorAll(".catalog-manager-card")][1].textContent.includes("Excluded from matching"),
+    "Manager displays saved-root conflicts and forgotten, unconfigured collections");
+  document.querySelector(".catalog-manager-card").querySelector("button").click();
+  await until(() => window.forgetRequests.length === 1, "forget saved collection");
+  check(window.forgetRequests[0].libraryId === ready.libraryId && window.forgetRequests[0].generation === "4",
+    "Forget uses the selected stable ID and generation");
+  await until(() => window.inventoryRequests.length === 14, "refresh after forget");
+  window.inventoryRequests[13].resolve({ supported: true, maintenanceSupported: true,
+    collections: managerInventory.map((item) => ({ ...item, status: "forgotten", lifecycleState: "forgotten" })) });
+  await until(() => document.querySelectorAll(".catalog-manager-card").length === 2 &&
+    document.querySelector('.catalog-manager-panel [role="status"]')?.textContent.includes("excluded"),
+    "forgotten inventory refreshed");
+  document.querySelector(".catalog-manager-card").querySelector("button.danger-text").click();
+  await until(() => window.deleteRequests.length === 1, "delete saved collection");
+  check(window.deleteRequests[0].libraryId === ready.libraryId &&
+    window.deleteRequests[0].generation === "4" && window.deleteRequests[0].name === ready.name,
+    "Delete sends the selected stable ID, generation and display name");
+  await until(() => window.inventoryRequests.length === 15, "refresh after delete");
+  window.inventoryRequests[14].resolve({ supported: true, maintenanceSupported: true, collections: [] });
+  await until(() => document.querySelector(".catalog-manager-panel").textContent.includes("No configured or saved"),
+    "empty manager after deletion");
+
+  button("Repair metadata").click();
+  await until(() => window.inventoryRequests.length === 16, "repair inventory");
+  window.inventoryRequests[15].resolve({ supported: true, collections: [ready] });
+  const repairInput = document.querySelector('input[placeholder="Path to the audio library"]');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(repairInput, ready.sourcePath);
+  repairInput.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  const repairCatalogLabel = [...document.querySelectorAll("label")]
+    .find((item) => item.textContent.includes("Catalog finding filter"));
+  const repairCatalogSelect = document.getElementById(repairCatalogLabel.htmlFor);
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(repairCatalogSelect, ready.libraryId);
+  repairCatalogSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  const findingCodes = document.querySelector("#repair-catalog-codes");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(findingCodes,
+    "MISSING_TITLE, BAD_DATE, MISSING_TITLE");
+  findingCodes.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  document.querySelector(".form-actions .primary-button").click();
+  await until(() => window.operationRequests.length === operationRequestOffset + 4, "catalog-guided repair preview");
+  const repairRequest = window.operationRequests[operationRequestOffset + 3];
+  check(repairRequest.operation === "repair" && repairRequest.mode === "preview" &&
+    repairRequest.parameters.inputPath === ready.sourcePath &&
+    repairRequest.parameters.catalogLibraryId === ready.libraryId &&
+    JSON.stringify(repairRequest.parameters.catalogFindingCodes) === JSON.stringify(["MISSING_TITLE", "BAD_DATE"]),
+    "Catalog-guided repair UI sends matching collection and deduplicated exact finding codes");
 }
 
 const scratch = fileURLToPath(new URL("../build/catalog-inventory-fixture", import.meta.url));

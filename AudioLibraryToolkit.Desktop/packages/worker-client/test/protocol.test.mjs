@@ -37,13 +37,20 @@ test("parses catalog inventory records and ignores malformed or non-record outpu
     name: "Library A", libraryId: "music-a", sourcePath: "D:\\Music\\A", catalogPath: "E:\\db\\catalog.sqlite",
     status: "ready", reason: "", contentKey: "music-a:1", active: true,
     albumCount: 12, trackCount: 48,
+    generation: 4, lifecycleState: "active", configuredState: "disabled",
+    lastFullRunUtc: "2026-01-02T03:04:05Z",
+    conflicts: [{ libraryId: "music-b", name: "Library B", sourcePath: "D:\\Music", enabled: false }],
   };
   const unavailable = { ...ready, name: "Library B", libraryId: "music-b",
     status: "not-scanned", contentKey: "", active: false, albumCount: 0, trackCount: 0 };
+  const forgotten = { ...ready, name: "Retired library", libraryId: "music-retired",
+    status: "forgotten", reason: "Excluded from matching; saved catalog records remain.",
+    lifecycleState: "forgotten", contentKey: "music-retired:5", active: false };
   const { libraryId: _libraryId, ...prototype } = ready;
   assert.deepEqual(parseCatalogInventory(
-    `diagnostic output\n${JSON.stringify(ready)}\n{not json\n${JSON.stringify(prototype)}\n${JSON.stringify(unavailable)}\n`),
-  [ready, unavailable]);
+    `diagnostic output\n${JSON.stringify(ready)}\n{not json\n${JSON.stringify(prototype)}\n` +
+      `${JSON.stringify(unavailable)}\n${JSON.stringify(forgotten)}\n`),
+  [ready, unavailable, forgotten]);
   assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, status: "unrecognized" })}\n`), []);
   assert.deepEqual(parseCatalogInventory(`${JSON.stringify({ ...ready, albumCount: 1.5 })}\n`), []);
 });
@@ -280,4 +287,54 @@ test("does not send catalog group overrides without the advertised worker featur
     parameters: { inputPath: "generated-fixture", groupOverrides: { rawTags: false } },
   }), /does not advertise support for catalog extraction-group overrides/);
   assert.equal(requestText, "");
+});
+
+test("does not send catalog operations or repair filters without their advertised features", async () => {
+  for (const { operation, parameters, feature, mode } of [
+    { operation: "trackDuplicates", parameters: { libraryIds: ["library"], reportPath: "tracks.json" },
+      feature: "duplicates.tracks.v1" },
+    { operation: "exportCatalogCsv", parameters: { libraryIds: ["library"] },
+      feature: "catalog.csv-export.v1" },
+    { operation: "exportCatalogCsv", parameters: { libraryIds: ["library"], format: "json" },
+      feature: "catalog.export-options.v1" },
+    { operation: "exportCatalogCsv", parameters: { libraryIds: ["library"] }, mode: "preview",
+      feature: "catalog.export-options.v1" },
+    { operation: "repair", parameters: {
+      inputPath: "generated-fixture", catalogLibraryId: "library", catalogFindingCodes: ["MISSING_TITLE"],
+    }, feature: "repair.catalog-findings.v1" },
+  ]) {
+    let requestText = "";
+    const spawnWorker = () => {
+      const child = new EventEmitter();
+      child.pid = undefined;
+      child.kill = () => true;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new Writable({
+        write(chunk, _encoding, callback) {
+          requestText += chunk.toString();
+          callback();
+        },
+      });
+      setImmediate(() => {
+        child.stdout.write(JSON.stringify({
+          protocolVersion: WORKER_PROTOCOL_VERSION,
+          requestId: "",
+          type: "ready",
+          capabilities: [operation],
+          features: [],
+        }) + "\n");
+        setImmediate(() => {
+          child.stdout.end();
+          child.stderr.end();
+          child.emit("close", 0, null);
+        });
+      });
+      return child;
+    };
+    const client = new WorkerClient("fixture-worker", process.env, spawnWorker);
+    await assert.rejects(client.run({ operation, parameters, ...(mode ? { mode } : {}) }),
+      new RegExp(feature));
+    assert.equal(requestText, "");
+  }
 });

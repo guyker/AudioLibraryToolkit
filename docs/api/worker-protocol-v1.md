@@ -9,7 +9,9 @@ The worker executes requests sequentially and remains available until stdin clos
 
 Each request has `protocolVersion: 1`, a non-empty `requestId`, `type: "run"` or `"preview"`, an `operation`, and an
 object of operation-specific `parameters`. Preview requests are supported for conversion and repair; they prepare and
-report a plan without writing outputs. Execution always prepares the operation again to catch changes since preview.
+report a plan without writing outputs. Catalog-export preview reads selected committed records and returns matching
+counts, sample tracks and extraction-group coverage without creating output paths. Execution always prepares the
+operation again to catch changes since preview.
 Paths are UTF-8 strings. The worker validates the request into typed
 `CommandLineOptions` and invokes the shared application-service dispatcher used by CLI commands. Configuration
 checks, collision handling, and output safety rules remain authoritative.
@@ -21,7 +23,9 @@ checks, collision handling, and output safety rules remain authoritative.
 | `duplicates` | `libraryIds` (non-empty array of committed library IDs) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
 | `trackDuplicates` | `libraryIds` (non-empty array of committed library IDs), `reportPath` | `configPath` |
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
-| `exportCatalogCsv` | `libraryIds` (non-empty array of committed library IDs) | `outputDirectory`, `configPath` |
+| `forgetCatalog` | `libraryId`, `generation` (decimal string from inventory) | `outputDirectory`, `configPath` |
+| `deleteCatalog` | `libraryId`, `generation` (decimal string from inventory), `backupPath` | `outputDirectory`, `configPath` |
+| `exportCatalogCsv` | `libraryIds` (non-empty array of committed library IDs) | `format` (`csv` or `json`), `fields` (array containing `technical`, `normalizedTags`, `rawTags`, `structure`, `findings`, `verification`), `audioFormat` (`all` or an exact format), `findingCodes` (array of exact codes, OR-matched), `outputDirectory`, `configPath` |
 | `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
 | `initializeDefaultConfig` | none | `configPath` |
@@ -66,15 +70,24 @@ generation that were read; optional review copies refuse active reservations for
 revalidate the catalog snapshot and source evidence before copying. Selecting a
 committed library without current albums completes successfully with no groups.
 
-`exportCatalogCsv` reads the selected committed SQLite snapshots without reopening source audio and writes a new
-`catalog-export` folder under `outputDirectory` (or configured `OutDirectory`). It refuses to overwrite an existing
-export file and rejects output paths overlapping configured or committed source roots. The folder contains
-`tracks.csv`, a repeated-value-preserving `tags.csv`, and `manifest.json` with the selected libraries' committed run
-IDs and generations. CSV uses RFC 4180 quoting and UTF-8. Missing optional scalar values use the manifest's `nullValue`
-marker (`\N`); an empty string remains empty. Text beginning, after whitespace, with `=`, `+`, `-`, or `@` is prefixed
-with an apostrophe to reduce spreadsheet formula interpretation. The manifest documents this transformation.
-Feature `catalog.csv-export.v1` advertises the operation; clients should check it before relying on this additive
-operation because older protocol-v1 workers may not recognize it.
+`exportCatalogCsv` reads the selected committed SQLite snapshots without reopening source audio. `format` defaults to
+`csv`; `fields` defaults to `technical`, `normalizedTags` and `rawTags`, while identity and library-relative paths are
+always included. `audioFormat` defaults to `all`; otherwise it matches the cataloged format case-insensitively.
+`findingCodes`, when non-empty, selects tracks having any one of the exact codes; it can filter by findings without
+including the Findings group in the output. Preview emits JSON on the stdout output event with `matchingTrackCount`,
+`scannedTrackCount`, up to ten `sampleTracks`, and `extractionCoverage` counts. It does not create an output directory
+or file, and unavailable groups are not rescanned.
+
+Run writes a new `catalog-export` folder under `outputDirectory` (or configured `OutDirectory`) and refuses to
+overwrite an existing export file or write beneath/overlap configured or committed source roots or the live database.
+CSV always includes `tracks.csv`, with optional `tags.csv`, `structure.csv`, `findings.csv` and `verification.csv`
+tables for the selected groups, plus `manifest.json` with the selected libraries' committed run IDs and generations.
+JSON writes one `catalog.json` containing provenance and projected track records. CSV uses RFC 4180 quoting and UTF-8.
+Missing optional scalar values use `\N`; an empty string remains empty. Text beginning, after whitespace, with `=`,
+`+`, `-`, or `@` is prefixed with an apostrophe to reduce spreadsheet formula interpretation. The manifest documents
+selected fields and filters. Feature `catalog.csv-export.v1` advertises the base operation; clients using configurable
+fields, formats or filters must also check `catalog.export-options.v1` because older protocol-v1 workers may not
+recognize those parameters or preview requests.
 
 `trackDuplicates` writes a separate track-level report from stored whole-file SHA-256 and verified decoded-PCM
 SHA-256 evidence. It does not traverse source audio, decode on demand, or expose copy/delete actions. Whole-file
@@ -153,9 +166,22 @@ Feature `duplicates.libraryIds.v1` advertises stable-ID selection from the share
 If catalog reconciliation would remove more than 20% of currently present files or more than 500 files, the request
 must set `allowMassRemoval: true`; the publication transaction rechecks the threshold and fails closed otherwise.
 Inventory records include `libraryId`, `name`, `sourcePath`, `catalogPath`, `status`, `reason`, `contentKey`,
-`active`, `albumCount` and `trackCount`. `ready` identifies a committed full snapshot with an available source and
-no configured root mismatch. Other rows have `invalid`, `not-scanned`, or `source-missing` status and are not
-selectable for matching. Forgotten libraries are omitted.
+`active`, `albumCount`, `trackCount`, `generation`, `lifecycleState`, `configuredState`, `lastFullRunUtc` and
+`conflicts`. `ready` identifies an active committed full snapshot with an available source and no configured root
+mismatch. Other rows have `invalid`, `not-scanned`, `source-missing`, or `forgotten` status and are not selectable
+for matching. Saved libraries remain in inventory when disabled or removed from Settings; configured-only entries
+without a database row do not have a `libraryId` inventory record. `conflicts` lists overlapping saved/configured roots
+with their IDs, names, paths and whether the configured entry is enabled.
+
+Feature `catalogs.maintenance.v1` advertises `forgetCatalog` and `deleteCatalog`; clients must check it before sending
+either operation. Both require the current inventory generation, and fail if it changed or an unfinished catalog job
+for that library remains registered. Forgetting changes lifecycle state so the collection is excluded from duplicate matching, but
+retains all its database rows and continues reserving its root against overlapping catalog registration. Deletion
+requires a new `backupPath` outside the live database and all configured/saved source roots. The backend validates and
+creates a consistent SQLite backup first, then transactionally deletes the selected library and cascaded records;
+the root reservation is released only after deletion succeeds. Deletion does not touch source files or external
+JSON/archive exports. Removing a library entry from Settings alone only removes its default selection and never
+changes the saved catalog.
 
 Configuration operations target that same per-user file unless `configPath` selects another path. A read returns
 `schemaVersion`, the resolved absolute path, `exists`, a content `revision`, and the parsed configuration. A missing

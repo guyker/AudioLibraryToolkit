@@ -1,14 +1,20 @@
 import { useState } from "react";
 import { configuredLibraries, type ConfiguredLibrary } from "./libraries.mjs";
 
-export function LibraryEditor({ value, onChange }: {
+export function LibraryEditor({ value, onChange, onBeforeRemove }: {
   value: unknown;
   onChange: (value: ConfiguredLibrary[]) => void;
+  onBeforeRemove?: (library: ConfiguredLibrary) => Promise<boolean>;
 }) {
   const libraries = configuredLibraries(value);
   const [error, setError] = useState("");
   const update = (index: number, patch: Partial<ConfiguredLibrary>) =>
     onChange(libraries.map((library, i) => i === index ? { ...library, ...patch } : library));
+  async function remove(index: number) {
+    const library = libraries[index];
+    if (onBeforeRemove && !await onBeforeRemove(library)) return;
+    onChange(libraries.filter((_, i) => i !== index));
+  }
   async function browse(index: number) {
     setError("");
     try {
@@ -45,8 +51,8 @@ export function LibraryEditor({ value, onChange }: {
           </label>
           <button type="button" className="library-remove-button"
             aria-label={`Remove library ${index + 1}`}
-            title="Remove this source entry; its folder is not deleted"
-            onClick={() => onChange(libraries.filter((_, i) => i !== index))}>
+            title="Remove this source entry from Settings; its folder and saved catalog are not deleted"
+            onClick={() => void remove(index)}>
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
               stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"
               aria-hidden="true" focusable="false">
@@ -61,7 +67,7 @@ export function LibraryEditor({ value, onChange }: {
         }])}>
         Add source library
       </button>
-      <p>Changes are saved with backend settings. Removing an entry does not delete its folder.</p>
+      <p>Changes are saved with backend settings. Removing an entry does not delete its folder or saved catalog records.</p>
       {error && <p role="alert">{error}</p>}
     </div>
   );

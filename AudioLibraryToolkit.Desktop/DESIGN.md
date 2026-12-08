@@ -11,10 +11,10 @@ console wording are not APIs.
 
 | Component | Location | Responsibility |
 |---|---|---|
-| Renderer | `apps/desktop/renderer/src/App.tsx` | Operation forms, previews, results, tag choices, settings editors and duplicate review; request/selection and settings-patch rules live in UI-independent `duplicateReview.mjs` and `configurationEditor.mjs`; the Settings tabs, control types, allowed values and tooltip text for every backend setting live in `configurationFields.mjs` |
+| Renderer | `apps/desktop/renderer/src/App.tsx` | Operation forms, previews, results, tag choices, settings editors, saved-catalog management and duplicate review; request/selection and settings-patch rules live in UI-independent `duplicateReview.mjs`, `catalogOperations.mjs` and `configurationEditor.mjs`; the Settings tabs, control types, allowed values and tooltip text for every backend setting live in `configurationFields.mjs` |
 | Duplicate comparison and suggestions | `apps/desktop/renderer/src/DuplicateGroups.tsx`, `duplicateComparison.mjs`, `duplicateAutoSelect.mjs` | Lazy, collapsible group/pair/track presentation; report-only scoring and pre-check suggestions with per-album explanations |
 | Preload | `apps/desktop/desktop/preload.cjs` | Narrow context-isolated bridge |
-| Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, catalog inventory, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
+| Main process | `apps/desktop/desktop/main.mjs`, `duplicate-selection-profiles.mjs` | Settings, versioned Desktop-owned selection profiles, catalog inventory and maintenance, native dialogs, report validation, album-folder opening (allow-list in `album-folders.mjs`) and operation lifecycle |
 | Duplicate report reader | `apps/desktop/desktop/duplicate-report-reader.mjs`, `duplicate-report-worker.mjs` | Background file parsing/validation, one validated snapshot and bounded group transfers to the renderer |
 | Worker client | `packages/worker-client/src/index.ts` | Node child-process launch, request/event validation, completion and cancellation |
 | Source batches and estimates | `apps/desktop/desktop/source-batch.mjs`, `album-estimates.mjs` | Sequential Desktop-only source batches and asynchronous read-only album-folder estimates |
@@ -69,6 +69,13 @@ add/remove/browse, and preserves unknown per-entry members. Compact rows keep th
 field on one line when space permits, wrap on narrower windows, and show a labelled Enabled/Disabled switch.
 Long source lists scroll within the workbench, not the outer document; the Save action remains reachable.
 Removing a row changes configuration only.
+Before removing a source entry from Settings, the renderer explains that its database records and saved-root reservation
+remain. The **Manage saved collections** view consumes the enriched `listCatalogs` inventory, including rows no longer
+configured and forgotten rows. It offers reconnect, forget and permanent deletion separately. Forget requires the
+displayed generation and removes the collection from matching without releasing its root; delete requires a native
+SQLite backup destination and sends the selected generation to the worker. The backend validates the backup and
+performs the permanent removal, so renderer state is refreshed from inventory after each successful operation.
+Neither action deletes source files or external JSON/archive exports.
 **Restore defaults** confirms and resets only the current Settings page's draft; it never saves automatically.
 Operation forms reuse the keyboard-focusable "?" help used by Settings. Help explains the purpose, useful
 scenarios, processing cost and output/source consequences of non-obvious choices; it is supplemental to visible
@@ -115,7 +122,8 @@ each such folder, reads no audio contents, never writes and does not follow dire
 separately. Estimates are advisory, never preflight or authorization. Missing/inaccessible sources show an explicit
 unavailable state with the reason, not zero. Superseded scans are cancelled and late results cannot replace current counts.
 Forms send selected inputs explicitly. Catalog library uses worker `catalog` for shared SQLite publication, with
-independent JSON and native FLAC export toggles and per-run optional extraction-group overrides. The worker
+independent JSON and native FLAC export toggles and per-run optional extraction-group overrides. The form explains that
+extracted records go to the required database and optionally to Catalog JSON; original FLAC archives are separate. The worker
 advertises `catalog.group-overrides.v1`; the protocol documents mandatory group coverage, profile defaults and
 signal's integrity dependency. The worker client refuses non-empty overrides when the connected worker does not
 advertise that feature. Find duplicates uses worker `listCatalogs` to list shared SQLite
@@ -168,6 +176,14 @@ preserved when defaults refresh. Configuration loading updates audio inputs, nev
 Computing defaults creates no files or directories; backend path validation remains authoritative.
 Catalog suggestions use the selected source independently of the visible operation page; navigating to another
 page does not change the duplicate catalog or discard pending results.
+Track duplicate reporting and saved-catalog export reuse the ready-catalog inventory and stable library-ID selection.
+Track reports are written to a unique, editable JSON path and compare stored hashes without reopening audio. The
+**Export saved catalog…** action is available from Catalog library; it previews committed records, optional-group
+coverage and sample tracks, then exports selected data as CSV or JSON with optional format/finding filters. The
+worker client requires `catalog.csv-export.v1` for the base operation and `catalog.export-options.v1` for configurable
+requests. Repair can optionally select a ready catalog whose source
+path matches the repair input and provide exact finding codes; the worker's `repair.catalog-findings.v1` feature is
+required, and catalog findings only narrow the files that receive fresh repair inspection.
 
 Conversion/repair first request `preview`, display the textual summary, then require execution confirmation.
 Execution sends a fresh request; a preview is not a persisted plan or authorization to bypass backend preflight.

@@ -6,7 +6,7 @@ area: [AudioLibraryToolkit]
 status: active
 supersedes: [K-114]
 created: 2026-12-07
-reviewed: 2026-12-07
+reviewed: 2026-12-08
 cites:
   - path: AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp
     symbol: CatalogConfiguredLibraries

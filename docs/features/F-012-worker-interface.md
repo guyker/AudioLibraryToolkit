@@ -12,7 +12,11 @@ installation. It has no graphical, client-source or JavaScript runtime dependenc
 The worker uses the same bundled FFmpeg policy as CLI/menu (F-013); startup library diagnostics stay on stderr.
 Encoder overrides remain configuration settings subject to F-007 validation; conversion requests may additionally
 set `unverifiedOutputPolicy` when `update: true`.
-`listCatalogs` exposes SQLite catalog readiness by stable library ID, without discovering or parsing export folders.
+`listCatalogs` exposes saved SQLite catalog inventory by stable library ID, including collections disabled or removed
+from Settings and the root conflicts that explain blocked overlapping registrations. `forgetCatalog` excludes a
+collection from matching while retaining its rows and root reservation. `deleteCatalog` removes its rows only after a
+validated backup of the shared SQLite database and a generation-checked transaction. Both operations preserve source
+files and external exports; clients negotiate `catalogs.maintenance.v1`.
 `duplicates` accepts ready library IDs for SQLite matching; optional JSON exports are not inputs.
 Catalog `groupOverrides` can opt in or out of raw tags, validation findings, integrity decoding and signal analysis
 for one run. `ready.features` advertises `catalog.group-overrides.v1`; clients relying on the field must check it
@@ -20,9 +24,12 @@ because older v1 workers may ignore unknown parameters. The mandatory duplicate-
 signal requires integrity, and records declare their actual extraction coverage.
 
 Worker requests and CLI commands share typed application-service dispatch. Conversion and repair offer non-mutating
-previews; execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature
+previews; catalog export preview reads committed snapshots and reports filters/counts/sample records/group coverage
+without writing. Execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature
 and supply per-request categories; older requests work unchanged. With `integrity: "fix"`, the existing repair
 category selection enables proof-gated MP3 edge-junk removal without adding a wire field or changing protocol v1.
+Configurable catalog export clients check `catalog.export-options.v1`; the base operation remains advertised as
+`catalog.csv-export.v1`.
 Clients supply explicit MP3 tag choices and album paths for confirmed duplicate quarantine copies. Duplicate review
 never changes source libraries; the obsolete `duplicateSelectionAction` request field is rejected.
 Configuration initialization uses supplied paths or creates an editable blank config from its shipped template and
@@ -71,7 +78,8 @@ without deleting them (F-001, F-003).
       comment/unknown-key preservation (including inside merged nested objects), backup creation when replacing an
       existing file, and stale-revision refusal.
 - [x] Default configuration initialization preserves the shipped comments, leaves paths unset, and refuses overwrite.
-- [x] Conversion and repair expose non-mutating previews; execution rebuilds its plan before writing.
+- [x] Conversion and repair expose non-mutating previews; catalog-export preview reads committed records without
+      writes; execution rebuilds its plan before writing.
 - [x] Failure diagnostics distinguish source-state and incomplete-output conversion blockers, survive configuration
       failures, and do not leak into the next request. Source/previous-output contents remain unchanged.
 - [x] Worker duplicate requests reject the obsolete `duplicateSelectionAction` field and can only copy explicitly
@@ -82,12 +90,15 @@ without deleting them (F-001, F-003).
       and runs, serial/parallel/cached multi-batch scans, duplicate matching/reporting, repeated import and selected
       multi-album quarantine. It checks catalog inventory readiness and multi-catalog matching alongside ordered
       request-local estimates/counts and unchanged source bytes/timestamps.
+- [x] Generated-fixture worker coverage verifies saved/forgotten inventory, generation-checked forget/delete,
+      validated backup before deletion, retained-root overlap diagnostics and source-file preservation.
 - [ ] Resumed conversion, scan and repair progress uses the original operation's stage weights and advances before
       success.
 
 ## Known limitations
 - Conversion and repair previews are textual summaries, not persisted plan tokens; execution re-runs preflight before
-  writing. Duplicate quarantine recomputes the groups and verifies selections against current results.
+  writing. Catalog export preview is read-only and likewise does not reserve a snapshot for a later run. Duplicate
+  quarantine recomputes the groups and verifies selections against current results.
 - Duplicate quarantine requires source-library roots in `MediaDirectoryList`; catalog-only configurations without
   active library roots can still detect and report duplicates, but cannot quarantine albums.
 - Unspecified MP3 tag choices still obey `TagIssueResolution` (`"ask"` stops before writing; `"auto"` applies

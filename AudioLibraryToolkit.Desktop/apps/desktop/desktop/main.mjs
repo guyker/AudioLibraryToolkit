@@ -338,10 +338,12 @@ async function listCatalogCollections(event, requestId) {
     ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
   };
   let libraryIdFeature = false;
+  let maintenanceFeature = false;
   const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters }, {
     onEvent: (workerEvent) => {
       if (workerEvent.type === "ready") {
         libraryIdFeature = workerEvent.features?.includes("duplicates.libraryIds.v1") ?? false;
+        maintenanceFeature = workerEvent.features?.includes("catalogs.maintenance.v1") ?? false;
       }
       if (workerEvent.type === "progress" && workerEvent.progress &&
           workerEvent.progress.phase.startsWith("catalog.inventory") && !event.sender.isDestroyed()) {
@@ -361,7 +363,47 @@ async function listCatalogCollections(event, requestId) {
     throw new Error("The selected backend is incompatible: catalog inventory requires stable library IDs. " +
       "Update the AudioLibraryToolkit backend and reload collections.");
   }
-  return { supported: true, collections: parseCatalogInventory(result.stdout) };
+  return { supported: true, maintenanceSupported: maintenanceFeature,
+    collections: parseCatalogInventory(result.stdout) };
+}
+
+async function runCatalogMaintenance(operation, libraryId, generation, backupPath = "") {
+  const settings = await getSettings();
+  if (!settings.backendPath) throw new Error("Choose the AudioLibraryToolkit backend first.");
+  let maintenanceFeature = false;
+  const parameters = {
+    libraryId,
+    generation,
+    ...(operation === "deleteCatalog" ? { backupPath } : {}),
+    ...(settings.outputDirectory.trim() ? { outputDirectory: settings.outputDirectory.trim() } : {}),
+    ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
+  };
+  const result = await new WorkerClient(settings.backendPath).run({ operation, parameters }, {
+    onEvent: (workerEvent) => {
+      if (workerEvent.type === "ready")
+        maintenanceFeature = workerEvent.features?.includes("catalogs.maintenance.v1") ?? false;
+    },
+  });
+  if (!maintenanceFeature)
+    throw new Error("This backend does not support saved-catalog management. Update the toolkit backend.");
+  if (result.status !== "succeeded")
+    throw new Error(result.stderr.trim() || result.stdout.trim() || "Saved-catalog operation failed.");
+  return result.stdout.trim();
+}
+
+async function deleteCatalogCollection(_event, libraryId, generation, name) {
+  if (typeof libraryId !== "string" || !libraryId.trim() ||
+      typeof generation !== "string" || !generation.trim())
+    throw new TypeError("Invalid saved-catalog selection.");
+  const safeName = (typeof name === "string" ? name : "collection")
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-").trim() || "collection";
+  const result = await dialog.showSaveDialog({
+    title: "Back up catalog before removal",
+    defaultPath: path.join(app.getPath("documents"), `${safeName}-catalog-backup.sqlite`),
+    filters: [{ name: "SQLite database", extensions: ["sqlite", "db"] }],
+  });
+  if (result.canceled || !result.filePath) return null;
+  return runCatalogMaintenance("deleteCatalog", libraryId, generation, result.filePath);
 }
 
 function updatePowerSaveBlocker() {
@@ -415,8 +457,8 @@ async function openAlbumFolder(albumPath) {
 }
 
 function isOperationRequest(value) {
-  const operations = ["convert", "catalog", "duplicates", "listCatalogs", "repair", "initializeConfig",
-    "resume", "retryFailedItems"];
+  const operations = ["convert", "catalog", "duplicates", "trackDuplicates", "exportCatalogCsv",
+    "listCatalogs", "repair", "initializeConfig", "resume", "retryFailedItems"];
   return typeof value === "object" && value !== null &&
     operations.includes(value.operation) &&
     typeof value.parameters === "object" && value.parameters !== null &&
@@ -464,6 +506,9 @@ ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDupl
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("catalogs:list", listCatalogCollections);
+ipcMain.handle("catalogs:forget", (_event, libraryId, generation) =>
+  runCatalogMaintenance("forgetCatalog", libraryId, generation));
+ipcMain.handle("catalogs:delete", deleteCatalogCollection);
 ipcMain.handle("sources:estimate-albums", async (_event, paths) => {
   albumEstimateController?.abort();
   const controller = new AbortController();
@@ -504,6 +549,15 @@ ipcMain.handle("dialog:save-duplicate-report", async () => {
     title: "Save duplicate report",
     defaultPath: path.join(app.getPath("documents"), "audio-library-duplicates.json"),
     filters: [{ name: "JSON report", extensions: ["json"] }],
+  });
+  return result.canceled ? null : result.filePath;
+});
+ipcMain.handle("dialog:save-track-duplicate-report", async (_event, defaultPath) => {
+  const result = await dialog.showSaveDialog({
+    title: "Save track-duplicate report",
+    defaultPath: typeof defaultPath === "string" && defaultPath.trim()
+      ? defaultPath : path.join(app.getPath("documents"), "audio-library-track-duplicates.json"),
+    filters: [{ name: "JSON", extensions: ["json"] }],
   });
   return result.canceled ? null : result.filePath;
 });

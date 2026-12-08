@@ -1766,6 +1766,53 @@ WHERE library_uid=? AND generation=? AND lifecycle_state='active';
     }
 }
 
+bool CatalogDatabase::DeleteLibrary(const fs::path& databasePath, const CatalogLibraryInfo& library,
+    std::string_view storageKind)
+{
+    try {
+        const auto absoluteDatabase = fs::canonical(databasePath);
+        std::string error;
+        if (!PlatformUtils::IsLocalCatalogStorage(absoluteDatabase, storageKind, error)) {
+            throw std::runtime_error(error);
+        }
+        Database database;
+        const auto path = pathUtf8(absoluteDatabase);
+#ifdef _WIN32
+        const auto* vfs = "win32-longpath";
+#else
+        const char* vfs = nullptr;
+#endif
+        checkSqlite(sqlite3_open_v2(path.c_str(), &database.handle, SQLITE_OPEN_READWRITE, vfs),
+            database.handle, "Opening catalog for permanent collection removal");
+        checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle,
+            "Setting catalog removal busy timeout");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        execute(database.handle, "PRAGMA foreign_keys=ON;");
+        execute(database.handle, "PRAGMA synchronous=FULL;");
+        execute(database.handle, "BEGIN IMMEDIATE;");
+        auto remove = prepare(database.handle,
+            "DELETE FROM libraries WHERE library_uid=? AND generation=? AND current_root=?;");
+        bindText(database.handle, remove.handle, 1, library.libraryUid);
+        checkSqlite(sqlite3_bind_int64(remove.handle, 2,
+            static_cast<sqlite3_int64>(library.generation)), database.handle,
+            "Binding selected catalog generation");
+        bindText(database.handle, remove.handle, 3, pathUtf8(library.currentRoot));
+        stepDone(database.handle, remove.handle, "Deleting catalog collection");
+        if (sqlite3_changes(database.handle) != 1) {
+            throw std::runtime_error("The catalog changed after selection; refresh and try again.");
+        }
+        execute(database.handle, "COMMIT;");
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot permanently remove catalog '{}': {}", library.name, error.what());
+        return false;
+    }
+}
+
 bool CatalogDatabase::RelinkLibrary(const fs::path& databasePath, const CatalogLibraryInfo& library,
     const fs::path& newRoot, std::string_view storageKind)
 {

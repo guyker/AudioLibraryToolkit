@@ -26,7 +26,9 @@ import {
   restoreConfigurationGroup,
 } from "./configurationEditor.mjs";
 import { LibraryEditor } from "./LibraryEditor";
-import { configuredLibraries, configuredLibraryPath, configuredLibraryRows, libraryLabel } from "./libraries.mjs";
+import {
+  configuredLibraries, configuredLibraryPath, configuredLibraryRows, libraryLabel, type ConfiguredLibrary,
+} from "./libraries.mjs";
 import {
   configurationFields,
   configurationGroups,
@@ -56,9 +58,14 @@ import { subscribeToLogs } from "./logStream.mjs";
 import { mapInSlices } from "./mapInSlices.mjs";
 import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
 import { resumeNeedsAcceptChanges } from "./resumeChanges.mjs";
+import {
+  catalogCsvParameters,
+  catalogFindingParameters,
+  trackDuplicateParameters,
+} from "./catalogOperations.mjs";
 
 type WorkflowOperation = Exclude<WorkerOperation, "scan" | "databaseImport">;
-type Screen = WorkflowOperation | "settings";
+type Screen = WorkflowOperation | "settings" | "catalogManager";
 type RunState = "idle" | "running" | "succeeded" | "failed" | "cancelled" | "paused";
 type ActiveOperation = WorkerOperation | "initializeConfig" | "resume" | "retryFailedItems";
 type DuplicateCollectionSnapshot = Pick<CatalogCollection, "catalogPath" | "name" | "sourcePath" | "contentKey">;
@@ -122,6 +129,16 @@ const operationInfo: Record<WorkflowOperation, { title: string; description: str
     title: "Find duplicates",
     description: "Find matching albums in your catalog, then compare editions before choosing which to keep.",
     verb: "Find duplicates",
+  },
+  trackDuplicates: {
+    title: "Find track duplicates",
+    description: "Compare stored track hashes across selected catalogs and save a separate report.",
+    verb: "Find track duplicates",
+  },
+  exportCatalogCsv: {
+    title: "Export saved catalog",
+    description: "Choose data from committed catalogs and export as CSV or JSON without re-reading audio.",
+    verb: "Export selected data",
   },
   repair: {
     title: "Repair metadata",
@@ -246,6 +263,7 @@ function isLossyTarget(target: unknown): boolean {
 
 function isMutating(screen: WorkflowOperation, parameters: WorkerOperationParameters): boolean {
   if (screen === "duplicates") return typeof parameters.reportPath === "string" && parameters.reportPath.length > 0;
+  if (screen === "trackDuplicates") return typeof parameters.reportPath === "string" && parameters.reportPath.length > 0;
   return !(screen === "repair" && parameters.dryRun);
 }
 
@@ -303,6 +321,23 @@ function operationParameters(
         reportPath: options.reportPath,
         openFolders: options.openFolders,
       });
+    case "trackDuplicates":
+      return trackDuplicateParameters({
+        libraryIds,
+        reportPath: String(options.trackDuplicateReportPath ?? ""),
+      });
+    case "exportCatalogCsv": {
+      const fields = String(options.catalogExportFields ?? "technical,normalizedTags,rawTags")
+        .split(",").map((field) => field.trim()).filter(Boolean) as NonNullable<WorkerOperationParameters["fields"]>;
+      return catalogCsvParameters({
+        libraryIds,
+        outputDirectory,
+        format: options.catalogExportFormat === "json" ? "json" : "csv",
+        fields,
+        audioFormat: String(options.catalogExportAudioFormat ?? "all"),
+        findingCodes: String(options.catalogExportFindingCodes ?? ""),
+      });
+    }
     case "repair":
       return {
         inputPath,
@@ -314,6 +349,10 @@ function operationParameters(
         rules: typeof options.rules === "string"
           ? options.rules.split(",").map((rule) => rule.trim()).filter(Boolean)
           : [],
+        ...catalogFindingParameters({
+          libraryId: String(options.catalogLibraryId ?? ""),
+          findingCodes: String(options.catalogFindingCodes ?? ""),
+        }),
       };
   }
 }
@@ -349,6 +388,14 @@ function eventText(event: WorkerEvent, progressPhase?: string): string {
   }
 }
 
+function updateExportField(value: string, field: string, enabled: boolean): string {
+  const fields = new Set(value.split(",").map((item) => item.trim()).filter(Boolean));
+  if (enabled) fields.add(field);
+  else fields.delete(field);
+  return ["technical", "normalizedTags", "rawTags", "structure", "findings", "verification"]
+    .filter((item) => fields.has(item)).join(",");
+}
+
 export function App() {
   const [screen, setScreen] = useState<Screen>("convert");
   const [settings, setSettings] = useState<Settings>(emptySettings);
@@ -357,13 +404,18 @@ export function App() {
   const [audioInputPath, setAudioInputPath] = useState("");
   const [sourceOverrides, setSourceOverrides] = useState<Record<string, boolean>>({});
   const [albumEstimates, setAlbumEstimates] = useState<Record<string, { count?: number; error?: string }>>({});
-  const [operationPaths, setOperationPaths] = useState({ catalogDirectory: "", reportPath: "" });
+  const [operationPaths, setOperationPaths] = useState({
+    catalogDirectory: "", reportPath: "", trackDuplicateReportPath: "",
+  });
   const [catalogInventory, setCatalogInventory] = useState<CatalogCollection[]>([]);
   const [inventorySupported, setCatalogInventorySupported] = useState<boolean | null>(null);
+  const [catalogMaintenanceSupported, setCatalogMaintenanceSupported] = useState<boolean | null>(null);
   const [inventoryLoading, setCatalogInventoryLoading] = useState(false);
   const [inventoryProgress, setInventoryProgress] = useState<WorkerProgressSnapshot | null>(null);
   const [inventoryContext, setInventoryContext] = useState("");
   const [catalogInventoryMessage, setCatalogInventoryMessage] = useState("");
+  const [catalogManagerMessage, setCatalogManagerMessage] = useState("");
+  const [catalogActionId, setCatalogActionId] = useState("");
   const [selectedCatalogPaths, setSelectedCatalogPaths] = useState<string[]>([]);
   const [catalogFilter, setCatalogFilter] = useState<"all" | "ready" | "unavailable">("ready");
   const catalogSelectionContext = useRef("");
@@ -396,6 +448,10 @@ export function App() {
     lossySources: "skip",
     maxArtworkSize: 0,
     replayGain: "off",
+    catalogExportFormat: "csv",
+    catalogExportFields: "technical,normalizedTags,rawTags",
+    catalogExportAudioFormat: "all",
+    catalogExportFindingCodes: "",
   });
   const [catalogGroupOverrides, setCatalogGroupOverrides] =
     useState<Partial<Record<"rawTags" | "findings" | "integrity" | "signal", boolean>>>({});
@@ -464,11 +520,18 @@ export function App() {
   const activePreviewVersionRef = useRef(0);
   const activeOperationRef = useRef<ActiveOperation | null>(null);
   const activeReportPathRef = useRef("");
+  const activeOutputPathRef = useRef("");
   const activeFindContextRef = useRef<DuplicateFindContext | null>(null);
   const pendingFind = useRef<DuplicateFindContext | null>(null);
   const activeDuplicateCopyPathsRef = useRef<string[]>([]);
   const activeDuplicateCopyOutputRef = useRef("");
   const [previewReady, setPreviewReady] = useState(false);
+  const [exportPreview, setExportPreview] = useState<{
+    matchingTrackCount: number;
+    scannedTrackCount: number;
+    extractionCoverage: Record<string, { availableTracks: number; unavailableTracks: number }>;
+    sampleTracks: Array<{ record?: { file?: { relativePath?: string; format?: string } } }>;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [operationFailure, setOperationFailure] = useState<OperationFailureDetails | null>(null);
   const [pauseAvailable, setPauseAvailable] = useState(false);
@@ -514,6 +577,7 @@ export function App() {
     if (!inventoryCurrent) {
       setInventoryContext(context);
       setCatalogInventorySupported(null);
+      setCatalogMaintenanceSupported(null);
       setCatalogInventory([]);
       setCatalogInventoryMessage("");
     }
@@ -529,6 +593,7 @@ export function App() {
         if (!current()) return;
         setInventoryContext(context);
         setCatalogInventorySupported(result.supported);
+        setCatalogMaintenanceSupported(result.maintenanceSupported === true);
         setCatalogInventory(result.collections);
         setCatalogInventoryMessage(result.supported ? "" : "The selected backend does not provide SQLite catalog inventory.");
         if (!result.supported) {
@@ -561,8 +626,9 @@ export function App() {
   }
   refreshCatalogInventoryRef.current = refreshCatalogInventory;
 
-  const selectedOperation = screen === "settings" ? null : screen;
-  const usesCatalogInput = selectedOperation === "duplicates";
+  const selectedOperation = screen === "settings" || screen === "catalogManager" ? null : screen;
+  const usesCatalogInput = selectedOperation === "duplicates" ||
+    selectedOperation === "trackDuplicates" || selectedOperation === "exportCatalogCsv";
   const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "catalog";
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
@@ -592,6 +658,7 @@ export function App() {
   const selectedCatalogs = (inventoryCurrent ? catalogInventory : []).filter((collection) =>
     collection.status === "ready" && selectedCatalogPaths.includes(collection.libraryId));
   const selectedCatalogIds = selectedCatalogs.map(catalogSelectionKey);
+  const inputPath = usesCatalogInput ? selectedCatalogIds[0] ?? "" : operationSourcePath;
   const readyCatalogCount = catalogInventory.filter((collection) => collection.status === "ready").length;
   const catalogFilterOptions = [
     { value: "ready", label: "Ready only", count: readyCatalogCount },
@@ -608,7 +675,12 @@ export function App() {
         .sort((left, right) => left.catalogPath.localeCompare(right.catalogPath)),
     })
     : "";
-  const usesCatalogPicker = selectedOperation === "duplicates" && catalogInventorySupported === true;
+  const usesCatalogPicker = usesCatalogInput && catalogInventorySupported === true;
+  const repairCatalogCandidates = inventoryCurrent
+    ? catalogInventory.filter((collection) => collection.status === "ready" &&
+      collection.sourcePath.replace(/[\\/]+$/, "") === inputPath.trim().replace(/[\\/]+$/, ""))
+    : [];
+  const repairCatalogFilterSelected = String(options.catalogLibraryId ?? "").trim().length > 0;
   const duplicateReportFreshness = duplicateReport && usesCatalogPicker
       ? (() => {
         if (!inventoryCurrent || catalogInventoryLoading || inventorySupported !== true)
@@ -675,9 +747,106 @@ export function App() {
   const duplicateLoadingMessage = catalogInventoryLoading
     ? `Checking catalog readiness… ${inventoryDetail || "Large catalogs may take a while; no audio is rescanned."}`
     : duplicatePreparation;
-  const inputPath = usesCatalogInput ? selectedCatalogIds[0] ?? "" : operationSourcePath;
   const reportPath = typeof options.reportPath === "string" ? options.reportPath : operationPaths.reportPath;
+  const trackDuplicateReportPath = typeof options.trackDuplicateReportPath === "string"
+    ? options.trackDuplicateReportPath : operationPaths.trackDuplicateReportPath;
   const metadata = selectedOperation ? operationInfo[selectedOperation] : null;
+  const pageTitle = screen === "catalogManager" ? "Manage saved collections" : metadata?.title ?? "Settings";
+  const pageDescription = screen === "catalogManager"
+    ? "Review every collection saved in the shared SQLite database, including sources no longer in Settings."
+    : metadata?.description ?? "Choose the backend executable and local paths used by this desktop client.";
+
+  async function openCatalogManager() {
+    setCatalogManagerMessage("");
+    setScreen("catalogManager");
+    await refreshCatalogInventory();
+  }
+
+  async function forgetSavedCollection(collection: CatalogCollection) {
+    if (!window.confirm(
+      `Exclude "${collection.name}" from duplicate matching?\n\n` +
+      `Its ${collection.albumCount} albums and ${collection.trackCount} tracks remain saved. ` +
+      `Its source root will still block overlapping collections. This does not remove source files or exports.`))
+      return;
+    setCatalogActionId(collection.libraryId);
+    setCatalogManagerMessage("");
+    try {
+      const message = await window.audioLibrary.forgetCatalogCollection(
+        collection.libraryId, String(collection.generation));
+      setCatalogManagerMessage(message || "Collection excluded from matching. Its records and root reservation remain.");
+      await refreshCatalogInventory();
+    } catch (error) {
+      setCatalogManagerMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCatalogActionId("");
+    }
+  }
+
+  async function deleteSavedCollection(collection: CatalogCollection) {
+    if (!window.confirm(
+      `Permanently remove saved catalog data for "${collection.name}"?\n\n` +
+      `Source: ${collection.sourcePath}\nAlbums: ${collection.albumCount} · Tracks: ${collection.trackCount}\n\n` +
+      `A verified SQLite backup is required first. This removes database records only; it does not delete source ` +
+      `audio, JSON exports, or metadata archives. The source entry in Settings will remain.`))
+      return;
+    setCatalogActionId(collection.libraryId);
+    setCatalogManagerMessage("");
+    try {
+      const message = await window.audioLibrary.deleteCatalogCollection(
+        collection.libraryId, String(collection.generation), collection.name);
+      if (message === null) return;
+      setCatalogManagerMessage(message || "Saved catalog data removed after backup.");
+      await refreshCatalogInventory();
+    } catch (error) {
+      setCatalogManagerMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCatalogActionId("");
+    }
+  }
+
+  async function reconnectSavedCollection(collection: CatalogCollection) {
+    setCatalogActionId(collection.libraryId);
+    setCatalogManagerMessage("");
+    try {
+      const snapshot = await window.audioLibrary.readBackendConfiguration();
+      const editor = configurationEditorState(snapshot.configuration);
+      const libraries = configuredLibraries(editor.draft.MediaDirectoryList);
+      const existing = libraries.find((library) => library.LibraryId === collection.libraryId);
+      if (existing) {
+        setCatalogManagerMessage("This collection ID is already present in Settings. Refresh the settings list.");
+        return;
+      }
+      const patch = buildConfigurationPatch(snapshot.configuration, {
+        ...editor.draft,
+        MediaDirectoryList: [...libraries, {
+          isActive: true, mediaPath: collection.sourcePath, mediaName: collection.name,
+          LibraryId: collection.libraryId,
+        }],
+      }, editor.text);
+      await window.audioLibrary.validateBackendConfiguration(snapshot.revision, patch);
+      const saved = await window.audioLibrary.saveBackendConfiguration(snapshot.revision, patch);
+      showConfigurationSnapshot(saved);
+      setCatalogManagerMessage(`"${collection.name}" was added to Settings using its existing collection ID.`);
+      await refreshCatalogInventory();
+    } catch (error) {
+      setCatalogManagerMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCatalogActionId("");
+    }
+  }
+
+  async function confirmSourceRemoval(library: ConfiguredLibrary) {
+    const saved = catalogInventory.find((collection) => collection.libraryId === library.LibraryId &&
+      collection.lifecycleState !== "");
+    const savedNote = saved
+      ? `Its saved catalog has ${saved.albumCount} albums and ${saved.trackCount} tracks.`
+      : "If this source has already been cataloged, its saved database records will remain.";
+    return window.confirm(
+      `Remove "${library.mediaName || library.mediaPath}" from Settings only?\n\n${savedNote} ` +
+      `Saved catalog data can block a later overlapping source. To remove database records, use Catalog library > ` +
+      `Manage saved collections; a backup is required. The source folder is never deleted.`
+    );
+  }
 
   function clearDuplicateResults() {
     cancelDuplicatePreparation();
@@ -712,6 +881,10 @@ export function App() {
       ? [...selectedCatalogPaths.filter((path) => path !== catalogPath), catalogPath]
       : selectedCatalogPaths.filter((path) => path !== catalogPath);
     setSelectedCatalogPaths(paths);
+    if (selectedOperation === "exportCatalogCsv") {
+      setPreviewReady(false);
+      setExportPreview(null);
+    }
   }
 
   useEffect(() => {
@@ -752,7 +925,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (selectedOperation !== "duplicates") return;
+    if (selectedOperation !== "duplicates" && selectedOperation !== "trackDuplicates" &&
+        selectedOperation !== "exportCatalogCsv" && selectedOperation !== "repair") return;
     void refreshCatalogInventoryRef.current();
   }, [selectedOperation, catalogContextKey]);
 
@@ -787,7 +961,7 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (active) {
-          setOperationPaths({ catalogDirectory: "", reportPath: "" });
+          setOperationPaths({ catalogDirectory: "", reportPath: "", trackDuplicateReportPath: "" });
           setErrorMessage(error instanceof Error ? error.message : String(error));
         }
       });
@@ -846,6 +1020,27 @@ export function App() {
       if (activeModeRef.current === "preview" && result.status === "succeeded" &&
           activePreviewVersionRef.current === previewVersionRef.current) {
         setPreviewReady(true);
+        if (activeOperationRef.current === "exportCatalogCsv") {
+          try {
+            const preview = JSON.parse(result.stdout) as {
+              matchingTrackCount: number;
+              scannedTrackCount: number;
+              extractionCoverage: Record<string, { availableTracks: number; unavailableTracks: number }>;
+              sampleTracks: Array<{ record?: { file?: { relativePath?: string; format?: string } } }>;
+            };
+            if (!Number.isInteger(preview.matchingTrackCount) ||
+                !Number.isInteger(preview.scannedTrackCount) || !preview.extractionCoverage ||
+                !Array.isArray(preview.sampleTracks)) {
+              throw new Error("The backend returned an incomplete catalog export preview.");
+            }
+            setExportPreview(preview);
+          } catch (error) {
+            setPreviewReady(false);
+            setErrorMessage(error instanceof Error
+              ? `Could not read the catalog export preview: ${error.message}`
+              : "Could not read the catalog export preview.");
+          }
+        }
       }
       const copied = activeDuplicateCopyPathsRef.current;
       if (activeOperationRef.current === "duplicates" && result.status === "succeeded") {
@@ -872,6 +1067,12 @@ export function App() {
             "The source albums and catalog data are unchanged."
           : activeReportPathRef.current ? ""
             : "Completed. No report path was set, so the matches are only in the logs.";
+      const catalogActionNote = result.status !== "succeeded" ? ""
+        : activeOperationRef.current === "trackDuplicates"
+          ? `Track-duplicate report saved to ${activeReportPathRef.current}. Open the JSON report to review its evidence groups.`
+          : activeOperationRef.current === "exportCatalogCsv"
+            ? `Catalog export saved in the catalog-export subfolder of ${activeOutputPathRef.current}.`
+            : "";
       if (activeOperationRef.current === "catalog") void refreshCatalogInventoryRef.current();
       if (result.status === "failed") {
         if (activeOperationRef.current === "resume" && resumeNeedsAcceptChanges(result) &&
@@ -912,7 +1113,7 @@ export function App() {
               ? `Preview complete${result.sourceBatch ? " for all selected sources" : ""}. ` +
                 "Review the planned changes in the logs, then run the operation."
               : "Preview finished, but the settings changed. Run a fresh preview before starting."
-            : duplicateNote || (result.sourceBatch
+            : duplicateNote || catalogActionNote || (result.sourceBatch
               ? `Completed ${result.sourceBatch.completed}/${result.sourceBatch.total} sources.`
               : "Operation completed."));
       activeRequestRef.current = "";
@@ -920,6 +1121,7 @@ export function App() {
       activeOperationRef.current = null;
       activeResumeRef.current = null;
       activeReportPathRef.current = "";
+      activeOutputPathRef.current = "";
       activeFindContextRef.current = null;
       activeDuplicateCopyPathsRef.current = [];
       activeDuplicateCopyOutputRef.current = "";
@@ -949,6 +1151,7 @@ export function App() {
       activeOperationRef.current = null;
       activeResumeRef.current = null;
       activeReportPathRef.current = "";
+      activeOutputPathRef.current = "";
       activeFindContextRef.current = null;
       activeDuplicateCopyPathsRef.current = [];
       activeDuplicateCopyOutputRef.current = "";
@@ -1032,6 +1235,10 @@ export function App() {
   function setOption(name: string, value: string | boolean | number) {
     if (presetOptionKeys.has(name)) setConversionPreset("");
     setOptions((current) => ({ ...current, [name]: value }));
+    if (name.startsWith("catalogExport")) {
+      setPreviewReady(false);
+      setExportPreview(null);
+    }
   }
 
   function setCatalogGroup(group: "rawTags" | "findings" | "integrity" | "signal", enabled: boolean) {
@@ -1338,17 +1545,33 @@ export function App() {
 
   async function startOperation() {
     const setKey = usesCatalogPicker ? catalogSetKey : "";
-    if (selectedOperation === "duplicates" && duplicateInputsPending) return;
+    if (usesCatalogInput && duplicateInputsPending) return;
     const operationInput = inputPath.trim();
-    if (!selectedOperation || !operationInput) {
+    if (!selectedOperation || (!usesCatalogInput && !operationInput)) {
       setErrorMessage(usesConfiguredSources
         ? "Select at least one source for this run, or add a source in Settings > Library & paths."
         : "Choose an input directory before starting.");
       return;
     }
+    if (usesCatalogInput && selectedCatalogIds.length === 0) {
+      setErrorMessage("Select at least one ready catalog collection.");
+      return;
+    }
     if (selectedOperation === "catalog" && selectedSourceIds.length !== selectedRows.length) {
       setErrorMessage("One or more selected source libraries have no stable ID. Upgrade and reload the backend configuration.");
       return;
+    }
+    const findingLibraryId = String(options.catalogLibraryId ?? "").trim();
+    const findingCodesText = String(options.catalogFindingCodes ?? "").trim();
+    if (selectedOperation === "repair" && (findingLibraryId || findingCodesText)) {
+      if (catalogInventoryBlocked) {
+        setErrorMessage("Wait for the catalog collection list to finish loading before using catalog findings.");
+        return;
+      }
+      if (!repairCatalogCandidates.some((collection) => collection.libraryId === findingLibraryId)) {
+        setErrorMessage("Choose a ready catalog for the same library folder being repaired.");
+        return;
+      }
     }
     if (selectedOperation === "convert" && options.target === "flac" && flacOverrideResult.errors.length > 0) {
       setErrorMessage(`Fix the FLAC settings for this run first: ${flacOverrideResult.errors.join(" ")}`);
@@ -1357,6 +1580,7 @@ export function App() {
     const outputOverride = outputDirectory.trim() === configuredOutputDirectory.trim()
       ? "" : outputDirectory.trim();
     let duplicateReportPath = reportPath;
+    let selectedTrackReportPath = trackDuplicateReportPath;
     if (selectedOperation === "duplicates") {
       try {
         const paths = await window.audioLibrary.getOperationPaths(
@@ -1368,21 +1592,50 @@ export function App() {
         return;
       }
     }
-    const parameters = operationParameters(
-      selectedOperation, operationInput, outputOverride, { ...options, reportPath: duplicateReportPath },
-      tagIssueResolutions, flacOverrideResult.overrides, selectedCatalogIds, catalogGroupOverrides,
-      sidecarParameter(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? "")));
-    const previewable = selectedOperation === "convert" || selectedOperation === "repair";
+    if (selectedOperation === "trackDuplicates") {
+      try {
+        const paths = await window.audioLibrary.getOperationPaths(
+          selectedCatalogs[0]?.sourcePath || "", outputDirectory);
+        selectedTrackReportPath = String(options.trackDuplicateReportPath ?? "").trim() ||
+          paths.trackDuplicateReportPath;
+      } catch (error) {
+        setErrorMessage(`Could not prepare a track-duplicate report path: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+    }
+    let parameters: WorkerOperationParameters;
+    try {
+      parameters = operationParameters(
+        selectedOperation, operationInput, outputOverride,
+        { ...options, reportPath: duplicateReportPath, trackDuplicateReportPath: selectedTrackReportPath },
+        tagIssueResolutions, flacOverrideResult.overrides, selectedCatalogIds, catalogGroupOverrides,
+        sidecarParameter(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? "")));
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const previewable = selectedOperation === "convert" || selectedOperation === "repair" ||
+      selectedOperation === "exportCatalogCsv";
     const mode = previewable && !previewReady ? "preview" : "run";
     if (mode === "run" && isMutating(selectedOperation, parameters)) {
       const target = outputDirectory.trim() || "the configured output directory";
-      const accepted = window.confirm(selectedOperation === "duplicates"
+      const selectedCatalogNames = selectedCatalogs.map(({ name }) => name).join("\n");
+      const confirmationMessage = selectedOperation === "duplicates"
         ? `${metadata?.title}\n\nCatalog selection:\n${selectedCatalogs.map(({ name }) => name).join("\n")}\n` +
           `New report: ${parameters.reportPath}\n\n` +
           "This compares the catalog data and writes only the new report file. " +
           "No album is copied, moved or deleted." +
           (parameters.openFolders ? "\nEvery matching album folder will also be opened during the search." : "") +
           "\n\nContinue?"
+        : selectedOperation === "trackDuplicates"
+        ? `${metadata?.title}\n\nCatalog selection:\n${selectedCatalogNames}\n` +
+          `New report: ${parameters.reportPath}\n\n` +
+          "This compares stored file and verified audio hashes only. It does not reopen or decode source audio, " +
+          "and it does not copy, move or delete tracks.\n\nContinue?"
+        : selectedOperation === "exportCatalogCsv"
+        ? `${metadata?.title}\n\nCatalog selection:\n${selectedCatalogNames}\n` +
+          `Export folder: catalog-export under ${target}\n\n` +
+          "This exports committed catalog data without re-reading source audio. Existing export files are not overwritten.\n\nContinue?"
         : `${metadata?.title}\n\n${usesConfiguredSources
           ? `Selected sources (${selectedSources.length}), processed one at a time:\n${selectedSources.join("\n")}`
           : `Input: ${operationInput}`}\nOutput folder: ${target}\n\n` +
@@ -1405,11 +1658,14 @@ export function App() {
               `Catalog JSON files: ${options.exportJson === true ? "written" : "not written"}\n` +
               `${describeArchive(configurationSnapshot?.configuration ?? null, String(options.archiveFlacMetadata ?? ""))}\n\n`
             : "") +
-          "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?");
-      if (!accepted) return;
+          "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?";
+      if (!window.confirm(confirmationMessage)) return;
     }
     setErrorMessage("");
-    setPreviewReady(false);
+    if (mode === "preview") {
+      setPreviewReady(false);
+      if (selectedOperation === "exportCatalogCsv") setExportPreview(null);
+    }
     setOperationFailure(null);
     setRunState("running");
     runProgressRef.current = null;
@@ -1444,8 +1700,12 @@ export function App() {
       } : null;
     activeFindContextRef.current = submittedFindContext;
     pendingFind.current = submittedFindContext;
-    activeReportPathRef.current = selectedOperation === "duplicates" &&
-      typeof parameters.reportPath === "string" ? parameters.reportPath : "";
+    activeReportPathRef.current =
+      (selectedOperation === "duplicates" || selectedOperation === "trackDuplicates") &&
+        typeof parameters.reportPath === "string" ? parameters.reportPath : "";
+    activeOutputPathRef.current = selectedOperation === "exportCatalogCsv"
+      ? outputDirectory.trim() || configuredOutputDirectory.trim() || "the configured output folder"
+      : "";
     activeDuplicateCopyPathsRef.current = [];
     activeDuplicateCopyOutputRef.current = "";
     setActiveRequest(requestId);
@@ -1480,6 +1740,15 @@ export function App() {
     try {
       const reportPath = await window.audioLibrary.saveDuplicateReportPath();
       if (reportPath) setOption("reportPath", reportPath);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function chooseTrackDuplicateReportPath() {
+    try {
+      const selectedPath = await window.audioLibrary.saveTrackDuplicateReportPath(trackDuplicateReportPath);
+      if (selectedPath) setOption("trackDuplicateReportPath", selectedPath);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error));
     }
@@ -1870,7 +2139,7 @@ export function App() {
         </div>
         <div className="rail-caption">Library work</div>
         <nav aria-label="Operations">
-          {(Object.keys(operationInfo) as WorkflowOperation[]).map((operation) => (
+          {(Object.keys(operationInfo).filter((operation) => operation !== "exportCatalogCsv") as WorkflowOperation[]).map((operation) => (
             <button
               className={`nav-item ${screen === operation ? "selected" : ""}`}
               key={operation}
@@ -1932,9 +2201,29 @@ export function App() {
         </section>
         <header className="page-head">
           <div>
-            <h1>{metadata?.title ?? "Settings"}</h1>
-            <p>{metadata?.description ?? "Choose the backend executable and local paths used by this desktop client."}</p>
+            <h1>{pageTitle}</h1>
+            <p>{pageDescription}</p>
           </div>
+          {selectedOperation === "catalog" && (
+            <>
+              <button className="quiet-button" type="button" onClick={() => void openCatalogManager()}>
+                Manage saved collections…
+              </button>
+              <button className="quiet-button" type="button" onClick={() => setScreen("exportCatalogCsv")}>
+                Export saved catalog…
+              </button>
+            </>
+          )}
+          {screen === "catalogManager" && (
+            <button className="quiet-button" type="button" onClick={() => setScreen("catalog")}>
+              Back to Catalog library
+            </button>
+          )}
+          {selectedOperation === "exportCatalogCsv" && (
+            <button className="quiet-button" type="button" onClick={() => setScreen("catalog")}>
+              Back to Catalog library
+            </button>
+          )}
           <div className={`run-chip run-${runState}`}>
             <span className="state-dot" />
             {runState === "running" ? "Working" :
@@ -2046,7 +2335,93 @@ export function App() {
           onChooseOutput={() => void chooseRecoveryOutput()} onViewLogs={() => setLogsOpen(true)}
           onDismiss={() => setOperationFailure(null)} />}
 
-        {screen === "settings" ? (
+        {screen === "catalogManager" ? (
+          <section className="catalog-manager-panel" aria-label="Saved collection manager">
+            <div className="section-heading">
+              <h2>Collections in this database</h2>
+              <p>
+                Saved database records are separate from source entries in Settings. Removing a source entry keeps
+                these records. Overlapping roots remain reserved until saved data is permanently removed.
+              </p>
+            </div>
+            <div className="catalog-manager-toolbar">
+              <button className="quiet-button compact-button" type="button" disabled={catalogInventoryLoading}
+                onClick={() => void refreshCatalogInventory()}>
+                {catalogInventoryLoading ? "Refreshing…" : "Refresh collections"}
+              </button>
+              {catalogInventorySupported && catalogMaintenanceSupported === false &&
+                <span className="field-note">Update the backend to manage saved collections.</span>}
+            </div>
+            {catalogInventoryMessage && <p className="inline-message" role="alert">{catalogInventoryMessage}</p>}
+            {catalogManagerMessage && <p className="inline-message" role="status">{catalogManagerMessage}</p>}
+            {!catalogInventoryLoading && !catalogInventoryMessage && catalogInventory.length === 0 &&
+              <p className="field-note">No configured or saved collections were found in this database.</p>}
+            <div className="catalog-manager-list">
+              {catalogInventory.map((collection) => {
+                const isSaved = collection.lifecycleState !== "";
+                const configuredLabel = collection.configuredState === "enabled" ? "Enabled in Settings"
+                  : collection.configuredState === "disabled" ? "Disabled in Settings" : "Not in Settings";
+                const stateLabel = collection.status === "forgotten" ? "Excluded from matching"
+                  : collection.status === "ready" ? "Catalog available"
+                    : collection.status === "not-scanned" ? "Not cataloged" : collection.reason || collection.status;
+                const conflictText = collection.conflicts.map((conflict) =>
+                  `${conflict.name} (${conflict.sourcePath})${conflict.enabled ? " · enabled" : ""}`).join("; ");
+                return (
+                  <article className="catalog-manager-card" key={collection.libraryId}>
+                    <div className="catalog-manager-card-head">
+                      <div>
+                        <h3>{collection.name || "Unnamed collection"}</h3>
+                        <code>{collection.sourcePath}</code>
+                      </div>
+                      <span className={`catalog-manager-state${collection.status === "forgotten" ? " muted" : ""}`}>
+                        {stateLabel}
+                      </span>
+                    </div>
+                    <dl className="catalog-manager-facts">
+                      <div><dt>Settings</dt><dd>{configuredLabel}</dd></div>
+                      {isSaved && <>
+                        <div><dt>Saved data</dt><dd>{collection.albumCount} albums · {collection.trackCount} tracks</dd></div>
+                        <div><dt>Last successful scan</dt><dd>{collection.lastFullRunUtc || "No committed run"}</dd></div>
+                      </>}
+                    </dl>
+                    {conflictText && <p className="catalog-manager-conflicts">
+                      <strong>Overlaps:</strong> {conflictText}
+                    </p>}
+                    {isSaved && collection.status === "forgotten" &&
+                      <p className="field-note">Excluded from matching, but this root still blocks overlapping collections.</p>}
+                    <div className="catalog-manager-actions">
+                      {isSaved && collection.configuredState === "not-configured" && (
+                        <button className="quiet-button compact-button" type="button"
+                          disabled={catalogActionId !== "" || catalogMaintenanceSupported === false}
+                          onClick={() => void reconnectSavedCollection(collection)}>
+                          Add back to Settings
+                        </button>
+                      )}
+                      {isSaved && collection.lifecycleState === "active" && (
+                        <button className="quiet-button compact-button" type="button"
+                          disabled={catalogActionId !== "" || catalogMaintenanceSupported !== true}
+                          onClick={() => void forgetSavedCollection(collection)}>
+                          Exclude from matching
+                        </button>
+                      )}
+                      {isSaved && (
+                        <button className="quiet-button compact-button danger-text" type="button"
+                          disabled={catalogActionId !== "" || catalogMaintenanceSupported !== true}
+                          onClick={() => void deleteSavedCollection(collection)}>
+                          {catalogActionId === collection.libraryId ? "Working…" : "Remove saved data…"}
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            <p className="safety-note">
+              Removing saved data first creates and verifies a database backup at the location you choose.
+              It never deletes audio files, JSON exports, or metadata archives.
+            </p>
+          </section>
+        ) : screen === "settings" ? (
           <section className="settings-page" inert={checkingUpgrade || restoringDefaults}>
             <div className="section-heading settings-page-heading">
               <div>
@@ -2287,6 +2662,7 @@ export function App() {
                               textValue={configurationText[key] ?? ""}
                               onValueChange={(value) => setConfigurationValue(key, value)}
                               onTextChange={(value) => setConfigurationText((current) => ({ ...current, [key]: value }))}
+                              onBeforeRemove={key === "MediaDirectoryList" ? confirmSourceRemoval : undefined}
                             />
                           ))}
                         </section>
@@ -2374,7 +2750,7 @@ export function App() {
                     </button>}
                 </div>
               )}
-              {selectedOperation !== "duplicates" && <FormSection title={usesConfiguredSources ? "Libraries" : "Library"}
+              {!usesCatalogInput && <FormSection title={usesConfiguredSources ? "Libraries" : "Library"}
                 description={usesConfiguredSources
                   ? "Selected libraries run one at a time. Choices here last for this session only."
                   : "The folder to inspect. It is only read; repaired copies go to the output folder."}>
@@ -2451,19 +2827,100 @@ export function App() {
               />}
               </FormSection>}
               {selectedOperation !== "duplicates" && (
-                <FormSection title="Output" description={selectedOperation === "convert"
+                <FormSection title={selectedOperation === "trackDuplicates" ? "Report" : "Output"}
+                  description={selectedOperation === "trackDuplicates"
+                  ? "Save a new JSON report; existing files are never overwritten."
+                  : selectedOperation === "exportCatalogCsv"
+                    ? "Export committed database records; preview and choose data before writing."
+                    : selectedOperation === "convert"
                   ? "Where converted copies go, and what happens when they already exist."
                   : selectedOperation === "catalog" ? "Base folder for optional exports and archives."
                     : "Where repaired copies and reports go."}>
-                <PathField
-                  label="Output folder"
-                  help="Base folder for this run's generated files, including converted or repaired audio and catalog exports. Choose a location outside every library. Changing it here does not change Settings or move previous outputs."
-                  value={outputDirectory}
-                  placeholder="Uses the output folder from Settings"
-                  onChange={setOutputDirectory}
-                  onBrowse={() => pickDirectory(setOutputDirectory)}
-                  browseLabel="Browse"
-                />
+                {selectedOperation === "trackDuplicates" ? (
+                  <PathField
+                    label="Track-duplicate report"
+                    help="Save a new JSON report of matching tracks. This reads stored hashes from the selected catalog collections; it does not re-open or decode audio, and never copies, moves or deletes tracks."
+                    value={trackDuplicateReportPath}
+                    placeholder="Choose an output folder in Settings or select a report file"
+                    onChange={(value) => setOption("trackDuplicateReportPath", value)}
+                    onBrowse={() => void chooseTrackDuplicateReportPath()}
+                    browseLabel="Choose file"
+                  />
+                ) : (
+                  <PathField
+                    label="Output folder"
+                    help={selectedOperation === "exportCatalogCsv"
+                      ? "Base folder for this export. CSV creates selected data tables and a manifest; JSON creates catalog.json. Files are staged and existing export files are never overwritten. Preview does not create this folder or write files."
+                      : "Base folder for this run's generated files, including converted or repaired audio and catalog exports. Choose a location outside every library. Changing it here does not change Settings or move previous outputs."}
+                    value={outputDirectory}
+                    placeholder="Uses the output folder from Settings"
+                    onChange={setOutputDirectory}
+                    onBrowse={() => pickDirectory(setOutputDirectory)}
+                    browseLabel="Browse"
+                  />
+                )}
+                {selectedOperation === "exportCatalogCsv" && (
+                  <>
+                    <div className="field-grid">
+                      <SelectField label="Export format"
+                        help="CSV creates tables that open in spreadsheets. JSON keeps nested structures such as chapters, pictures and findings together in one catalog.json file."
+                        value={String(options.catalogExportFormat)}
+                        onChange={(event) => setOption("catalogExportFormat", event.target.value)}>
+                        <option value="csv">CSV tables</option>
+                        <option value="json">JSON catalog</option>
+                      </SelectField>
+                      <div className="field">
+                        <FieldHeading id="export-audio-format" htmlFor="export-audio-format-input"
+                          label="Audio format filter"
+                          help="Optional exact format filter, for example FLAC or MP3. Leave All to include every cataloged format. This uses saved catalog data and does not probe files." />
+                        <input id="export-audio-format-input" value={String(options.catalogExportAudioFormat)}
+                          onChange={(event) => setOption("catalogExportAudioFormat", event.target.value)}
+                          placeholder="All" />
+                      </div>
+                      <div className="field">
+                        <FieldHeading id="export-finding-codes" htmlFor="export-finding-codes-input"
+                          label="Finding codes"
+                          help="Optional comma-separated exact finding codes. A track is included if it has any selected code. This filter works even when the Findings data group is not exported." />
+                        <input id="export-finding-codes-input" value={String(options.catalogExportFindingCodes)}
+                          onChange={(event) => setOption("catalogExportFindingCodes", event.target.value)}
+                          placeholder="e.g. MISSING_TITLE, BAD_DATE" />
+                      </div>
+                    </div>
+                    <fieldset className="check-list export-field-groups">
+                      <legend>Data groups to include</legend>
+                      <CheckField label="Technical properties"
+                        help="Duration, bitrate, sample rate, channels and sample counts."
+                        checked={String(options.catalogExportFields).split(",").includes("technical")}
+                        onChange={(enabled) => setOption("catalogExportFields", updateExportField(
+                          String(options.catalogExportFields), "technical", enabled))} />
+                      <CheckField label="Normalized tags"
+                        help="Standardized title, artist, album and other interpreted tag values."
+                        checked={String(options.catalogExportFields).split(",").includes("normalizedTags")}
+                        onChange={(enabled) => setOption("catalogExportFields", updateExportField(
+                          String(options.catalogExportFields), "normalizedTags", enabled))} />
+                      <CheckField label="Original/raw tags"
+                        help="Tag keys and values as read from the source metadata, including format-specific details."
+                        checked={String(options.catalogExportFields).split(",").includes("rawTags")}
+                        onChange={(enabled) => setOption("catalogExportFields", updateExportField(
+                          String(options.catalogExportFields), "rawTags", enabled))} />
+                      <CheckField label="Structure"
+                        help="Embedded picture descriptors and chapter records. Image bytes themselves are not exported."
+                        checked={String(options.catalogExportFields).split(",").includes("structure")}
+                        onChange={(enabled) => setOption("catalogExportFields", updateExportField(
+                          String(options.catalogExportFields), "structure", enabled))} />
+                      <CheckField label="Findings"
+                        help="Catalog findings such as missing or inconsistent metadata."
+                        checked={String(options.catalogExportFields).split(",").includes("findings")}
+                        onChange={(enabled) => setOption("catalogExportFields", updateExportField(
+                          String(options.catalogExportFields), "findings", enabled))} />
+                      <CheckField label="Verification and analysis"
+                        help="Saved integrity results, audio-analysis measurements and support status. Unavailable extraction groups are shown in the preview."
+                        checked={String(options.catalogExportFields).split(",").includes("verification")}
+                        onChange={(enabled) => setOption("catalogExportFields", updateExportField(
+                          String(options.catalogExportFields), "verification", enabled))} />
+                    </fieldset>
+                  </>
+                )}
                 {selectedOperation === "convert" && <div className="field-grid">
                   <SelectField label="Existing output files"
                     help="Stop refuses conflicting destinations before writing. Update keeps up-to-date outputs and converts new or changed files. Replace overwrites planned outputs; use it to regenerate files with different settings. None of these modes changes source audio."
@@ -2502,10 +2959,20 @@ export function App() {
                 <div className="configured-source-field">
                   <fieldset className="run-source-list catalog-picker" aria-describedby="catalog-picker-help"
                     disabled={catalogInventoryBlocked}>
-                    <legend>Cataloged collections <HelpTip id="collections-help" label="cataloged collections"
-                      text="These are libraries already published by Catalog library. Ready means the saved catalog can be searched, not that the app has just reread the source audio. If files changed since cataloging, update Catalog library first. Select collections, then explicitly start Find duplicates." /></legend>
+                    <legend>{selectedOperation === "trackDuplicates" ? "Collections to compare"
+                      : selectedOperation === "exportCatalogCsv" ? "Collections to export"
+                        : "Cataloged collections"} <HelpTip id="collections-help" label="cataloged collections"
+                      text={selectedOperation === "exportCatalogCsv"
+                        ? "Choose ready collections whose committed records should be exported. This reads the catalog database only; source audio is not reopened."
+                        : selectedOperation === "trackDuplicates"
+                          ? "Choose ready collections to compare. Track duplicates uses stored whole-file hashes and verified decoded-audio hashes; it does not reopen or decode source audio."
+                          : "These are libraries already published by Catalog library. Ready means the saved catalog can be searched, not that the app has just reread the source audio. If files changed since cataloging, update Catalog library first. Select collections, then explicitly start Find duplicates."} /></legend>
                     <p id="catalog-picker-help">
-                      Choose which ready collections to search, then start from the panel above. Selecting doesn't start a search.
+                      {selectedOperation === "exportCatalogCsv"
+                        ? "Choose one or more ready collections. The export contains committed catalog data only."
+                        : selectedOperation === "trackDuplicates"
+                          ? "Choose one or more ready collections. The report distinguishes byte-identical files from identical decoded audio."
+                          : "Choose which ready collections to search, then start from the panel above. Selecting doesn't start a search."}
                     </p>
                     {catalogInventory.length === 0 && !catalogInventoryLoading &&
                       <p>No catalog collections are available yet. Catalog a library first.</p>}
@@ -2538,7 +3005,8 @@ export function App() {
                       return (
                         <div className="catalog-picker-row" key={`${catalogSelectionKey(collection)}-${index}`}>
                           <label className="run-source-option">
-                            <input type="checkbox" name="duplicate-catalog" value={catalogSelectionKey(collection)}
+                            <input type="checkbox" name={`${selectedOperation}-catalog`}
+                              value={catalogSelectionKey(collection)}
                               checked={ready && selectedCatalogPaths.includes(catalogSelectionKey(collection))}
                               disabled={!ready}
                               onChange={(event) => setCatalogSelected(catalogSelectionKey(collection), event.target.checked)} />
@@ -2552,7 +3020,7 @@ export function App() {
                               {ready ? `${collection.albumCount.toLocaleString()} albums` :
                                 collection.reason || collection.status}
                             </span>
-                            {resultCatalogPaths.has(catalogSelectionKey(collection)) &&
+                            {selectedOperation === "duplicates" && resultCatalogPaths.has(catalogSelectionKey(collection)) &&
                               <span className="duplicate-result-collection-badge">In results</span>}
                           </label>
                         </div>
@@ -2570,6 +3038,13 @@ export function App() {
                     </p>
                   </div>
                 </div>
+              )}
+              {usesCatalogInput && !usesCatalogPicker && (
+                <p className="field-note" role={catalogInventoryMessage ? "alert" : "status"}>
+                  {catalogInventoryLoading
+                    ? "Checking catalog collections…"
+                    : catalogInventoryMessage || "Catalog inventory is unavailable. Select a compatible backend in Settings."}
+                </p>
               )}
               {selectedOperation === "convert" && (
                 <FormSection title="Format" description="The output codec and its quality. Source files are never changed.">
@@ -2653,6 +3128,44 @@ export function App() {
                 </div>
                 </FormSection>
               )}
+              {selectedOperation === "repair" && (
+                <FormSection title="Limit the scan" description="Optionally use saved catalog findings to narrow which files are inspected.">
+                <div className="field-grid">
+                  <SelectField label="Catalog finding filter"
+                    help="Optional. Choose a ready catalog for the same library folder, then enter exact finding codes. Only matching files become repair candidates; the toolkit freshly inspects each one, and a catalog finding never authorizes a repair by itself. Leave this empty to inspect the whole library."
+                    value={repairCatalogCandidates.some((collection) =>
+                      collection.libraryId === String(options.catalogLibraryId ?? ""))
+                      ? String(options.catalogLibraryId) : ""}
+                    disabled={isRunning || catalogInventoryBlocked}
+                    onChange={(event) => {
+                      setOption("catalogLibraryId", event.target.value);
+                      if (!event.target.value) setOption("catalogFindingCodes", "");
+                    }}>
+                      <option value="">Inspect the whole library</option>
+                      {repairCatalogCandidates.map((collection) => (
+                        <option value={collection.libraryId} key={collection.libraryId}>
+                          {collection.name || collection.sourcePath}
+                        </option>
+                      ))}
+                  </SelectField>
+                  {repairCatalogFilterSelected && (
+                    <div className="field">
+                      <FieldHeading id="repair-catalog-codes" htmlFor="repair-catalog-codes"
+                        label="Exact finding codes"
+                        help="Enter one or more exact codes from the catalog findings, separated by commas, for example MISSING_TITLE. The filter narrows the candidate list; Repair still analyzes each selected file again." />
+                      <input id="repair-catalog-codes" aria-describedby="repair-catalog-codes-help"
+                        value={String(options.catalogFindingCodes ?? "")}
+                        placeholder="e.g. MISSING_TITLE"
+                        onChange={(event) => setOption("catalogFindingCodes", event.target.value)} />
+                    </div>
+                  )}
+                </div>
+                {catalogInventoryLoading && <p className="field-note" role="status">Checking ready catalogs…</p>}
+                {!catalogInventoryLoading && !catalogInventoryMessage && repairCatalogCandidates.length === 0 &&
+                  <p className="field-note">No ready catalog matches this library folder. Build its catalog first, or inspect the whole library.</p>}
+                {catalogInventoryMessage && <p className="field-note" role="alert">{catalogInventoryMessage}</p>}
+                </FormSection>
+              )}
               {selectedOperation === "convert" && options.target === "flac" && configurationSnapshot && (
                 <FormSection id="flac-session-title" title="FLAC encoding"
                   description="Starts from your saved FLAC settings. Changes here apply to this run only and are never saved.">
@@ -2717,6 +3230,7 @@ export function App() {
                 <details className="advanced-extraction">
                   <summary>Choose what to extract</summary>
                   <p>Identity, technical properties, normalized tags, and structure are always extracted for duplicate matching.</p>
+                  <p className="field-note">Extracted records are saved to the catalog database. Catalog JSON files are also written if selected under Save to; original FLAC metadata archives are separate.</p>
                   <fieldset className="field-grid" disabled={isRunning}>
                     {catalogOptionalGroups.map(({ key, label, detail, help }) => (
                       <CheckField key={key} label={`${label}: ${detail.charAt(0).toLowerCase()}${detail.slice(1).replace(/\.$/, "")}`}
@@ -2795,13 +3309,43 @@ export function App() {
                 </FormSection>
                 </>
               )}
+              {selectedOperation === "exportCatalogCsv" && exportPreview && (
+                <section className="export-preview" aria-label="Catalog export preview" role="status">
+                  <h3>Preview</h3>
+                  <p>{exportPreview.matchingTrackCount.toLocaleString()} matching tracks from{" "}
+                    {exportPreview.scannedTrackCount.toLocaleString()} cataloged tracks.</p>
+                  <p>Optional data availability across matching tracks:</p>
+                  <ul>
+                    {Object.entries(exportPreview.extractionCoverage).map(([field, counts]) => (
+                      <li key={field}>{field}: {counts.availableTracks.toLocaleString()} available,{" "}
+                        {counts.unavailableTracks.toLocaleString()} unavailable</li>
+                    ))}
+                  </ul>
+                  {exportPreview.sampleTracks.length > 0 && (
+                    <>
+                      <p>Sample records:</p>
+                      <ul>
+                        {exportPreview.sampleTracks.map((track, index) => (
+                          <li key={`${track.record?.file?.relativePath ?? "track"}-${index}`}>
+                            {track.record?.file?.relativePath ?? "Unknown track"}{" "}
+                            ({track.record?.file?.format ?? "unknown format"})
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {exportPreview.matchingTrackCount === 0 && <p>No tracks match these filters.</p>}
+                </section>
+              )}
               <div className="form-actions">
                 {selectedOperation !== "duplicates" && (
                   <button className="primary-button" disabled={isRunning ||
-                    (usesConfiguredSources && selectedSources.length === 0)}
+                    (usesConfiguredSources && selectedSources.length === 0) ||
+                    (usesCatalogInput && (duplicateInputsPending || selectedCatalogs.length === 0))}
                     onClick={() => void startOperation()} type="button">
-                    {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair") && !previewReady
-                      ? "Preview plan"
+                    {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair" ||
+                      selectedOperation === "exportCatalogCsv") && !previewReady
+                      ? selectedOperation === "exportCatalogCsv" ? "Preview export" : "Preview plan"
                       : metadata?.verb ?? "Start operation"}
                   </button>
                 )}
@@ -2809,6 +3353,10 @@ export function App() {
                   {selectedOperation === "duplicates"
                     ? reportPath.trim() ? "Find writes a report only. It never copies, moves or deletes albums."
                       : "Without a report file, groups won't appear here. Your library stays unchanged."
+                    : selectedOperation === "trackDuplicates"
+                      ? "Reads stored catalog hashes only; source tracks are never opened, copied, moved or deleted."
+                    : selectedOperation === "exportCatalogCsv"
+                      ? "Exports committed database records only; source audio is not read or changed."
                     : previewReady ? "Preview ready. The plan is checked again before writing." :
                     "Library folders are never modified."}
                 </span>
@@ -3022,13 +3570,15 @@ function OptionList({ options, current }: { options: readonly ConfigurationOptio
 }
 
 function ConfigurationField({
-  name, value, textValue, onValueChange, onTextChange, idPrefix = "config", showKey = true,
+  name, value, textValue, onValueChange, onTextChange, onBeforeRemove,
+  idPrefix = "config", showKey = true,
 }: {
   name: string;
   value: unknown;
   textValue: string;
   onValueChange: (value: unknown) => void;
   onTextChange: (value: string) => void;
+  onBeforeRemove?: (library: ConfiguredLibrary) => Promise<boolean>;
   idPrefix?: string;
   showKey?: boolean;
 }) {
@@ -3045,7 +3595,7 @@ function ConfigurationField({
     return (
       <div className="configuration-field">
         <FieldHeading id={id} label={label} keyName={keyName} help={help} />
-        <LibraryEditor value={value} onChange={onValueChange} />
+        <LibraryEditor value={value} onChange={onValueChange} onBeforeRemove={onBeforeRemove} />
       </div>
     );
   }
