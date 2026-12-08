@@ -22,6 +22,7 @@ enum class CommandAction
     ForgetCatalog,
     DeleteCatalog,
     ExportCatalogCsv,
+    Database,
     InitializeConfig,
     InitializeDefaultConfig,
     ReadConfiguration,
@@ -53,6 +54,12 @@ struct CommandLineOptions
     std::string catalogMaintenanceLibraryId;
     std::string catalogMaintenanceGeneration;
     std::string catalogBackupPath;
+    // Worker-only database maintenance: info, check, backup, statistics, missingFiles, optimize,
+    // relocate, prune or restore.
+    std::string databaseCommand;
+    std::string databaseNewRoot;
+    std::string databaseRestorePath;
+    std::vector<std::string> databaseLibraryIds;
     std::vector<std::string> catalogLibraries;
     std::set<std::string> repairRules;
     std::string repairCatalogLibraryId;

@@ -22,6 +22,14 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     ipcRenderer.invoke("catalogs:forget", libraryId, generation),
   deleteCatalogCollection: (libraryId, generation, name) =>
     ipcRenderer.invoke("catalogs:delete", libraryId, generation, name),
+  runDatabaseAction: (requestId, request, onProgress) => {
+    const listener = (_event, payload) => {
+      if (payload.requestId === requestId && onProgress) onProgress(payload.progress);
+    };
+    ipcRenderer.on("database:progress", listener);
+    return ipcRenderer.invoke("database:run", requestId, request)
+      .finally(() => ipcRenderer.removeListener("database:progress", listener));
+  },
   estimateSourceAlbums: (paths) => ipcRenderer.invoke("sources:estimate-albums", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
   pickFile: (kind) => ipcRenderer.invoke("dialog:file", kind),

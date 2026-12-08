@@ -5707,6 +5707,322 @@ int ApplicationServiceOperations::DeleteCatalog(const CommandLineOptions& option
     return 0;
 }
 
+namespace
+{
+using DatabaseJsonWriter = rapidjson::Writer<rapidjson::StringBuffer>;
+
+void writeJsonString(DatabaseJsonWriter& writer, const char* key, std::string_view value)
+{
+    writer.Key(key);
+    writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
+}
+
+void writeJsonCounts(DatabaseJsonWriter& writer, const char* key, const std::map<std::string, std::uint64_t>& counts)
+{
+    writer.Key(key);
+    writer.StartObject();
+    for (const auto& [name, count] : counts) {
+        writer.Key(name.c_str(), static_cast<rapidjson::SizeType>(name.size()));
+        writer.Uint64(count);
+    }
+    writer.EndObject();
+}
+
+template<typename Body>
+void printDatabaseRecord(const char* type, Body&& body)
+{
+    rapidjson::StringBuffer buffer;
+    DatabaseJsonWriter writer(buffer);
+    writer.StartObject();
+    writeJsonString(writer, "type", type);
+    body(writer);
+    writer.EndObject();
+    std::cout << buffer.GetString() << '\n';
+}
+
+// Whole-database changes must not race any catalog job that could still publish to this database.
+bool databaseHasNoCatalogJobs(const fs::path& databasePath, const AppSettingsJson& settings,
+    const std::vector<CatalogLibraryInfo>& libraries)
+{
+    std::set<std::string> libraryUids;
+    for (const auto& library : libraries) libraryUids.insert(library.libraryUid);
+    for (const auto& configured : settings.MediaDirectoryList) {
+        if (!configured.libraryId.empty()) libraryUids.insert(configured.libraryId);
+    }
+    std::map<std::string, std::string> reservations;
+    for (const auto& uid : libraryUids) {
+        const auto reservation = sha256Text(normalizedCatalogPath(databasePath) + '\n' + uid);
+        if (!reservation) {
+            spdlog::error("Cannot identify catalog reservations for this database.");
+            return false;
+        }
+        reservations.emplace(*reservation, uid);
+    }
+    for (const auto& job : Jobs::ListRecords()) {
+        if (!reservations.contains(job.catalogReservation)) continue;
+        if (job.status == "running" || job.status == "paused" || job.status == "interrupted" ||
+            job.status == "failed" || job.status == "failed-items" || job.status == "stale") {
+            spdlog::error("Cannot change the catalog database while catalog job '{}' is {}. "
+                "Resume or dismiss that job first.", job.id, job.status);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool databaseRequiresBackupPath(const CommandLineOptions& options, const char* operation)
+{
+    if (!options.catalogBackupPath.empty()) return true;
+    spdlog::error("{} requires a database backup path.", operation);
+    return false;
+}
+
+int databaseInfo(const fs::path& databasePath, const AppSettingsJson& settings)
+{
+    CatalogDatabaseInfo info;
+    if (!CatalogDatabase::ReadDatabaseInfo(databasePath, info, settings.CatalogStorageKind)) return 1;
+    printDatabaseRecord("databaseInfo", [&](DatabaseJsonWriter& writer) {
+        writeJsonString(writer, "databasePath", pathToUtf8(databasePath));
+        writer.Key("fileBytes"); writer.Uint64(info.fileBytes);
+        writer.Key("walBytes"); writer.Uint64(info.walBytes);
+        writer.Key("pageSize"); writer.Int64(info.pageSize);
+        writer.Key("pageCount"); writer.Int64(info.pageCount);
+        writer.Key("freelistCount"); writer.Int64(info.freelistCount);
+        writeJsonString(writer, "journalMode", info.journalMode);
+        writeJsonString(writer, "schemaVersion", info.schemaVersion);
+        writeJsonString(writer, "createdUtc", info.createdUtc);
+        writeJsonString(writer, "sqliteVersion", info.sqliteVersion);
+        writer.Key("activeCollections"); writer.Uint64(info.activeLibraries);
+        writer.Key("forgottenCollections"); writer.Uint64(info.forgottenLibraries);
+        writer.Key("runs"); writer.Uint64(info.runs);
+        writer.Key("currentAlbums"); writer.Uint64(info.currentAlbums);
+        writer.Key("currentFiles"); writer.Uint64(info.currentFiles);
+        writer.Key("removedAlbums"); writer.Uint64(info.removedAlbums);
+        writer.Key("removedFiles"); writer.Uint64(info.removedFiles);
+    });
+    return 0;
+}
+
+int databaseStatistics(const CommandLineOptions& options, const fs::path& databasePath,
+    const AppSettingsJson& settings)
+{
+    CatalogStatistics statistics;
+    if (!CatalogDatabase::ReadStatistics(databasePath, options.databaseLibraryIds, statistics,
+            settings.CatalogStorageKind)) return 1;
+    printDatabaseRecord("catalogStatistics", [&](DatabaseJsonWriter& writer) {
+        writer.Key("albums"); writer.Uint64(statistics.albums);
+        writer.Key("files"); writer.Uint64(statistics.files);
+        writer.Key("totalBytes"); writer.Uint64(statistics.totalBytes);
+        writer.Key("totalDurationSeconds"); writer.Double(statistics.totalDurationSeconds);
+        writeJsonCounts(writer, "formats", statistics.formats);
+        writeJsonCounts(writer, "sampleRates", statistics.sampleRates);
+        writeJsonCounts(writer, "bitDepths", statistics.bitDepths);
+        writeJsonCounts(writer, "channels", statistics.channels);
+        writeJsonCounts(writer, "missingTags", statistics.missingTags);
+        writeJsonCounts(writer, "findingSeverities", statistics.findingSeverities);
+        writeJsonCounts(writer, "findingCodes", statistics.findingCodes);
+    });
+    return 0;
+}
+
+int databaseMissingFiles(const CommandLineOptions& options, const fs::path& databasePath,
+    const AppSettingsJson& settings)
+{
+    constexpr std::size_t maximumReportedPaths = 1000;
+    std::vector<CatalogLibraryInfo> libraries;
+    if (!CatalogDatabase::ListLibraries(databasePath, libraries, settings.CatalogStorageKind)) return 1;
+    for (const auto& id : options.databaseLibraryIds) {
+        if (std::ranges::find(libraries, id, &CatalogLibraryInfo::libraryUid) == libraries.end()) {
+            spdlog::error("No saved collection has library ID '{}'.", id);
+            return 1;
+        }
+    }
+    for (const auto& library : libraries) {
+        if (library.lifecycleState != "active") continue;
+        if (!options.databaseLibraryIds.empty() &&
+            std::ranges::find(options.databaseLibraryIds, library.libraryUid) == options.databaseLibraryIds.end()) {
+            continue;
+        }
+        std::vector<CatalogCurrentFile> files;
+        if (!CatalogDatabase::ReadCurrentFiles(databasePath, library.libraryUid, files,
+                settings.CatalogStorageKind)) return 1;
+        std::error_code rootError;
+        const bool rootAvailable = fs::is_directory(library.currentRoot, rootError);
+        std::vector<std::string> missing;
+        std::uint64_t missingCount = 0;
+        RunLogging::PhaseProgress progress("Checking saved file paths", files.size(), "files", "",
+            "database.missingFiles");
+        progress.SetDetail(library.name);
+        if (rootAvailable) {
+            for (const auto& file : files) {
+                std::error_code error;
+                const auto status = fs::symlink_status(library.currentRoot / pathFromUtf8(file.relativePath), error);
+                if (status.type() != fs::file_type::regular) {
+                    ++missingCount;
+                    if (missing.size() < maximumReportedPaths) missing.push_back(file.relativePath);
+                }
+                progress.Advance();
+            }
+        } else {
+            missingCount = files.size();
+        }
+        progress.Finish(true);
+        printDatabaseRecord("missingFiles", [&](DatabaseJsonWriter& writer) {
+            writeJsonString(writer, "libraryId", library.libraryUid);
+            writeJsonString(writer, "name", library.name);
+            writeJsonString(writer, "sourcePath", pathToUtf8(library.currentRoot));
+            writer.Key("rootAvailable"); writer.Bool(rootAvailable);
+            writer.Key("checked"); writer.Uint64(rootAvailable ? files.size() : 0);
+            writer.Key("savedFiles"); writer.Uint64(files.size());
+            writer.Key("missing"); writer.Uint64(missingCount);
+            writer.Key("missingPaths");
+            writer.StartArray();
+            for (const auto& path : missing) writer.String(path.data(), static_cast<rapidjson::SizeType>(path.size()));
+            writer.EndArray();
+            writer.Key("truncated"); writer.Bool(rootAvailable && missingCount > missing.size());
+        });
+    }
+    return 0;
+}
+}
+
+int ApplicationServiceOperations::Database(const CommandLineOptions& options)
+{
+    const auto settings = AppSettingsJson::AppSetting();
+    if (!settings) {
+        spdlog::error("Cannot load settings for database maintenance.");
+        return 1;
+    }
+    const auto databasePath = absoluteDisplayPath(sharedCatalogDatabasePath(*settings));
+    const auto& command = options.databaseCommand;
+    if (command == "info") return databaseInfo(databasePath, *settings);
+    if (command == "statistics") return databaseStatistics(options, databasePath, *settings);
+    if (command == "missingFiles") return databaseMissingFiles(options, databasePath, *settings);
+    if (command == "check") {
+        if (!CatalogDatabase::Validate(databasePath, settings->CatalogStorageKind)) return 1;
+        printDatabaseRecord("databaseCheck", [&](DatabaseJsonWriter& writer) {
+            writer.Key("ok"); writer.Bool(true);
+        });
+        return 0;
+    }
+
+    std::vector<CatalogLibraryInfo> libraries;
+    if (!CatalogDatabase::ListLibraries(databasePath, libraries, settings->CatalogStorageKind)) return 1;
+    const auto backupPath = options.catalogBackupPath.empty()
+        ? fs::path{} : absoluteDisplayPath(pathFromUtf8(options.catalogBackupPath));
+    const auto takeBackup = [&](const char* operation) {
+        return databaseRequiresBackupPath(options, operation) &&
+            backupPathIsSafe(backupPath, databasePath, settings, libraries) &&
+            CatalogDatabase::Backup(databasePath, backupPath, settings->CatalogStorageKind);
+    };
+
+    if (command == "backup") {
+        if (!takeBackup("Backup")) return 1;
+        printDatabaseRecord("databaseBackup", [&](DatabaseJsonWriter& writer) {
+            writeJsonString(writer, "backupPath", pathToUtf8(backupPath));
+        });
+        return 0;
+    }
+    if (command == "optimize") {
+        if (!databaseHasNoCatalogJobs(databasePath, *settings, libraries)) return 1;
+        CatalogDatabaseInfo before;
+        CatalogDatabaseInfo after;
+        if (!CatalogDatabase::ReadDatabaseInfo(databasePath, before, settings->CatalogStorageKind) ||
+            !CatalogDatabase::Optimize(databasePath, settings->CatalogStorageKind) ||
+            !CatalogDatabase::ReadDatabaseInfo(databasePath, after, settings->CatalogStorageKind)) return 1;
+        printDatabaseRecord("databaseOptimized", [&](DatabaseJsonWriter& writer) {
+            writer.Key("bytesBefore"); writer.Uint64(before.fileBytes + before.walBytes);
+            writer.Key("bytesAfter"); writer.Uint64(after.fileBytes + after.walBytes);
+        });
+        return 0;
+    }
+    if (command == "restore") {
+        if (options.databaseRestorePath.empty()) {
+            spdlog::error("Restore requires the backup file to restore from.");
+            return 1;
+        }
+        const auto candidate = absoluteDisplayPath(pathFromUtf8(options.databaseRestorePath));
+        std::error_code error;
+        if (!fs::is_regular_file(candidate, error)) {
+            spdlog::error("The selected backup file does not exist.");
+            return 1;
+        }
+        if (!backupPathIsSafe(candidate, databasePath, settings, libraries) ||
+            !databaseHasNoCatalogJobs(databasePath, *settings, libraries) ||
+            !takeBackup("Restore")) return 1;
+        if (!CatalogDatabase::RestoreFromBackup(databasePath, candidate, settings->CatalogStorageKind)) {
+            spdlog::error("The live database was not replaced. Safety backup: {}", pathToUtf8(backupPath));
+            return 1;
+        }
+        printDatabaseRecord("databaseRestored", [&](DatabaseJsonWriter& writer) {
+            writeJsonString(writer, "restoredFrom", pathToUtf8(candidate));
+            writeJsonString(writer, "backupPath", pathToUtf8(backupPath));
+        });
+        return 0;
+    }
+
+    if (command != "relocate" && command != "prune") {
+        spdlog::error("Unknown database command '{}'.", command);
+        return 1;
+    }
+    fs::path maintenanceDatabase;
+    std::shared_ptr<AppSettingsJson> maintenanceSettings;
+    CatalogLibraryInfo library;
+    if (!findCatalogForMaintenance(options, maintenanceDatabase, maintenanceSettings, library)) return 1;
+    if (library.lifecycleState != "active") {
+        spdlog::error("Restore '{}' to matching before maintaining it.", library.name);
+        return 1;
+    }
+
+    if (command == "prune") {
+        if (!options.preview && !takeBackup("Pruning")) return 1;
+        CatalogPruneSummary summary;
+        if (!CatalogDatabase::PruneLibrary(databasePath, library, options.preview, summary,
+                settings->CatalogStorageKind)) return 1;
+        printDatabaseRecord("catalogPrune", [&](DatabaseJsonWriter& writer) {
+            writeJsonString(writer, "libraryId", library.libraryUid);
+            writer.Key("preview"); writer.Bool(options.preview);
+            writer.Key("files"); writer.Uint64(summary.files);
+            writer.Key("albums"); writer.Uint64(summary.albums);
+            writer.Key("runs"); writer.Uint64(summary.runs);
+            writer.Key("generation"); writer.Uint64(summary.generation);
+            if (!options.preview) writeJsonString(writer, "backupPath", pathToUtf8(backupPath));
+        });
+        return 0;
+    }
+
+    if (options.databaseNewRoot.empty()) {
+        spdlog::error("Relocation requires the collection's new folder.");
+        return 1;
+    }
+    const auto newRoot = absoluteDisplayPath(pathFromUtf8(options.databaseNewRoot));
+    std::error_code rootError;
+    const auto newKey = fs::weakly_canonical(newRoot, rootError);
+    if (rootError) {
+        spdlog::error("Cannot resolve the new collection folder.");
+        return 1;
+    }
+    for (const auto& other : settings->MediaDirectoryList) {
+        if (other.libraryId == library.libraryUid || other.mediaPath.empty()) continue;
+        const auto otherKey = fs::weakly_canonical(pathFromUtf8(other.mediaPath));
+        if (isSameOrChildPath(newKey, otherKey) || isSameOrChildPath(otherKey, newKey)) {
+            spdlog::error("The new folder overlaps configured collection '{}'.", other.mediaPath);
+            return 1;
+        }
+    }
+    if (!CatalogDatabase::RelinkLibrary(databasePath, library, newRoot, settings->CatalogStorageKind)) return 1;
+    std::vector<CatalogLibraryInfo> updated;
+    if (!CatalogDatabase::ListLibraries(databasePath, updated, settings->CatalogStorageKind)) return 1;
+    const auto relocated = std::ranges::find(updated, library.libraryUid, &CatalogLibraryInfo::libraryUid);
+    printDatabaseRecord("catalogRelocated", [&](DatabaseJsonWriter& writer) {
+        writeJsonString(writer, "libraryId", library.libraryUid);
+        writeJsonString(writer, "previousPath", pathToUtf8(library.currentRoot));
+        writeJsonString(writer, "sourcePath", pathToUtf8(relocated == updated.end() ? newRoot : relocated->currentRoot));
+        writer.Key("generation"); writer.Uint64(relocated == updated.end() ? library.generation : relocated->generation);
+    });
+    return 0;
+}
+
 int ApplicationServiceOperations::ExportCatalogCsv(
     const CommandLineOptions& options, const fs::path& outputRoot)
 {
@@ -7508,6 +7824,7 @@ const char* workerOperationName(CommandAction action)
     case CommandAction::ListCatalogs: return "listCatalogs";
     case CommandAction::ForgetCatalog: return "forgetCatalog";
     case CommandAction::DeleteCatalog: return "deleteCatalog";
+    case CommandAction::Database: return "database";
     case CommandAction::ExportCatalogCsv: return "exportCatalogCsv";
     case CommandAction::InitializeDefaultConfig: return "initialize default config";
     case CommandAction::ReadConfiguration: return "read configuration";

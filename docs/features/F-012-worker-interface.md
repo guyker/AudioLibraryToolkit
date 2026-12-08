@@ -17,6 +17,10 @@ from Settings and the root conflicts that explain blocked overlapping registrati
 collection from matching while retaining its rows and root reservation. `deleteCatalog` removes its rows only after a
 validated backup of the shared SQLite database and a generation-checked transaction. Both operations preserve source
 files and external exports; clients negotiate `catalogs.maintenance.v1`.
+Database operations (`databaseInfo`, `checkDatabase`, `backupDatabase`, `catalogStatistics`, `missingFiles`,
+`optimizeDatabase`, `relocateCatalog`, `pruneCatalog`, `restoreDatabase`) report health, contents and missing
+saved files, and maintain the shared SQLite database without touching source audio. Destructive operations require
+a validated backup first; clients negotiate `database.maintenance.v1`.
 `duplicates` accepts ready library IDs for SQLite matching; optional JSON exports are not inputs.
 Catalog `groupOverrides` can opt in or out of raw tags, validation findings, integrity decoding and signal analysis
 for one run. `ready.features` advertises `catalog.group-overrides.v1`; clients relying on the field must check it
@@ -92,6 +96,9 @@ without deleting them (F-001, F-003).
       request-local estimates/counts and unchanged source bytes/timestamps.
 - [x] Generated-fixture worker coverage verifies saved/forgotten inventory, generation-checked forget/delete,
       validated backup before deletion, retained-root overlap diagnostics and source-file preservation.
+- [x] Generated-fixture worker coverage (`test_worker_database_maintenance_operations`) verifies database info,
+      check, statistics, missing files, backup, optimize, relocation, prune preview/backup-gated run and restore,
+      and that source files are unchanged.
 - [ ] Resumed conversion, scan and repair progress uses the original operation's stage weights and advances before
       success.
 

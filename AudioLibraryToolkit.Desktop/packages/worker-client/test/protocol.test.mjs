@@ -9,9 +9,23 @@ import {
   WorkerRunControl,
   WORKER_PROTOCOL_VERSION,
   parseCatalogInventory,
+  parseDatabaseRecords,
   parseUnfinishedWork,
   parseWorkerEvent,
 } from "../dist/index.js";
+
+test("parses database records and ignores unknown or malformed lines", () => {
+  const records = parseDatabaseRecords([
+    "progress text",
+    JSON.stringify({ type: "databaseOptimized", bytesBefore: 10, bytesAfter: 4 }),
+    JSON.stringify({ type: "somethingElse", value: 1 }),
+    JSON.stringify({ type: "missingFiles", libraryId: "a", missingPaths: ["x.flac", 3] }),
+    JSON.stringify({ type: "missingFiles", libraryId: "b", missingPaths: ["y.flac"], missing: 1 }),
+    "{not json",
+  ].join("\r\n"));
+  assert.deepEqual(records.map((record) => record.type), ["databaseOptimized", "missingFiles"]);
+  assert.equal(records[1].libraryId, "b");
+});
 
 test("parses job, pause-request and paused completion events", () => {
   const parse = (value) => parseWorkerEvent(JSON.stringify({ protocolVersion: 1, requestId: "x", ...value }));
@@ -302,6 +316,9 @@ test("does not send catalog operations or repair filters without their advertise
     { operation: "repair", parameters: {
       inputPath: "generated-fixture", catalogLibraryId: "library", catalogFindingCodes: ["MISSING_TITLE"],
     }, feature: "repair.catalog-findings.v1" },
+    { operation: "pruneCatalog", parameters: { libraryId: "library", generation: "1" }, mode: "preview",
+      feature: "database.maintenance.v1" },
+    { operation: "databaseInfo", parameters: {}, feature: "database.maintenance.v1" },
   ]) {
     let requestText = "";
     const spawnWorker = () => {

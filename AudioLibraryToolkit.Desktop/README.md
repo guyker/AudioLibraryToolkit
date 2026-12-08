@@ -50,8 +50,12 @@ raw tags, findings, integrity decoding or signal measurements per run; identity,
 tags and structure remain required. These records are saved to the catalog database; **Catalog JSON files** are an
 optional additional export. Original FLAC metadata archives are separate. JSON and byte-exact native FLAC metadata
 are optional exports, not prerequisites.
-Choose **Manage saved collections…** from Catalog library to find database entries that are no longer in Settings,
-including forgotten entries and saved-root overlaps. Removing a source in Settings only removes its default selection;
+Open the **Database** panel (Data › Database, or the "Database" button on Catalog library) for every database action.
+**Overview** shows database facts, statistics and items needing attention, and can check integrity or create a
+backup. **Collections** finds database entries that are no longer in Settings, including forgotten entries and
+saved-root overlaps, and per collection can list missing files, change the source folder after a move, prune removed
+history (preview first, backup required) or start a rescan. **Maintenance** optimizes the database or restores a
+backup (the current database is backed up first). Removing a source in Settings only removes its default selection;
 it does not delete catalog records. **Forget** excludes saved records from duplicate matching but keeps the root
 reserved. **Delete saved data** requires a SQLite backup and permanently removes only database rows after the backend
 validates the backup. Source files and external exports are never changed by these actions.
@@ -93,7 +97,7 @@ side by side before selecting an edition.
 Recursive reports include nested CD/bonus tracks and SHA-256 differences for external artwork and companions.
 **Find track duplicates** compares stored whole-file and verified decoded-audio hashes across selected ready catalogs.
 It does not reopen or decode source audio and writes a separate JSON report; the report path is editable and existing
-files are never overwritten. From **Catalog library**, choose **Export saved catalog…** to preview committed records
+files are never overwritten. In the **Database** panel, use the **Export** tab to preview committed records
 and their available extraction groups, then export selected data as CSV tables or JSON. Optional audio-format and
 finding-code filters use saved catalog values only; source audio is not reopened. Existing export files are never
 overwritten.

@@ -23,7 +23,7 @@ is not authorized.
 Menu and `catalog` runs reject publication if another operation changed the library generation during the
 current extraction attempt. A different library ID cannot register an overlapping source root.
 
-The Catalog library page's **Manage saved collections** view lists committed and forgotten database entries
+The Desktop **Database** panel's Collections tab lists committed and forgotten database entries
 independently of the current Settings list, including their source root, saved row counts, generation, last complete
 scan and overlaps with configured or saved roots. Removing a source from Settings only removes its default selection;
 it does not alter source files or catalog rows. **Forget** excludes a collection from matching but retains its saved
@@ -33,6 +33,12 @@ exports. Both actions are generation-bound; a stale selection or a catalog job w
 reservation is rejected. Overlap failures
 identify both the selected and retained collection and explain that disabled/removed Settings entries do not release
 the saved root.
+
+Worker database maintenance (`database.maintenance.v1`) reports database facts, integrity, content statistics and
+saved files missing from disk; creates validated backups; optimizes the file; repoints a moved collection to its new
+root without losing history; prunes removed-row history after a preview and a validated backup; and restores a
+validated backup after first backing up the live database. Relocation and pruning are generation-bound; mutating
+operations are refused while a catalog job holds a reservation. See `docs/api/worker-protocol-v1.md`.
 
 Menu option 2 ("Catalog library") previews all selected libraries and uses the same SQLite-first operation as CLI/worker
 `catalog`, with optional JSON and FLAC archive exports. Menu option 3 reads committed rows by
@@ -72,6 +78,10 @@ documented in the manifest. Unavailable optional groups are reported in preview 
   `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::DeleteCatalog`,
   `catalog/CatalogDatabase.cpp#CatalogDatabase::ForgetLibrary`,
   `catalog/CatalogDatabase.cpp#CatalogDatabase::DeleteLibrary`
+- Worker database maintenance → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::Database`,
+  `catalog/CatalogDatabase.cpp#CatalogDatabase::ReadDatabaseInfo`, `catalog/CatalogDatabase.cpp#CatalogDatabase::Validate`,
+  `catalog/CatalogDatabase.cpp#CatalogDatabase::Optimize`, `catalog/CatalogDatabase.cpp#CatalogDatabase::RelinkLibrary`,
+  `catalog/CatalogDatabase.cpp#CatalogDatabase::PruneLibrary`, `catalog/CatalogDatabase.cpp#CatalogDatabase::RestoreFromBackup`
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Shared SQLite catalog; Output-directory anchoring; Files and schemas
@@ -101,6 +111,9 @@ documented in the manifest. Unavailable optional groups are reported in preview 
       files or external exports.
 - [x] Catalog preflight explains the names and roots of both collections when a selected root overlaps a retained
       saved catalog, including when that catalog is disabled or absent from Settings.
+- [x] Database maintenance prunes only removed history after a backup, relocates a moved root without losing rows,
+      and restores a validated backup after a safety backup; source files remain unchanged.
+- [x] Relocation to a root overlapping another registered or configured collection is rejected without changes.
 - [ ] A complete run soft-removes files and albums absent from the successful catalog run.
 - [ ] Removals below or exactly at both thresholds publish without extra authorization; over-threshold publication is refused without it and leaves rows/run history unchanged.
 - [ ] CLI/worker mass removal fails closed without explicit authorization; an unreachable source cannot reconcile, even with authorization.

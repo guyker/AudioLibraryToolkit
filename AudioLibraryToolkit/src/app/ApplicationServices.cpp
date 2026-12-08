@@ -442,7 +442,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
 
         if (options.action != CommandAction::Duplicates && options.action != CommandAction::TrackDuplicates &&
             options.action != CommandAction::ListCatalogs && options.action != CommandAction::ForgetCatalog &&
-            options.action != CommandAction::DeleteCatalog &&
+            options.action != CommandAction::DeleteCatalog && options.action != CommandAction::Database &&
             !options.outputDirectorySpecified &&
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
                 [](unsigned char ch) { return std::isspace(ch) != 0; }))) {
@@ -697,6 +697,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
 
         case CommandAction::DeleteCatalog:
             return ApplicationServiceOperations::DeleteCatalog(options);
+        case CommandAction::Database:
+            return ApplicationServiceOperations::Database(options);
 
         case CommandAction::ExportCatalogCsv:
             return ApplicationServiceOperations::ExportCatalogCsv(options, outputRoot);

@@ -148,6 +148,17 @@ bool parseTagIssueResolutions(const rapidjson::Value& params, ConversionOptions&
     return true;
 }
 
+std::string databaseCommandFor(const std::string& operation)
+{
+    static const std::map<std::string, std::string> commands{
+        {"databaseInfo", "info"}, {"checkDatabase", "check"}, {"backupDatabase", "backup"},
+        {"catalogStatistics", "statistics"}, {"missingFiles", "missingFiles"},
+        {"optimizeDatabase", "optimize"}, {"relocateCatalog", "relocate"}, {"pruneCatalog", "prune"},
+        {"restoreDatabase", "restore"} };
+    const auto found = commands.find(operation);
+    return found == commands.end() ? std::string{} : found->second;
+}
+
 bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
     std::string& error)
 {
@@ -239,6 +250,36 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             !getString(params, "generation", options.catalogMaintenanceGeneration, true, error)) return false;
         if (operation == "deleteCatalog" &&
             !getString(params, "backupPath", options.catalogBackupPath, true, error)) return false;
+    }
+    else if (const auto databaseCommand = databaseCommandFor(operation); !databaseCommand.empty()) {
+        options.action = CommandAction::Database;
+        options.databaseCommand = databaseCommand;
+        if (databaseCommand == "relocate" || databaseCommand == "prune") {
+            if (!getString(params, "libraryId", options.catalogMaintenanceLibraryId, true, error) ||
+                !getString(params, "generation", options.catalogMaintenanceGeneration, true, error)) return false;
+        }
+        if (databaseCommand == "relocate" &&
+            !getString(params, "newRoot", options.databaseNewRoot, true, error)) return false;
+        if ((databaseCommand == "backup" || databaseCommand == "restore") &&
+            !getString(params, "backupPath", options.catalogBackupPath, true, error)) return false;
+        if (databaseCommand == "prune" &&
+            !getString(params, "backupPath", options.catalogBackupPath, false, error)) return false;
+        if (databaseCommand == "restore" &&
+            !getString(params, "restorePath", options.databaseRestorePath, true, error)) return false;
+        if ((databaseCommand == "statistics" || databaseCommand == "missingFiles") &&
+            params.HasMember("libraryIds")) {
+            if (!params["libraryIds"].IsArray()) {
+                error = "libraryIds must be an array.";
+                return false;
+            }
+            for (const auto& id : params["libraryIds"].GetArray()) {
+                if (!id.IsString() || id.GetStringLength() == 0) {
+                    error = "libraryIds must contain only non-empty strings.";
+                    return false;
+                }
+                options.databaseLibraryIds.emplace_back(id.GetString(), id.GetStringLength());
+            }
+        }
     }
     else if (operation == "exportCatalogCsv") {
         options.action = CommandAction::ExportCatalogCsv;
@@ -676,7 +717,9 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.StartArray();
         for (const auto* capability : std::array{
                 "convert", "catalog", "duplicates", "trackDuplicates", "listCatalogs", "forgetCatalog",
-                "deleteCatalog", "exportCatalogCsv", "repair", "initializeConfig",
+                "deleteCatalog", "exportCatalogCsv", "databaseInfo", "checkDatabase", "backupDatabase",
+                "catalogStatistics", "missingFiles", "optimizeDatabase", "relocateCatalog", "pruneCatalog",
+                "restoreDatabase", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
                 "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
                 "listUnfinishedWork", "resume", "dismissUnfinishedWork", "retryFailedItems" }) {
@@ -692,6 +735,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("catalogs.maintenance.v1");
         writer.String("catalog.csv-export.v1");
         writer.String("catalog.export-options.v1");
+        writer.String("database.maintenance.v1");
         writer.String("duplicates.tracks.v1");
         writer.String("repair.catalog-findings.v1");
         writer.String("catalog.group-overrides.v1");
@@ -805,8 +849,15 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         options.preview = type == "preview";
         if (options.preview && options.action != CommandAction::Convert &&
             options.action != CommandAction::Repair &&
-            options.action != CommandAction::ExportCatalogCsv) {
-            emitError(requestId, "Preview is supported only for convert, repair and catalog export operations.");
+            options.action != CommandAction::ExportCatalogCsv &&
+            !(options.action == CommandAction::Database && options.databaseCommand == "prune")) {
+            emitError(requestId,
+                "Preview is supported only for convert, repair, catalog export and prune operations.");
+            continue;
+        }
+        if (!options.preview && options.action == CommandAction::Database &&
+            options.databaseCommand == "prune" && options.catalogBackupPath.empty()) {
+            emitError(requestId, "backupPath is required to prune saved history.");
             continue;
         }
 

@@ -15,6 +15,25 @@ function installBridge(report, profiles) {
   window.groupRequests = [];
   window.forgetRequests = [];
   window.deleteRequests = [];
+  window.databaseRequests = [];
+  window.databaseResponses = {
+    databaseInfo: () => [{ type: "databaseInfo", databasePath: "out\\catalog-v2.sqlite", fileBytes: 4194304,
+      walBytes: 0, pageSize: 4096, pageCount: 1024, freelistCount: 256, journalMode: "wal", schemaVersion: "2",
+      createdUtc: "2026-01-01T00:00:00Z", sqliteVersion: "3.46.0", activeCollections: 1, forgottenCollections: 1,
+      runs: 3, currentAlbums: 12000, currentFiles: 100000, removedAlbums: 2, removedFiles: 9 }],
+    catalogStatistics: () => [{ type: "catalogStatistics", albums: 12000, files: 100000, totalBytes: 2e12,
+      totalDurationSeconds: 3.6e7, formats: { flac: 90000, mp3: 10000 }, sampleRates: { 44100: 80000 },
+      bitDepths: { 16: 70000 }, channels: { 2: 100000 }, missingTags: { title: 3 },
+      findingSeverities: { warning: 4 }, findingCodes: { MISSING_TITLE: 3 } }],
+    missingFiles: (request) => [{ type: "missingFiles", libraryId: request.libraryIds[0], name: "Ready collection",
+      sourcePath: "source", rootAvailable: true, checked: 100000, savedFiles: 100000, missing: 2,
+      missingPaths: ["source\\gone-1.flac", "source\\gone-2.flac"], truncated: false }],
+    pruneCatalog: (request) => [{ type: "catalogPrune", libraryId: request.libraryId, preview: request.preview === true,
+      files: 9, albums: 2, runs: 1, generation: 4, ...(request.preview ? {} : { backupPath: "backup.sqlite" }) }],
+    relocateCatalog: (request) => [{ type: "catalogRelocated", libraryId: request.libraryId, previousPath: "source",
+      sourcePath: "moved-source", generation: 5 }],
+    optimizeDatabase: () => [{ type: "databaseOptimized", bytesBefore: 4194304, bytesAfter: 2097152 }],
+  };
   window.holdGroups = false;
   window.openedFolders = [];
   window.resultReport = report;
@@ -44,6 +63,10 @@ function installBridge(report, profiles) {
     deleteCatalogCollection: async (libraryId, generation, name) => {
       window.deleteRequests.push({ libraryId, generation, name });
       return "Saved catalog data removed after backup.";
+    },
+    runDatabaseAction: async (_id, request) => {
+      window.databaseRequests.push(request);
+      return { records: window.databaseResponses[request.action]?.(request) ?? [] };
     },
     estimateSourceAlbums: async () => [],
     getLogs: async () => ({ revision: 0, text: "" }),
@@ -418,14 +441,89 @@ async function exercise() {
   await until(() => document.querySelector(".run-chip")?.textContent.includes("Complete"),
     "track-duplicate completion");
 
+  let inventoryCount = window.inventoryRequests.length;
+  const resolveInventory = async (value, message) => {
+    await until(() => window.inventoryRequests.length > inventoryCount, message);
+    inventoryCount = window.inventoryRequests.length;
+    window.inventoryRequests.at(-1).resolve(value);
+    await settle();
+  };
+  const tab = (label) => [...document.querySelectorAll('.database-tabs [role="tab"]')]
+    .find((item) => item.textContent.trim() === label);
+  const pageText = () => document.querySelector(".workbench").textContent;
+
   button("Catalog library").click();
-  await until(() => button("Export saved catalog…"), "catalog export action");
-  button("Export saved catalog…").click();
-  await until(() => window.inventoryRequests.length === 12, "CSV export inventory");
-  window.inventoryRequests[11].resolve({ supported: true, collections: [ready] });
-  await until(() => checks().length === 1 && !checks()[0].disabled, "CSV export collection");
-  checks()[0].click();
+  const databaseLink = () => [...document.querySelectorAll(".page-head button")]
+    .find((item) => /^(Open Database|Database · )/.test(item.textContent.trim()));
+  await until(databaseLink, "Database link on Catalog library");
+  check(!button("Manage saved collections…") && !button("Export saved catalog…"),
+    "Catalog library no longer hosts database actions");
+  databaseLink().click();
+  const savedCollection = { ...ready, conflicts: [{
+    libraryId: "catalog-retired", name: "Retired collection", sourcePath: "source\\old", enabled: false,
+  }] };
+  const forgottenCollection = { ...ready, name: "Retired collection", libraryId: "catalog-retired",
+    sourcePath: "source\\old", status: "forgotten", lifecycleState: "forgotten",
+    configuredState: "not-configured", generation: 7, contentKey: "content-retired:7",
+    reason: "Excluded from matching; saved catalog records remain.", conflicts: [] };
+  const managerInventory = [savedCollection, forgottenCollection];
+  const managerResult = { supported: true, maintenanceSupported: true, databaseSupported: true,
+    collections: managerInventory };
+  await resolveInventory(managerResult, "saved collection inventory");
+  await until(() => document.querySelectorAll(".catalog-manager-card").length === 2, "saved collection cards");
+  check(document.querySelector(".page-head h1").textContent === "Database" &&
+    tab("Collections")?.getAttribute("aria-selected") === "true" &&
+    document.querySelector(".nav-item.selected")?.textContent.includes("Database"),
+    "Database link opens the Collections tab with the Database rail item selected");
+  check(document.querySelector(".catalog-manager-panel").textContent.includes("Retired collection") &&
+    document.querySelector(".catalog-manager-conflicts")?.textContent.includes("source\\old") &&
+    [...document.querySelectorAll(".catalog-manager-card")][1].textContent.includes("Excluded from matching"),
+    "Manager displays saved-root conflicts and forgotten, unconfigured collections");
+  check(document.querySelectorAll(".collection-database-actions").length === 1,
+    "Per-collection database actions appear only for non-forgotten saved collections");
+
+  button("Find missing files").click();
+  await until(() => pageText().includes("2 of 100,000 saved tracks are missing"), "missing-file result");
+  check(window.databaseRequests.at(-1).action === "missingFiles" &&
+    window.databaseRequests.at(-1).libraryIds[0] === ready.libraryId &&
+    pageText().includes("source\\gone-2.flac"), "Missing-file check targets the collection and lists paths");
+
+  button("Prune history…").click();
+  await until(() => button("Back up and prune…"), "prune preview");
+  check(window.databaseRequests.at(-1).action === "pruneCatalog" && window.databaseRequests.at(-1).preview === true &&
+    pageText().includes("9 removed tracks"), "Prune previews before any change");
+  button("Back up and prune…").click();
+  await until(() => pageText().includes("Pruned 9 tracks"), "prune result");
+  const pruneRun = window.databaseRequests.at(-1);
+  check(pruneRun.action === "pruneCatalog" && !pruneRun.preview && pruneRun.generation === "4",
+    "Prune applies with the previewed generation");
+  await resolveInventory(managerResult, "refresh after prune");
+
+  button("Change source folder…").click();
+  await until(() => pageText().includes("Moved to moved-source"), "relocate result");
+  check(window.databaseRequests.at(-1).action === "relocateCatalog" &&
+    window.databaseRequests.at(-1).libraryId === ready.libraryId, "Relocate targets the selected collection");
+  await resolveInventory(managerResult, "refresh after relocate");
+
+  tab("Overview").click();
+  await resolveInventory(managerResult, "overview inventory");
+  await until(() => pageText().includes("Library statistics"), "database overview");
+  check(pageText().includes("out\\catalog-v2.sqlite") && pageText().includes("Needs attention") &&
+    pageText().includes("flac"), "Overview shows database facts, attention items and statistics");
+
+  tab("Maintenance").click();
+  await until(() => button("Optimize…"), "maintenance tab");
+  button("Optimize…").click();
+  await until(() => pageText().includes("Optimized: 4.0 MB → 2.0 MB"), "optimize result");
+
+  tab("Export").click();
+  await until(() => window.inventoryRequests.length > inventoryCount || checks().length > 0, "export inventory");
+  if (window.inventoryRequests.length > inventoryCount)
+    await resolveInventory({ supported: true, databaseSupported: true, collections: [ready] }, "export inventory");
+  await until(() => checks().length >= 1 && !checks()[0].disabled, "CSV export collection");
+  if (!checks()[0].checked) checks()[0].click();
   await settle();
+  check(!document.querySelector(".form-actions .primary-button").disabled, "Export is ready to preview");
   document.querySelector(".form-actions .primary-button").click();
   await until(() => window.operationRequests.length === operationRequestOffset + 2, "CSV export preview request");
   const exportPreviewRequest = window.operationRequests[operationRequestOffset + 1];
@@ -454,32 +552,16 @@ async function exercise() {
   await until(() => document.querySelector(".run-chip")?.textContent.includes("Complete"),
     "CSV export completion");
 
-  button("Back to Catalog library").click();
-  await until(() => button("Manage saved collections…"), "saved collection manager action");
-  button("Manage saved collections…").click();
-  await until(() => window.inventoryRequests.length === 13, "saved collection inventory");
-  const savedCollection = { ...ready, conflicts: [{
-    libraryId: "catalog-retired", name: "Retired collection", sourcePath: "source\\old", enabled: false,
-  }] };
-  const forgottenCollection = { ...ready, name: "Retired collection", libraryId: "catalog-retired",
-    sourcePath: "source\\old", status: "forgotten", lifecycleState: "forgotten",
-    configuredState: "not-configured", generation: 7, contentKey: "content-retired:7",
-    reason: "Excluded from matching; saved catalog records remain.", conflicts: [] };
-  const managerInventory = [savedCollection, forgottenCollection];
-  window.inventoryRequests[12].resolve({ supported: true, maintenanceSupported: true,
-    collections: managerInventory });
-  await until(() => document.querySelectorAll(".catalog-manager-card").length === 2, "saved collection cards");
-  check(document.querySelector(".catalog-manager-panel").textContent.includes("Retired collection") &&
-    document.querySelector(".catalog-manager-conflicts")?.textContent.includes("source\\old") &&
-    [...document.querySelectorAll(".catalog-manager-card")][1].textContent.includes("Excluded from matching"),
-    "Manager displays saved-root conflicts and forgotten, unconfigured collections");
+  tab("Collections").click();
+  await resolveInventory(managerResult, "collections inventory");
+  await until(() => document.querySelectorAll(".catalog-manager-card").length === 2, "saved collection cards again");
   document.querySelector(".catalog-manager-card").querySelector("button").click();
   await until(() => window.forgetRequests.length === 1, "forget saved collection");
   check(window.forgetRequests[0].libraryId === ready.libraryId && window.forgetRequests[0].generation === "4",
     "Forget uses the selected stable ID and generation");
-  await until(() => window.inventoryRequests.length === 14, "refresh after forget");
-  window.inventoryRequests[13].resolve({ supported: true, maintenanceSupported: true,
-    collections: managerInventory.map((item) => ({ ...item, status: "forgotten", lifecycleState: "forgotten" })) });
+  await resolveInventory({ supported: true, maintenanceSupported: true, databaseSupported: true,
+    collections: managerInventory.map((item) => ({ ...item, status: "forgotten", lifecycleState: "forgotten" })) },
+    "refresh after forget");
   await until(() => document.querySelectorAll(".catalog-manager-card").length === 2 &&
     document.querySelector('.catalog-manager-panel [role="status"]')?.textContent.includes("excluded"),
     "forgotten inventory refreshed");
@@ -488,14 +570,12 @@ async function exercise() {
   check(window.deleteRequests[0].libraryId === ready.libraryId &&
     window.deleteRequests[0].generation === "4" && window.deleteRequests[0].name === ready.name,
     "Delete sends the selected stable ID, generation and display name");
-  await until(() => window.inventoryRequests.length === 15, "refresh after delete");
-  window.inventoryRequests[14].resolve({ supported: true, maintenanceSupported: true, collections: [] });
+  await resolveInventory({ supported: true, maintenanceSupported: true, collections: [] }, "refresh after delete");
   await until(() => document.querySelector(".catalog-manager-panel").textContent.includes("No configured or saved"),
     "empty manager after deletion");
 
   button("Repair metadata").click();
-  await until(() => window.inventoryRequests.length === 16, "repair inventory");
-  window.inventoryRequests[15].resolve({ supported: true, collections: [ready] });
+  await resolveInventory({ supported: true, collections: [ready] }, "repair inventory");
   const repairInput = document.querySelector('input[placeholder="Path to the audio library"]');
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(repairInput, ready.sourcePath);
   repairInput.dispatchEvent(new Event("input", { bubbles: true }));

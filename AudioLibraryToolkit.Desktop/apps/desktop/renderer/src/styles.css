@@ -71,6 +71,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, pre:focus-visib
 .glyph-trackDuplicates::before { left: 2px; }.glyph-trackDuplicates::after { right: 2px; }
 .glyph-exportCatalogCsv::after { content: ""; position: absolute; width: 7px; height: 5px; left: 3px; top: 4px; border-bottom: 1px solid currentColor; border-left: 1px solid currentColor; border-right: 1px solid currentColor; }
 .glyph-databaseImport { border-radius: 50% / 25%; }
+.glyph-database { border-radius: 50% / 25%; }
+.glyph-database::after { content: ""; position: absolute; left: 0; right: 0; top: 5px; border-top: 1px solid currentColor; border-radius: 50%; height: 3px; }
+.rail nav + .rail-caption { margin-top: 18px; }
 .glyph-repair::after { content: ""; position: absolute; width: 5px; height: 1px; background: currentColor; transform: rotate(-45deg); left: 5px; top: 6px; }
 .rail-bottom { margin-top: auto; }
 .backend-state { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 11px; }
@@ -455,6 +458,23 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .catalog-manager-facts dd { margin: 0; font-size: 12px; }
 .catalog-manager-conflicts { margin: 0; color: #e6b77c; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .catalog-manager-actions .danger-text { border-color: rgba(203, 107, 88, .42); }
+.database-tabs { max-width: 1120px; margin-bottom: 18px; }
+.database-panel { display: grid; gap: 16px; max-width: 1120px; }
+.database-summary, .database-statistics { display: grid; gap: 14px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--pine); }
+.database-summary code { overflow-wrap: anywhere; font-size: 12px; }
+.database-attention { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 14px; border: 1px solid rgba(209, 163, 63, .38); border-radius: 8px; color: #e6b77c; font-size: 12px; }
+.database-distributions { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px 20px; }
+.database-distribution h4 { margin: 0 0 6px; color: var(--muted); font-size: 11px; font-weight: 500; }
+.database-distribution dl { display: grid; gap: 3px; margin: 0; }
+.database-distribution dl div { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.database-distribution dd { margin: 0; font-variant-numeric: tabular-nums; }
+.database-distribution dt { overflow-wrap: anywhere; }
+.database-maintenance-list { display: grid; gap: 10px; }
+.collection-database-actions { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.database-result { display: grid; gap: 8px; font-size: 12px; }
+.database-result p { margin: 0; }
+.database-path-list { max-height: 180px; overflow: auto; margin: 0; padding-left: 18px; font-size: 11px; }
+.database-path-list code { overflow-wrap: anywhere; }
 .library-row { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; min-width: 0; margin: 0; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); }
 .library-row .field { margin: 0; gap: 6px; }
 .library-name { flex: 1 1 9rem; }

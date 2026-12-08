@@ -338,6 +338,16 @@ def main():
              "parameters": {"inputPath": str(input_dir), "outputDirectory": str(root / "output"),
                             "configPath": str(config), "update": True,
                             "unverifiedOutputPolicy": "ignore"}},
+            {"protocolVersion": 1, "requestId": "relocate-no-root", "type": "run",
+             "operation": "relocateCatalog", "parameters": {"libraryId": "id", "generation": "1"}},
+            {"protocolVersion": 1, "requestId": "restore-no-backup", "type": "run",
+             "operation": "restoreDatabase", "parameters": {"restorePath": "old.sqlite"}},
+            {"protocolVersion": 1, "requestId": "prune-run-no-backup", "type": "run",
+             "operation": "pruneCatalog", "parameters": {"libraryId": "id", "generation": "1"}},
+            {"protocolVersion": 1, "requestId": "optimize-preview", "type": "preview",
+             "operation": "optimizeDatabase", "parameters": {}},
+            {"protocolVersion": 1, "requestId": "statistics-bad-ids", "type": "run",
+             "operation": "catalogStatistics", "parameters": {"libraryIds": "id"}},
         ]
         env = os.environ.copy()
         env["LOCALAPPDATA"] = str(root / "local-app-data")
@@ -375,6 +385,13 @@ def main():
         assert "listCatalogs" in events[0]["capabilities"], events[0]
         assert "exportCatalogCsv" in events[0]["capabilities"], events[0]
         assert "trackDuplicates" in events[0]["capabilities"], events[0]
+        assert "database.maintenance.v1" in events[0]["features"], events[0]
+        assert "pruneCatalog" in events[0]["capabilities"], events[0]
+        assert "newRoot" in errors["relocate-no-root"]["message"], errors
+        assert "backupPath" in errors["restore-no-backup"]["message"], errors
+        assert "backupPath is required" in errors["prune-run-no-backup"]["message"], errors
+        assert "Preview is supported only" in errors["optimize-preview"]["message"], errors
+        assert "libraryIds must be an array" in errors["statistics-bad-ids"]["message"], errors
         initialized = next(event for event in events
                            if event["type"] == "completed" and event["requestId"] == "initialize-config")
         assert initialized["status"] == "succeeded", (initialized, result.stderr)

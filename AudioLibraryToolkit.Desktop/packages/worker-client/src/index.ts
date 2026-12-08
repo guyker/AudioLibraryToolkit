@@ -15,8 +15,18 @@ export type WorkerOperation =
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
   "checkConfigurationUpgrade" | "migrateConfiguration" |
-  "listUnfinishedWork" | "listCatalogs" | "forgetCatalog" | "deleteCatalog" |
+  "listUnfinishedWork" | "listCatalogs" | "forgetCatalog" | "deleteCatalog" | DatabaseOperation |
   "resume" | "dismissUnfinishedWork" | "retryFailedItems";
+
+/** Database panel operations; all require `DATABASE_MAINTENANCE_FEATURE`. */
+export type DatabaseOperation =
+  | "databaseInfo" | "checkDatabase" | "backupDatabase" | "catalogStatistics" | "missingFiles"
+  | "optimizeDatabase" | "relocateCatalog" | "pruneCatalog" | "restoreDatabase";
+
+export const DATABASE_OPERATIONS: readonly DatabaseOperation[] = [
+  "databaseInfo", "checkDatabase", "backupDatabase", "catalogStatistics", "missingFiles",
+  "optimizeDatabase", "relocateCatalog", "pruneCatalog", "restoreDatabase",
+];
 
 /** Where a requested pause stops: after the current album (default) or after the files already running. */
 export type PauseScope = "album" | "item";
@@ -35,6 +45,103 @@ export const CATALOG_EXPORT_OPTIONS_FEATURE = "catalog.export-options.v1";
 export const REPAIR_CATALOG_FINDINGS_FEATURE = "repair.catalog-findings.v1";
 /** Workers advertising this feature support the unfinished-work operations. */
 export const JOBS_FEATURE = "jobs.resume.v1";
+/** Workers advertising this feature support the database inspection and maintenance operations. */
+export const DATABASE_MAINTENANCE_FEATURE = "database.maintenance.v1";
+
+export interface DatabaseInfoRecord {
+  type: "databaseInfo";
+  databasePath: string;
+  fileBytes: number;
+  walBytes: number;
+  pageSize: number;
+  pageCount: number;
+  freelistCount: number;
+  journalMode: string;
+  schemaVersion: string;
+  createdUtc: string;
+  sqliteVersion: string;
+  activeCollections: number;
+  forgottenCollections: number;
+  runs: number;
+  currentAlbums: number;
+  currentFiles: number;
+  removedAlbums: number;
+  removedFiles: number;
+}
+
+export interface CatalogStatisticsRecord {
+  type: "catalogStatistics";
+  albums: number;
+  files: number;
+  totalBytes: number;
+  totalDurationSeconds: number;
+  formats: Record<string, number>;
+  sampleRates: Record<string, number>;
+  bitDepths: Record<string, number>;
+  channels: Record<string, number>;
+  missingTags: Record<string, number>;
+  findingSeverities: Record<string, number>;
+  findingCodes: Record<string, number>;
+}
+
+export interface MissingFilesRecord {
+  type: "missingFiles";
+  libraryId: string;
+  name: string;
+  sourcePath: string;
+  rootAvailable: boolean;
+  checked: number;
+  savedFiles: number;
+  missing: number;
+  missingPaths: string[];
+  truncated: boolean;
+}
+
+export interface CatalogPruneRecord {
+  type: "catalogPrune";
+  libraryId: string;
+  preview: boolean;
+  files: number;
+  albums: number;
+  runs: number;
+  generation: number;
+  backupPath?: string;
+}
+
+export type DatabaseRecord =
+  | DatabaseInfoRecord
+  | CatalogStatisticsRecord
+  | MissingFilesRecord
+  | CatalogPruneRecord
+  | { type: "databaseCheck"; ok: boolean }
+  | { type: "databaseBackup"; backupPath: string }
+  | { type: "databaseOptimized"; bytesBefore: number; bytesAfter: number }
+  | { type: "databaseRestored"; restoredFrom: string; backupPath: string }
+  | { type: "catalogRelocated"; libraryId: string; previousPath: string; sourcePath: string; generation: number };
+
+const databaseRecordTypes = new Set([
+  "databaseInfo", "catalogStatistics", "missingFiles", "catalogPrune", "databaseCheck", "databaseBackup",
+  "databaseOptimized", "databaseRestored", "catalogRelocated",
+]);
+
+/** Parses database-operation output; non-record lines and unknown record types are ignored. */
+export function parseDatabaseRecords(text: string): DatabaseRecord[] {
+  const records: DatabaseRecord[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim().startsWith("{")) continue;
+    try {
+      const value = JSON.parse(line) as unknown;
+      if (!isObject(value) || typeof value.type !== "string" || !databaseRecordTypes.has(value.type)) continue;
+      if (value.type === "missingFiles" &&
+          (typeof value.libraryId !== "string" || !Array.isArray(value.missingPaths) ||
+           !value.missingPaths.every((item: unknown) => typeof item === "string"))) continue;
+      records.push(value as unknown as DatabaseRecord);
+    } catch {
+      // Output may contain non-record text.
+    }
+  }
+  return records;
+}
 
 /** One `listUnfinishedWork` record (a JSON line of the output text). */
 export interface UnfinishedWork {
@@ -236,6 +343,10 @@ export interface WorkerOperationParameters {
   libraryId?: string;
   generation?: string;
   backupPath?: string;
+  /** relocateCatalog: the collection's new source folder. */
+  newRoot?: string;
+  /** restoreDatabase: the backup file to restore; `backupPath` receives a safety copy first. */
+  restorePath?: string;
   format?: "csv" | "json";
   fields?: ("technical" | "normalizedTags" | "rawTags" | "structure" | "findings" | "verification")[];
   audioFormat?: string;
@@ -666,7 +777,9 @@ export class WorkerClient {
                 : request.operation === "repair" &&
                     (request.parameters.catalogLibraryId !== undefined ||
                      request.parameters.catalogFindingCodes !== undefined)
-                  ? REPAIR_CATALOG_FINDINGS_FEATURE
+                ? REPAIR_CATALOG_FINDINGS_FEATURE
+                  : (DATABASE_OPERATIONS as readonly string[]).includes(request.operation)
+                    ? DATABASE_MAINTENANCE_FEATURE
                   : undefined;
             if (requiredFeature && !(event.features ?? []).includes(requiredFeature)) {
               throw new WorkerClientError(

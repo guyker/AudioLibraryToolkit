@@ -140,6 +140,16 @@ validated backup path; the backend backs up the shared SQLite database before de
 cascaded records. Neither Settings removal nor either maintenance operation modifies source files or external exports.
 Workers advertise `catalogs.maintenance.v1`; the protocol documents these operations and their required fields.
 
+Workers advertising `database.maintenance.v1` also expose whole-database operations through
+`ApplicationServiceOperations::Database` (worker only; no CLI or menu surface): read-only info, integrity/foreign-key
+check, statistics and missing-file checks; validated backup; optimize (`ANALYZE`, `PRAGMA optimize`, `VACUUM`);
+generation-bound relocation of a moved collection root (`CatalogDatabase::RelinkLibrary`, rejecting overlaps;
+Settings are left to the client); generation-bound pruning of removed-row history and unreferenced runs other than the
+latest full run (`CatalogDatabase::PruneLibrary`, preview or backup-first run that advances the generation); and
+restore from a validated backup after a safety backup of the live database (`CatalogDatabase::RestoreFromBackup`).
+Mutating operations are refused while an unfinished catalog job is registered, and backup/restore paths must be outside
+the live database and every configured or saved source root. None reads or writes source audio.
+
 Failed completions include bounded, request-local typed diagnostics captured from ordinary error logging and explicit
 configuration failures (`RunLogging::SetDiagnosticHandler`, `EmitDiagnostic`, `ReportDiagnostic`).
 Expected file-only decode findings remain in the log/report, not in the operation-failure list.

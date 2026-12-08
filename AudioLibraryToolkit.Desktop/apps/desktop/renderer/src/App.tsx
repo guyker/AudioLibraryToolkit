@@ -15,6 +15,9 @@ import type {
 } from "@audio-library/worker-client";
 import type { BackendConfigurationSnapshot, DuplicateSelectionProfiles } from "./bridge";
 import { LogViewer } from "./LogViewer";
+import {
+  CollectionDatabaseActions, DatabaseMaintenance, DatabaseOverview, databaseTabs, type DatabaseTab,
+} from "./DatabasePanel";
 import { RunProgress } from "./RunProgress";
 import { OperationFailure, type OperationFailureDetails } from "./OperationFailure";
 import {
@@ -65,7 +68,15 @@ import {
 } from "./catalogOperations.mjs";
 
 type WorkflowOperation = Exclude<WorkerOperation, "scan" | "databaseImport">;
-type Screen = WorkflowOperation | "settings" | "catalogManager";
+type Screen = WorkflowOperation | "settings" | "catalogManager" | "database" | "databaseMaintenance";
+/** Database tabs map onto screens; Collections and Export reuse the manager and export screens. */
+const databaseTabScreens: Record<DatabaseTab, Screen> = {
+  overview: "database", collections: "catalogManager", export: "exportCatalogCsv", maintenance: "databaseMaintenance",
+};
+function databaseTabFor(screen: Screen): DatabaseTab | null {
+  const entry = Object.entries(databaseTabScreens).find(([, value]) => value === screen);
+  return entry ? entry[0] as DatabaseTab : null;
+}
 type RunState = "idle" | "running" | "succeeded" | "failed" | "cancelled" | "paused";
 type ActiveOperation = WorkerOperation | "initializeConfig" | "resume" | "retryFailedItems";
 type DuplicateCollectionSnapshot = Pick<CatalogCollection, "catalogPath" | "name" | "sourcePath" | "contentKey">;
@@ -410,6 +421,8 @@ export function App() {
   const [catalogInventory, setCatalogInventory] = useState<CatalogCollection[]>([]);
   const [inventorySupported, setCatalogInventorySupported] = useState<boolean | null>(null);
   const [catalogMaintenanceSupported, setCatalogMaintenanceSupported] = useState<boolean | null>(null);
+  const [databaseSupported, setDatabaseSupported] = useState<boolean | null>(null);
+  const [databaseRevision, setDatabaseRevision] = useState(0);
   const [inventoryLoading, setCatalogInventoryLoading] = useState(false);
   const [inventoryProgress, setInventoryProgress] = useState<WorkerProgressSnapshot | null>(null);
   const [inventoryContext, setInventoryContext] = useState("");
@@ -578,6 +591,7 @@ export function App() {
       setInventoryContext(context);
       setCatalogInventorySupported(null);
       setCatalogMaintenanceSupported(null);
+      setDatabaseSupported(null);
       setCatalogInventory([]);
       setCatalogInventoryMessage("");
     }
@@ -594,6 +608,7 @@ export function App() {
         setInventoryContext(context);
         setCatalogInventorySupported(result.supported);
         setCatalogMaintenanceSupported(result.maintenanceSupported === true);
+        setDatabaseSupported(result.databaseSupported === true);
         setCatalogInventory(result.collections);
         setCatalogInventoryMessage(result.supported ? "" : "The selected backend does not provide SQLite catalog inventory.");
         if (!result.supported) {
@@ -626,7 +641,9 @@ export function App() {
   }
   refreshCatalogInventoryRef.current = refreshCatalogInventory;
 
-  const selectedOperation = screen === "settings" || screen === "catalogManager" ? null : screen;
+  const selectedOperation = screen === "settings" || screen === "catalogManager" || screen === "database" ||
+    screen === "databaseMaintenance" ? null : screen;
+  const databaseTab = databaseTabFor(screen);
   const usesCatalogInput = selectedOperation === "duplicates" ||
     selectedOperation === "trackDuplicates" || selectedOperation === "exportCatalogCsv";
   const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "catalog";
@@ -751,15 +768,45 @@ export function App() {
   const trackDuplicateReportPath = typeof options.trackDuplicateReportPath === "string"
     ? options.trackDuplicateReportPath : operationPaths.trackDuplicateReportPath;
   const metadata = selectedOperation ? operationInfo[selectedOperation] : null;
-  const pageTitle = screen === "catalogManager" ? "Manage saved collections" : metadata?.title ?? "Settings";
-  const pageDescription = screen === "catalogManager"
-    ? "Review every collection saved in the shared SQLite database, including sources no longer in Settings."
+  const pageTitle = databaseTab ? "Database" : metadata?.title ?? "Settings";
+  const pageDescription = databaseTab
+    ? "Inspect, export and maintain the shared SQLite catalog, including collections no longer in Settings."
     : metadata?.description ?? "Choose the backend executable and local paths used by this desktop client.";
+  const savedCollectionCount = catalogInventory.filter((collection) => collection.lifecycleState !== "").length;
 
-  async function openCatalogManager() {
+  async function openDatabaseTab(tab: DatabaseTab) {
     setCatalogManagerMessage("");
-    setScreen("catalogManager");
-    await refreshCatalogInventory();
+    setScreen(databaseTabScreens[tab]);
+    if (tab === "overview" || tab === "collections") await refreshCatalogInventory();
+  }
+
+  function databaseChanged() {
+    setDatabaseRevision((revision) => revision + 1);
+    void refreshCatalogInventory();
+  }
+
+  /** Points the matching Settings source at the relocated root so the inventory stays valid. */
+  async function updateRelocatedSource(libraryId: string, sourcePath: string) {
+    const snapshot = await window.audioLibrary.readBackendConfiguration();
+    const editor = configurationEditorState(snapshot.configuration);
+    const libraries = configuredLibraries(editor.draft.MediaDirectoryList);
+    if (!libraries.some((library) => library.LibraryId === libraryId))
+      return "It is not in Settings; use Add back to Settings to scan it again.";
+    const patch = buildConfigurationPatch(snapshot.configuration, {
+      ...editor.draft,
+      MediaDirectoryList: libraries.map((library) =>
+        library.LibraryId === libraryId ? { ...library, mediaPath: sourcePath } : library),
+    }, editor.text);
+    await window.audioLibrary.validateBackendConfiguration(snapshot.revision, patch);
+    const saved = await window.audioLibrary.saveBackendConfiguration(snapshot.revision, patch);
+    showConfigurationSnapshot(saved);
+    return "The Settings source was updated.";
+  }
+
+  function rescanCollection(libraryId: string) {
+    setSourceOverrides(Object.fromEntries(sourceRows.map(({ key, library }) =>
+      [key, library.LibraryId === libraryId])));
+    setScreen("catalog");
   }
 
   async function forgetSavedCollection(collection: CatalogCollection) {
@@ -843,8 +890,8 @@ export function App() {
       : "If this source has already been cataloged, its saved database records will remain.";
     return window.confirm(
       `Remove "${library.mediaName || library.mediaPath}" from Settings only?\n\n${savedNote} ` +
-      `Saved catalog data can block a later overlapping source. To remove database records, use Catalog library > ` +
-      `Manage saved collections; a backup is required. The source folder is never deleted.`
+      `Saved catalog data can block a later overlapping source.       To remove database records, use Database > ` +
+            `Collections; a backup is required. The source folder is never deleted.`
     );
   }
 
@@ -2151,6 +2198,17 @@ export function App() {
             </button>
           ))}
         </nav>
+        <div className="rail-caption">Data</div>
+        <nav aria-label="Data">
+          <button
+            className={`nav-item ${databaseTab ? "selected" : ""}`}
+            onClick={() => void openDatabaseTab("overview")}
+            type="button"
+          >
+            <span className="nav-glyph glyph-database" aria-hidden="true" />
+            <span>Database</span>
+          </button>
+        </nav>
         <div className="rail-bottom">
           <div className="backend-state">
             <span className={`state-dot ${settings.backendPath ? "online" : ""}`} />
@@ -2205,23 +2263,11 @@ export function App() {
             <p>{pageDescription}</p>
           </div>
           {selectedOperation === "catalog" && (
-            <>
-              <button className="quiet-button" type="button" onClick={() => void openCatalogManager()}>
-                Manage saved collections…
-              </button>
-              <button className="quiet-button" type="button" onClick={() => setScreen("exportCatalogCsv")}>
-                Export saved catalog…
-              </button>
-            </>
-          )}
-          {screen === "catalogManager" && (
-            <button className="quiet-button" type="button" onClick={() => setScreen("catalog")}>
-              Back to Catalog library
-            </button>
-          )}
-          {selectedOperation === "exportCatalogCsv" && (
-            <button className="quiet-button" type="button" onClick={() => setScreen("catalog")}>
-              Back to Catalog library
+            <button className="quiet-button" type="button" onClick={() => void openDatabaseTab("collections")}
+              title="Saved collections, export and database maintenance">
+              {savedCollectionCount > 0
+                ? `Database · ${savedCollectionCount} saved collection${savedCollectionCount === 1 ? "" : "s"}`
+                : "Open Database"}
             </button>
           )}
           <div className={`run-chip run-${runState}`}>
@@ -2234,6 +2280,23 @@ export function App() {
               runState === "paused" ? "Paused" : "Ready"}
           </div>
         </header>
+
+        {databaseTab && (
+          <div className="settings-tabs database-tabs" role="tablist" aria-label="Database sections">
+            {databaseTabs.map(({ tab, label }) => (
+              <button
+                aria-selected={databaseTab === tab}
+                className={databaseTab === tab ? "active" : ""}
+                key={tab}
+                role="tab"
+                type="button"
+                onClick={() => void openDatabaseTab(tab)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage || pendingResumeChanges) && (
           <section className="unfinished-work" aria-label="Unfinished work">
@@ -2335,7 +2398,12 @@ export function App() {
           onChooseOutput={() => void chooseRecoveryOutput()} onViewLogs={() => setLogsOpen(true)}
           onDismiss={() => setOperationFailure(null)} />}
 
-        {screen === "catalogManager" ? (
+        {screen === "database" ? (
+          <DatabaseOverview key={databaseRevision} supported={databaseSupported} busy={isRunning}
+            collections={catalogInventory} onOpenCollections={() => void openDatabaseTab("collections")} />
+        ) : screen === "databaseMaintenance" ? (
+          <DatabaseMaintenance supported={databaseSupported} busy={isRunning} onChanged={databaseChanged} />
+        ) : screen === "catalogManager" ? (
           <section className="catalog-manager-panel" aria-label="Saved collection manager">
             <div className="section-heading">
               <h2>Collections in this database</h2>
@@ -2412,6 +2480,13 @@ export function App() {
                         </button>
                       )}
                     </div>
+                    {isSaved && collection.status !== "forgotten" && (
+                      <CollectionDatabaseActions collection={collection} supported={databaseSupported}
+                        busy={isRunning || catalogActionId !== ""} onChanged={databaseChanged}
+                        onRelocated={updateRelocatedSource}
+                        onRescan={collection.configuredState === "not-configured" ? undefined
+                          : () => rescanCollection(collection.libraryId)} />
+                    )}
                   </article>
                 );
               })}

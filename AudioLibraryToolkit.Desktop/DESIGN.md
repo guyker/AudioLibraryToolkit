@@ -70,8 +70,14 @@ field on one line when space permits, wrap on narrower windows, and show a label
 Long source lists scroll within the workbench, not the outer document; the Save action remains reachable.
 Removing a row changes configuration only.
 Before removing a source entry from Settings, the renderer explains that its database records and saved-root reservation
-remain. The **Manage saved collections** view consumes the enriched `listCatalogs` inventory, including rows no longer
-configured and forgotten rows. It offers reconnect, forget and permanent deletion separately. Forget requires the
+remain. All database actions live in the **Database** panel (`DatabasePanel.tsx`, rail Data › Database), with
+Overview (database info, statistics, integrity check, backup and needs-attention items), Collections, Export and
+Maintenance (optimize, restore) tabs. Database operations require the worker's `database.maintenance.v1` feature.
+The Collections tab consumes the enriched `listCatalogs` inventory, including rows no longer
+configured and forgotten rows. It offers reconnect, forget and permanent deletion separately; non-forgotten rows also
+offer missing-file checks, change source folder (relocate), prune history (preview, then backup-gated run) and rescan.
+Relocation is applied by the worker to the database only; after success the renderer updates the matching Settings
+source path. Restore asks for a safety-backup path for the live database. Forget requires the
 displayed generation and removes the collection from matching without releasing its root; delete requires a native
 SQLite backup destination and sends the selected generation to the worker. The backend validates the backup and
 performs the permanent removal, so renderer state is refreshed from inventory after each successful operation.
@@ -178,7 +184,7 @@ Catalog suggestions use the selected source independently of the visible operati
 page does not change the duplicate catalog or discard pending results.
 Track duplicate reporting and saved-catalog export reuse the ready-catalog inventory and stable library-ID selection.
 Track reports are written to a unique, editable JSON path and compare stored hashes without reopening audio. The
-**Export saved catalog…** action is available from Catalog library; it previews committed records, optional-group
+Database panel's **Export** tab previews committed records, optional-group
 coverage and sample tracks, then exports selected data as CSV or JSON with optional format/finding filters. The
 worker client requires `catalog.csv-export.v1` for the base operation and `catalog.export-options.v1` for configurable
 requests. Repair can optionally select a ready catalog whose source

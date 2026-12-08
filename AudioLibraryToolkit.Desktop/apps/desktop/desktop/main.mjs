@@ -41,6 +41,7 @@ let WorkerClient;
 let WorkerRunControl;
 let parseUnfinishedWork;
 let parseCatalogInventory;
+let parseDatabaseRecords;
 const runControls = new Map();
 let powerSaveBlockerId = null;
 const logLimit = 200_000;
@@ -153,7 +154,7 @@ async function loadWorkerClient() {
   const moduleUrl = app.isPackaged
     ? pathToFileURL(path.join(process.resourcesPath, "worker-client", "index.js")).href
     : new URL("../../../packages/worker-client/dist/index.js", import.meta.url).href;
-  ({ WorkerClient, WorkerRunControl, parseUnfinishedWork, parseCatalogInventory } =
+  ({ WorkerClient, WorkerRunControl, parseUnfinishedWork, parseCatalogInventory, parseDatabaseRecords } =
     await import(moduleUrl));
 }
 
@@ -339,11 +340,13 @@ async function listCatalogCollections(event, requestId) {
   };
   let libraryIdFeature = false;
   let maintenanceFeature = false;
+  let databaseFeature = false;
   const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters }, {
     onEvent: (workerEvent) => {
       if (workerEvent.type === "ready") {
         libraryIdFeature = workerEvent.features?.includes("duplicates.libraryIds.v1") ?? false;
         maintenanceFeature = workerEvent.features?.includes("catalogs.maintenance.v1") ?? false;
+        databaseFeature = workerEvent.features?.includes("database.maintenance.v1") ?? false;
       }
       if (workerEvent.type === "progress" && workerEvent.progress &&
           workerEvent.progress.phase.startsWith("catalog.inventory") && !event.sender.isDestroyed()) {
@@ -363,7 +366,7 @@ async function listCatalogCollections(event, requestId) {
     throw new Error("The selected backend is incompatible: catalog inventory requires stable library IDs. " +
       "Update the AudioLibraryToolkit backend and reload collections.");
   }
-  return { supported: true, maintenanceSupported: maintenanceFeature,
+  return { supported: true, maintenanceSupported: maintenanceFeature, databaseSupported: databaseFeature,
     collections: parseCatalogInventory(result.stdout) };
 }
 
@@ -404,6 +407,87 @@ async function deleteCatalogCollection(_event, libraryId, generation, name) {
   });
   if (result.canceled || !result.filePath) return null;
   return runCatalogMaintenance("deleteCatalog", libraryId, generation, result.filePath);
+}
+
+const databaseActions = new Set(["databaseInfo", "checkDatabase", "backupDatabase", "catalogStatistics",
+  "missingFiles", "optimizeDatabase", "relocateCatalog", "pruneCatalog", "restoreDatabase"]);
+
+function timestampForFile() {
+  return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
+}
+
+async function chooseDatabaseBackup(title, stem) {
+  const result = await dialog.showSaveDialog({
+    title,
+    defaultPath: path.join(app.getPath("documents"), `${stem}-${timestampForFile()}.sqlite`),
+    filters: [{ name: "SQLite database", extensions: ["sqlite", "db"] }],
+  });
+  return result.canceled || !result.filePath ? null : result.filePath;
+}
+
+/** Runs one Database panel action; returns `{ canceled: true }` when the user dismissed a required dialog. */
+async function runDatabaseAction(event, requestId, request) {
+  if (typeof request !== "object" || request === null || !databaseActions.has(request.action))
+    throw new TypeError("Invalid database action.");
+  const { action } = request;
+  const needsCollection = action === "relocateCatalog" || action === "pruneCatalog";
+  if (needsCollection && (typeof request.libraryId !== "string" || !request.libraryId.trim() ||
+      typeof request.generation !== "string" || !request.generation.trim()))
+    throw new TypeError("Invalid saved-catalog selection.");
+  if (request.libraryIds !== undefined && (!Array.isArray(request.libraryIds) ||
+      !request.libraryIds.every((id) => typeof id === "string" && id.trim())))
+    throw new TypeError("Invalid collection list.");
+  const settings = await getSettings();
+  if (!settings.backendPath) throw new Error("Choose the AudioLibraryToolkit backend first.");
+
+  const parameters = {
+    ...(settings.outputDirectory.trim() ? { outputDirectory: settings.outputDirectory.trim() } : {}),
+    ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
+    ...(needsCollection ? { libraryId: request.libraryId, generation: request.generation } : {}),
+    ...(request.libraryIds?.length ? { libraryIds: request.libraryIds } : {}),
+  };
+  const preview = action === "pruneCatalog" && request.preview === true;
+  if (action === "backupDatabase") {
+    const backupPath = await chooseDatabaseBackup("Back up catalog database", "catalog-backup");
+    if (!backupPath) return { canceled: true };
+    parameters.backupPath = backupPath;
+  } else if (action === "pruneCatalog" && !preview) {
+    const backupPath = await chooseDatabaseBackup("Back up catalog database before pruning", "catalog-before-prune");
+    if (!backupPath) return { canceled: true };
+    parameters.backupPath = backupPath;
+  } else if (action === "relocateCatalog") {
+    const picked = await dialog.showOpenDialog({
+      title: "Choose the collection's new source folder", properties: ["openDirectory"],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
+    parameters.newRoot = picked.filePaths[0];
+  } else if (action === "restoreDatabase") {
+    const picked = await dialog.showOpenDialog({
+      title: "Choose the database backup to restore", properties: ["openFile"],
+      filters: [{ name: "SQLite database", extensions: ["sqlite", "db"] }],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
+    parameters.restorePath = picked.filePaths[0];
+    const backupPath = await chooseDatabaseBackup(
+      "Save a safety copy of the current database first", "catalog-before-restore");
+    if (!backupPath) return { canceled: true };
+    parameters.backupPath = backupPath;
+  }
+
+  publishLog(`[database] ${action}${preview ? " (preview)" : ""}\n`);
+  const result = await new WorkerClient(settings.backendPath).run(
+    { operation: action, parameters, ...(preview ? { mode: "preview" } : {}) }, {
+      onEvent: (workerEvent) => {
+        if (workerEvent.type === "progress" && workerEvent.progress && !event.sender.isDestroyed())
+          event.sender.send("database:progress", { requestId, progress: workerEvent.progress });
+      },
+    });
+  if (result.status !== "succeeded") {
+    const message = result.stderr.trim() || result.stdout.trim() || `Database action ${action} failed.`;
+    publishLog(`[database] ${action} failed: ${message}\n`);
+    throw new Error(message);
+  }
+  return { records: parseDatabaseRecords(result.stdout) };
 }
 
 function updatePowerSaveBlocker() {
@@ -509,6 +593,7 @@ ipcMain.handle("catalogs:list", listCatalogCollections);
 ipcMain.handle("catalogs:forget", (_event, libraryId, generation) =>
   runCatalogMaintenance("forgetCatalog", libraryId, generation));
 ipcMain.handle("catalogs:delete", deleteCatalogCollection);
+ipcMain.handle("database:run", runDatabaseAction);
 ipcMain.handle("sources:estimate-albums", async (_event, paths) => {
   albumEstimateController?.abort();
   const controller = new AbortController();

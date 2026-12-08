@@ -1,6 +1,8 @@
 import type {
   DuplicateReport,
   CatalogCollection,
+  DatabaseOperation,
+  DatabaseRecord,
   PauseScope,
   UnfinishedWork,
   WorkerEvent,
@@ -39,6 +41,18 @@ interface OperationError {
   diagnostics: string;
 }
 
+export interface DatabaseActionRequest {
+  action: DatabaseOperation;
+  libraryId?: string;
+  generation?: string;
+  libraryIds?: string[];
+  /** pruneCatalog only: report what would be removed without changing the database. */
+  preview?: boolean;
+}
+
+export type DatabaseActionResult = { canceled: true; records?: undefined } |
+  { canceled?: undefined; records: DatabaseRecord[] };
+
 interface AudioLibraryBridge {
   getSettings(): Promise<DesktopSettings>;
   saveSettings(settings: DesktopSettings): Promise<DesktopSettings>;
@@ -52,9 +66,13 @@ interface AudioLibraryBridge {
     trackDuplicateReportPath: string;
   }>;
   listCatalogCollections(requestId: string, onProgress: (progress: WorkerProgressSnapshot) => void):
-    Promise<{ supported: boolean; maintenanceSupported?: boolean; collections: CatalogCollection[] }>;
+    Promise<{ supported: boolean; maintenanceSupported?: boolean; databaseSupported?: boolean;
+      collections: CatalogCollection[] }>;
   forgetCatalogCollection(libraryId: string, generation: string): Promise<string>;
   deleteCatalogCollection(libraryId: string, generation: string, name: string): Promise<string | null>;
+  /** Dialogs for backup, restore and relocate targets run in the main process. */
+  runDatabaseAction(requestId: string, request: DatabaseActionRequest,
+    onProgress?: (progress: WorkerProgressSnapshot) => void): Promise<DatabaseActionResult>;
   estimateSourceAlbums(paths: string[]): Promise<{ path: string; count?: number; error?: string }[]>;
   pickDirectory(): Promise<string | null>;
   pickFile(kind: "backend" | "config"): Promise<string | null>;

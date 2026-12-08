@@ -4128,6 +4128,160 @@ class ConversionTests(unittest.TestCase):
             path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()
         })
 
+    def test_worker_database_maintenance_operations(self):
+        source = self.work / "db-maintenance-library"
+        kept_album, gone_album = source / "kept", source / "gone"
+        kept_album.mkdir(parents=True)
+        gone_album.mkdir()
+        (kept_album / "track.flac").write_bytes(self.fixture.read_bytes())
+        gone_track = gone_album / "track.flac"
+        gone_track.write_bytes(self.fixture.read_bytes())
+
+        output = self.work / "db-maintenance-output"
+        database_directory = self.work / "db-maintenance-db"
+        database = database_directory / "catalog.sqlite"
+        config = self.work / "db-maintenance-config.json"
+        library_id = str(uuid.uuid4())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), Incremental=False,
+                        Catalog={**settings.get("Catalog", {}), "DatabasePath": str(database)},
+                        MediaDirectoryList=[{
+                            "LibraryId": library_id, "isActive": True,
+                            "mediaPath": str(source), "mediaName": "Maintained",
+                        }])
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        environment = self.config_environment()
+
+        def worker_request(request_id, operation, parameters, request_type="run"):
+            payload = {"protocolVersion": 1, "requestId": request_id, "type": request_type,
+                       "operation": operation, "parameters": {"configPath": str(config), **parameters}}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    env=environment, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            completion = next((event for event in events if event.get("requestId") == request_id and
+                               event.get("type") in ("completed", "error")), None)
+            self.assertIsNotNone(completion, events)
+            text = "".join(event.get("text", "") for event in events
+                           if event.get("type") == "output" and event.get("requestId") == request_id)
+            records = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+            return events, completion, records
+
+        def generation():
+            _, _, records = worker_request("db-inventory", "listCatalogs", {})
+            return str(next(r for r in records if r["libraryId"] == library_id)["generation"])
+
+        def library_counts(path):
+            with closing(sqlite3.connect(path)) as connection:
+                return connection.execute(
+                    "SELECT (SELECT COUNT(*) FROM files), (SELECT COUNT(*) FROM albums), "
+                    "(SELECT COUNT(*) FROM catalog_runs)").fetchone()
+
+        events, scanned, _ = worker_request("db-scan", "catalog", {
+            "inputPath": str(source), "profile": "standard", "fullRescan": True})
+        self.assertEqual(scanned["status"], "succeeded", events)
+        ready = next(event for event in events if event["type"] == "ready")
+        self.assertIn("database.maintenance.v1", ready["features"])
+        for capability in ("databaseInfo", "checkDatabase", "backupDatabase", "catalogStatistics", "missingFiles",
+                           "optimizeDatabase", "relocateCatalog", "pruneCatalog", "restoreDatabase"):
+            self.assertIn(capability, ready["capabilities"])
+
+        _, info, info_records = worker_request("db-info", "databaseInfo", {})
+        self.assertEqual(info["status"], "succeeded", info)
+        self.assertEqual(info_records[0]["type"], "databaseInfo")
+        self.assertEqual((info_records[0]["activeCollections"], info_records[0]["currentFiles"]), (1, 2))
+        _, checked, check_records = worker_request("db-check", "checkDatabase", {})
+        self.assertEqual((checked["status"], check_records[0]["ok"]), ("succeeded", True))
+        _, stats, stats_records = worker_request("db-stats", "catalogStatistics", {"libraryIds": [library_id]})
+        self.assertEqual(stats["status"], "succeeded", stats)
+        self.assertEqual((stats_records[0]["albums"], stats_records[0]["files"]), (2, 2))
+        self.assertEqual(stats_records[0]["formats"].get("flac"), 2, stats_records)
+
+        unsafe_backup = source / "backup.sqlite"
+        _, unsafe, _ = worker_request("db-unsafe-backup", "backupDatabase", {"backupPath": str(unsafe_backup)})
+        self.assertEqual(unsafe["status"], "failed", unsafe)
+        self.assertFalse(unsafe_backup.exists())
+        first_backup = database_directory / "first-backup.sqlite"
+        _, backed_up, _ = worker_request("db-backup", "backupDatabase", {"backupPath": str(first_backup)})
+        self.assertEqual(backed_up["status"], "succeeded", backed_up)
+        self.assertEqual(library_counts(first_backup), library_counts(database))
+
+        # The test owns this generated fixture; removing a file simulates a library change outside the toolkit.
+        gone_track.unlink()
+        gone_album.rmdir()
+        _, missing, missing_records = worker_request("db-missing", "missingFiles", {})
+        self.assertEqual(missing["status"], "succeeded", missing)
+        self.assertEqual((missing_records[0]["rootAvailable"], missing_records[0]["missing"]), (True, 1))
+        self.assertEqual(missing_records[0]["missingPaths"], ["gone/track.flac"])
+
+        _, rescanned, _ = worker_request("db-rescan", "catalog", {
+            "inputPath": str(source), "profile": "standard", "fullRescan": True, "allowMassRemoval": True})
+        self.assertEqual(rescanned["status"], "succeeded", rescanned)
+        before_prune = library_counts(database)
+        _, no_backup, _ = worker_request("db-prune-no-backup", "pruneCatalog", {
+            "libraryId": library_id, "generation": generation()})
+        self.assertEqual(no_backup.get("type"), "error", no_backup)
+        _, previewed, preview_records = worker_request("db-prune-preview", "pruneCatalog", {
+            "libraryId": library_id, "generation": generation()}, "preview")
+        self.assertEqual(previewed["status"], "succeeded", previewed)
+        self.assertEqual((preview_records[0]["preview"], preview_records[0]["files"]), (True, 1))
+        self.assertEqual(library_counts(database), before_prune)
+        prune_backup = database_directory / "prune-backup.sqlite"
+        _, pruned, prune_records = worker_request("db-prune", "pruneCatalog", {
+            "libraryId": library_id, "generation": generation(), "backupPath": str(prune_backup)})
+        self.assertEqual(pruned["status"], "succeeded", pruned)
+        self.assertEqual(library_counts(prune_backup), before_prune)
+        after_prune = library_counts(database)
+        self.assertEqual(after_prune[0], before_prune[0] - 1)
+        self.assertEqual(after_prune[1], before_prune[1] - 1)
+        self.assertEqual(prune_records[0]["runs"], 0)
+        _, third_scan, _ = worker_request("db-third-scan", "catalog", {
+            "inputPath": str(source), "profile": "standard", "fullRescan": True})
+        self.assertEqual(third_scan["status"], "succeeded", third_scan)
+        _, runs_pruned, runs_records = worker_request("db-prune-runs", "pruneCatalog", {
+            "libraryId": library_id, "generation": generation(),
+            "backupPath": str(database_directory / "prune-runs-backup.sqlite")})
+        self.assertEqual(runs_pruned["status"], "succeeded", runs_pruned)
+        self.assertEqual((runs_records[0]["files"], runs_records[0]["runs"]), (0, 1))
+        after_prune = library_counts(database)
+
+        moved = self.work / "db-maintenance-moved"
+        shutil.copytree(source, moved)
+        other_root = self.work / "db-maintenance-other"
+        other_root.mkdir()
+        settings["MediaDirectoryList"].append({"LibraryId": str(uuid.uuid4()), "isActive": True,
+                                               "mediaPath": str(other_root), "mediaName": "Other"})
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        before_overlap = (generation(), library_counts(database))
+        _, overlapping, _ = worker_request("db-relocate-overlap", "relocateCatalog", {
+            "libraryId": library_id, "generation": before_overlap[0], "newRoot": str(other_root / "inner")})
+        self.assertEqual(overlapping["status"], "failed", overlapping)
+        self.assertEqual((generation(), library_counts(database)), before_overlap)
+        settings["MediaDirectoryList"].pop()
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        _, relocated, relocate_records = worker_request("db-relocate", "relocateCatalog", {
+            "libraryId": library_id, "generation": generation(), "newRoot": str(moved)})
+        self.assertEqual(relocated["status"], "succeeded", relocated)
+        self.assertEqual(Path(relocate_records[0]["sourcePath"]).resolve(), moved.resolve())
+        settings["MediaDirectoryList"][0]["mediaPath"] = str(moved)
+        config.write_text(json.dumps(settings), encoding="utf-8")
+
+        _, optimized, optimize_records = worker_request("db-optimize", "optimizeDatabase", {})
+        self.assertEqual(optimized["status"], "succeeded", optimized)
+        self.assertIn("bytesAfter", optimize_records[0])
+
+        restore_backup = database_directory / "restore-safety.sqlite"
+        _, restored, _ = worker_request("db-restore", "restoreDatabase", {
+            "restorePath": str(first_backup), "backupPath": str(restore_backup)})
+        self.assertEqual(restored["status"], "succeeded", restored)
+        self.assertEqual(library_counts(restore_backup)[:2], after_prune[:2])
+        self.assertEqual(library_counts(database), library_counts(first_backup))
+        self.assertFalse(Path(str(database) + "-wal").exists() and Path(str(database) + "-wal").stat().st_size)
+        _, rechecked, _ = worker_request("db-recheck", "checkDatabase", {})
+        self.assertEqual(rechecked["status"], "succeeded", rechecked)
+        self.assertEqual(sorted(p.name for p in database_directory.iterdir() if p.name.endswith(".tmp")), [])
+
     def test_catalog_csv_export_preserves_tags_provenance_and_refuses_overwrite(self):
         source = self.work / "csv-source"
         track = source / "Album 音" / "track.flac"

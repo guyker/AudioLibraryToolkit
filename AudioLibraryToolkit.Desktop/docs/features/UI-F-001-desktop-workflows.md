@@ -76,13 +76,17 @@ technical properties, normalized tags and structure remain mandatory, while sign
 The form states that extracted records go to the required catalog database and optionally to Catalog JSON; original
 FLAC metadata archives are separate. The worker client checks `catalog.group-overrides.v1` before sending non-empty
 group overrides.
-**Find track duplicates** and **Export saved catalog…** reuse the ready-catalog inventory and stable library-ID picker.
-**Manage saved collections…** shows every database collection, including forgotten or unconfigured entries, with its
+**Find track duplicates** and the Database panel's **Export** tab reuse the ready-catalog inventory and stable
+library-ID picker. The **Database** panel groups all database actions in Overview (info, statistics, needs attention,
+integrity check, backup), Collections, Export and Maintenance (optimize, restore with a safety backup) tabs. Its
+**Collections** tab shows every database collection, including forgotten or unconfigured entries, with its
 saved root, configured state, row counts, generation, last complete scan and overlapping roots. Removing a source from
 Settings asks for confirmation and states that database records and the overlap reservation remain. **Forget** excludes
 the selected collection from duplicate matching without releasing its root. **Delete saved data** requires a
 generation-current selection and a SQLite backup chosen through a save dialog; the backend validates the backup before
-removing database records. Neither Settings removal nor catalog maintenance modifies source files or external exports.
+removing database records. Non-forgotten collections also offer missing files, change source folder (the database is
+relocated first, then the matching Settings path is updated), prune history (preview, then backup-gated run) and
+rescan. Neither Settings removal nor catalog maintenance modifies source files or external exports.
 Track duplicate reports compare stored whole-file hashes and verified decoded-audio hashes without reopening audio;
 they use an editable JSON destination and never overwrite an existing report. Export writes the selected committed
 catalog records into a new `catalog-export` output folder without rescanning audio. Saved

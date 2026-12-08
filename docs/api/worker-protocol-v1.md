@@ -25,6 +25,12 @@ checks, collision handling, and output safety rules remain authoritative.
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
 | `forgetCatalog` | `libraryId`, `generation` (decimal string from inventory) | `outputDirectory`, `configPath` |
 | `deleteCatalog` | `libraryId`, `generation` (decimal string from inventory), `backupPath` | `outputDirectory`, `configPath` |
+| `databaseInfo`, `checkDatabase`, `optimizeDatabase` | none | `configPath` |
+| `catalogStatistics`, `missingFiles` | none | `libraryIds` (string array; default all saved collections), `configPath` |
+| `backupDatabase` | `backupPath` | `configPath` |
+| `relocateCatalog` | `libraryId`, `generation`, `newRoot` | `configPath` |
+| `pruneCatalog` | `libraryId`, `generation`; `backupPath` for `run` | `configPath` |
+| `restoreDatabase` | `restorePath`, `backupPath` (safety backup of the live database) | `configPath` |
 | `exportCatalogCsv` | `libraryIds` (non-empty array of committed library IDs) | `format` (`csv` or `json`), `fields` (array containing `technical`, `normalizedTags`, `rawTags`, `structure`, `findings`, `verification`), `audioFormat` (`all` or an exact format), `findingCodes` (array of exact codes, OR-matched), `outputDirectory`, `configPath` |
 | `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
@@ -182,6 +188,35 @@ creates a consistent SQLite backup first, then transactionally deletes the selec
 the root reservation is released only after deletion succeeds. Deletion does not touch source files or external
 JSON/archive exports. Removing a library entry from Settings alone only removes its default selection and never
 changes the saved catalog.
+
+Feature `database.maintenance.v1` advertises the database operations; clients must check it before sending any of
+them. Each emits one JSON record per line on the stdout output event, identified by `type`:
+
+| Operation | Record `type` | Fields |
+|---|---|---|
+| `databaseInfo` | `databaseInfo` | `databasePath`, `fileBytes`, `walBytes`, `pageSize`, `pageCount`, `freelistCount`, `journalMode`, `schemaVersion`, `createdUtc`, `sqliteVersion`, `activeCollections`, `forgottenCollections`, `runs`, `currentAlbums`, `currentFiles`, `removedAlbums`, `removedFiles` |
+| `checkDatabase` | `databaseCheck` | `ok: true`; integrity or foreign-key failures complete as `failed` with a diagnostic |
+| `backupDatabase` | `databaseBackup` | `backupPath` |
+| `catalogStatistics` | `catalogStatistics` | `albums`, `files`, `totalBytes`, `totalDurationSeconds`, and count maps `formats`, `sampleRates`, `bitDepths`, `channels`, `missingTags`, `findingSeverities`, `findingCodes` over current records |
+| `missingFiles` | `missingFiles` (one per collection) | `libraryId`, `name`, `sourcePath`, `rootAvailable`, `checked`, `savedFiles`, `missing`, `missingPaths` (at most 1000), `truncated` |
+| `optimizeDatabase` | `databaseOptimized` | `bytesBefore`, `bytesAfter` (database plus WAL) |
+| `relocateCatalog` | `catalogRelocated` | `libraryId`, `previousPath`, `sourcePath`, `generation` |
+| `pruneCatalog` | `catalogPrune` | `libraryId`, `preview`, `files`, `albums`, `runs`, `generation`; `backupPath` when run |
+| `restoreDatabase` | `databaseRestored` | `restoredFrom`, `backupPath` |
+
+Info, check, statistics and missing-file checks are read-only; `missingFiles` only tests whether saved paths exist
+and reports `rootAvailable: false` without checking files when the root is unreachable. Backup paths must be new
+files outside the live database and all configured/saved source roots; the backup is validated after creation.
+`optimizeDatabase` runs `ANALYZE`, `PRAGMA optimize` and `VACUUM`. `relocateCatalog` repoints an active saved
+collection to `newRoot` after the folder was moved, keeping its history; the new root must not overlap another
+configured or saved collection. It does not edit Settings; clients update the matching `MediaDirectoryList`
+entry themselves. `pruneCatalog` is the only database operation accepting `preview`, which counts without changing
+anything. A run requires `backupPath`, creates the backup first and then removes removed-file/album history and scan
+runs no longer referenced, except the latest full run, and advances the collection generation; exports made from
+pruned runs can no longer be verified
+against the database. `restoreDatabase` validates `restorePath`, first backs up the live database to `backupPath`,
+then replaces it; on failure the live database is unchanged. Optimize, relocate, prune and restore are refused
+while an unfinished catalog job is registered. None of these operations touch source audio or external exports.
 
 Configuration operations target that same per-user file unless `configPath` selects another path. A read returns
 `schemaVersion`, the resolved absolute path, `exists`, a content `revision`, and the parsed configuration. A missing

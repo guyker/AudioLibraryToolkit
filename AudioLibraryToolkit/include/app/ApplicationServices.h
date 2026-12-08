@@ -31,6 +31,7 @@ int FindCatalogTrackDuplicates(const CommandLineOptions& options);
 int ListSharedCatalogs(std::ostream& output);
 int ForgetCatalog(const CommandLineOptions& options);
 int DeleteCatalog(const CommandLineOptions& options);
+int Database(const CommandLineOptions& options);
 int ExportCatalogCsv(const CommandLineOptions& options, const std::filesystem::path& outputRoot);
 void PrintRepairFindings(const AudioRepair::Plan& plan);
 bool ValidateRepairOutput(const std::filesystem::path& output,

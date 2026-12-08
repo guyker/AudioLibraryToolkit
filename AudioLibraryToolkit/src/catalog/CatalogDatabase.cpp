@@ -2208,3 +2208,357 @@ ORDER BY l.name,l.library_uid;
         return false;
     }
 }
+
+namespace {
+void openCatalogForWrite(Database& database, const fs::path& databasePath, std::string_view storageKind,
+    std::string_view purpose)
+{
+    const auto file = fs::canonical(databasePath);
+    std::string error;
+    if (!PlatformUtils::IsLocalCatalogStorage(file, storageKind, error)) throw std::runtime_error(error);
+    const auto path = pathUtf8(file);
+#ifdef _WIN32
+    const auto* vfs = "win32-longpath";
+#else
+    const char* vfs = nullptr;
+#endif
+    checkSqlite(sqlite3_open_v2(path.c_str(), &database.handle, SQLITE_OPEN_READWRITE, vfs),
+        database.handle, purpose);
+    checkSqlite(sqlite3_busy_timeout(database.handle, 5000), database.handle, "Setting catalog busy timeout");
+    if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+        throw std::runtime_error("The catalog database has an unsupported schema version.");
+    }
+    validateSchema(database.handle);
+    execute(database.handle, "PRAGMA foreign_keys=ON;");
+    execute(database.handle, "PRAGMA synchronous=FULL;");
+}
+
+std::string columnText(sqlite3_stmt* statement, int column)
+{
+    const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(statement, column));
+    return value == nullptr ? std::string{} :
+        std::string(value, static_cast<std::size_t>(sqlite3_column_bytes(statement, column)));
+}
+
+std::uintmax_t fileSizeOrZero(const fs::path& path)
+{
+    std::error_code error;
+    const auto size = fs::file_size(path, error);
+    return error ? 0 : size;
+}
+
+std::string libraryFilterSql(std::size_t count)
+{
+    if (count == 0) return " l.lifecycle_state='active' ";
+    std::string sql = " l.lifecycle_state='active' AND l.library_uid IN (";
+    for (std::size_t index = 0; index < count; ++index) sql += index == 0 ? "?" : ",?";
+    return sql + ") ";
+}
+
+void bindLibraryFilter(sqlite3* db, sqlite3_stmt* statement, const std::vector<std::string>& libraryUids)
+{
+    for (std::size_t index = 0; index < libraryUids.size(); ++index) {
+        bindText(db, statement, static_cast<int>(index + 1), libraryUids[index]);
+    }
+}
+
+constexpr const char* kPrunableRunsSql = R"sql(
+SELECT r.run_id FROM catalog_runs r WHERE r.library_id=?1
+AND r.run_id!=(SELECT run_id FROM catalog_runs WHERE library_id=?1 AND scope_kind='full'
+               ORDER BY started_utc DESC,run_id DESC LIMIT 1)
+AND NOT EXISTS (SELECT 1 FROM albums a WHERE a.library_id=?1 AND
+     (a.first_seen_run=r.run_id OR a.last_seen_run=r.run_id OR a.removed_run=r.run_id))
+AND NOT EXISTS (SELECT 1 FROM files f WHERE f.library_id=?1 AND
+     (f.first_seen_run=r.run_id OR f.last_seen_run=r.run_id OR f.removed_run=r.run_id))
+)sql";
+}
+
+bool CatalogDatabase::ReadDatabaseInfo(const fs::path& databasePath, CatalogDatabaseInfo& info,
+    std::string_view storageKind)
+{
+    try {
+        CatalogDatabaseInfo result;
+        const auto file = fs::canonical(databasePath);
+        result.fileBytes = fileSizeOrZero(file);
+        auto wal = file;
+        wal += "-wal";
+        result.walBytes = fileSizeOrZero(wal);
+        Database database;
+        openCatalogSnapshot(database, file, storageKind);
+        execute(database.handle, "BEGIN;");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        result.pageSize = pragmaInteger(database.handle, "PRAGMA page_size;");
+        result.pageCount = pragmaInteger(database.handle, "PRAGMA page_count;");
+        result.freelistCount = pragmaInteger(database.handle, "PRAGMA freelist_count;");
+        {
+            auto mode = prepare(database.handle, "PRAGMA journal_mode;");
+            if (sqlite3_step(mode.handle) == SQLITE_ROW) result.journalMode = columnText(mode.handle, 0);
+        }
+        {
+            auto meta = prepare(database.handle,
+                "SELECT key,value FROM catalog_meta WHERE key IN ('schema_version','created_utc','sqlite_version');");
+            int step;
+            while ((step = sqlite3_step(meta.handle)) == SQLITE_ROW) {
+                const auto key = columnText(meta.handle, 0);
+                auto value = columnText(meta.handle, 1);
+                if (key == "schema_version") result.schemaVersion = std::move(value);
+                else if (key == "created_utc") result.createdUtc = std::move(value);
+                else result.sqliteVersion = std::move(value);
+            }
+            if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Reading catalog metadata");
+        }
+        const auto count = [&](const char* sql) {
+            return static_cast<std::uint64_t>(pragmaInteger(database.handle, sql));
+        };
+        result.activeLibraries = count("SELECT COUNT(*) FROM libraries WHERE lifecycle_state='active';");
+        result.forgottenLibraries = count("SELECT COUNT(*) FROM libraries WHERE lifecycle_state!='active';");
+        result.runs = count("SELECT COUNT(*) FROM catalog_runs;");
+        result.currentAlbums = count("SELECT COUNT(*) FROM current_albums;");
+        result.currentFiles = count("SELECT COUNT(*) FROM current_files;");
+        result.removedFiles = count("SELECT COUNT(*) FROM files WHERE removed_run IS NOT NULL;");
+        result.removedAlbums = count("SELECT COUNT(*) FROM albums WHERE removed_run IS NOT NULL;");
+        execute(database.handle, "COMMIT;");
+        info = std::move(result);
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot read catalog database information: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::ReadStatistics(const fs::path& databasePath, const std::vector<std::string>& libraryUids,
+    CatalogStatistics& statistics, std::string_view storageKind)
+{
+    try {
+        CatalogStatistics result;
+        Database database;
+        openCatalogSnapshot(database, databasePath, storageKind);
+        execute(database.handle, "BEGIN;");
+        if (pragmaInteger(database.handle, "PRAGMA user_version;") != 3) {
+            throw std::runtime_error("The catalog database has an unsupported schema version.");
+        }
+        validateSchema(database.handle);
+        const auto filter = libraryFilterSql(libraryUids.size());
+        const std::string scopedFiles =
+            "FROM current_files f JOIN libraries l ON l.id=f.library_id WHERE" + filter;
+        {
+            auto totals = prepare(database.handle, ("SELECT COUNT(*),COALESCE(SUM(f.size_bytes),0),"
+                "COALESCE(SUM(f.duration_seconds),0),COUNT(DISTINCT f.album_id) " + scopedFiles + ";").c_str());
+            bindLibraryFilter(database.handle, totals.handle, libraryUids);
+            if (sqlite3_step(totals.handle) != SQLITE_ROW) {
+                checkSqlite(sqlite3_errcode(database.handle), database.handle, "Reading catalog totals");
+            }
+            result.files = static_cast<std::uint64_t>(sqlite3_column_int64(totals.handle, 0));
+            result.totalBytes = static_cast<std::uint64_t>(sqlite3_column_int64(totals.handle, 1));
+            result.totalDurationSeconds = sqlite3_column_double(totals.handle, 2);
+            result.albums = static_cast<std::uint64_t>(sqlite3_column_int64(totals.handle, 3));
+        }
+        const auto group = [&](const std::string& expression, std::map<std::string, std::uint64_t>& target) {
+            auto query = prepare(database.handle, ("SELECT COALESCE(CAST(" + expression + " AS TEXT),'unknown'),"
+                "COUNT(*) " + scopedFiles + " GROUP BY 1;").c_str());
+            bindLibraryFilter(database.handle, query.handle, libraryUids);
+            int step;
+            while ((step = sqlite3_step(query.handle)) == SQLITE_ROW) {
+                target[columnText(query.handle, 0)] += static_cast<std::uint64_t>(sqlite3_column_int64(query.handle, 1));
+            }
+            if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Reading catalog statistics");
+        };
+        group("f.format", result.formats);
+        group("f.sample_rate_hz", result.sampleRates);
+        group("f.declared_bits_per_sample", result.bitDepths);
+        group("f.channels", result.channels);
+        for (const char* field : { "title", "album", "artists", "albumArtists", "trackNumber", "date", "genre" }) {
+            auto query = prepare(database.handle, ("SELECT COUNT(*) " + scopedFiles +
+                "AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.file_id=f.id AND t.field=? AND TRIM(t.value)!='');").c_str());
+            bindLibraryFilter(database.handle, query.handle, libraryUids);
+            bindText(database.handle, query.handle, static_cast<int>(libraryUids.size() + 1), field);
+            if (sqlite3_step(query.handle) != SQLITE_ROW) {
+                checkSqlite(sqlite3_errcode(database.handle), database.handle, "Reading missing tag counts");
+            }
+            result.missingTags[field] = static_cast<std::uint64_t>(sqlite3_column_int64(query.handle, 0));
+        }
+        {
+            auto query = prepare(database.handle, ("SELECT x.severity,x.code,COUNT(*) FROM findings x "
+                "LEFT JOIN current_files f ON f.id=x.file_id LEFT JOIN current_albums a ON a.id=x.album_id "
+                "JOIN libraries l ON l.id=COALESCE(f.library_id,a.library_id) WHERE" + filter +
+                "GROUP BY x.severity,x.code;").c_str());
+            bindLibraryFilter(database.handle, query.handle, libraryUids);
+            int step;
+            while ((step = sqlite3_step(query.handle)) == SQLITE_ROW) {
+                const auto total = static_cast<std::uint64_t>(sqlite3_column_int64(query.handle, 2));
+                result.findingSeverities[columnText(query.handle, 0)] += total;
+                result.findingCodes[columnText(query.handle, 1)] += total;
+            }
+            if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Reading catalog findings");
+        }
+        execute(database.handle, "COMMIT;");
+        statistics = std::move(result);
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot read catalog statistics: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::ReadCurrentFiles(const fs::path& databasePath, std::string_view libraryUid,
+    std::vector<CatalogCurrentFile>& files, std::string_view storageKind)
+{
+    try {
+        std::vector<CatalogCurrentFile> result;
+        Database database;
+        openCatalogSnapshot(database, databasePath, storageKind);
+        execute(database.handle, "BEGIN;");
+        validateSchema(database.handle);
+        auto query = prepare(database.handle, "SELECT l.library_uid,f.relative_path FROM current_files f "
+            "JOIN libraries l ON l.id=f.library_id WHERE l.library_uid=? AND l.lifecycle_state='active' "
+            "ORDER BY f.relative_path;");
+        bindText(database.handle, query.handle, 1, libraryUid);
+        int step;
+        while ((step = sqlite3_step(query.handle)) == SQLITE_ROW) {
+            result.push_back({ columnText(query.handle, 0), columnText(query.handle, 1) });
+        }
+        if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Reading current catalog files");
+        query = Statement{};
+        execute(database.handle, "COMMIT;");
+        files = std::move(result);
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot read current catalog files: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::PruneLibrary(const fs::path& databasePath, const CatalogLibraryInfo& library, bool preview,
+    CatalogPruneSummary& summary, std::string_view storageKind)
+{
+    try {
+        Database database;
+        openCatalogForWrite(database, databasePath, storageKind, "Opening catalog for pruning");
+        execute(database.handle, "BEGIN IMMEDIATE;");
+        std::int64_t libraryId = 0;
+        {
+            auto lookup = prepare(database.handle,
+                "SELECT id FROM libraries WHERE library_uid=? AND generation=? AND current_root=?;");
+            bindText(database.handle, lookup.handle, 1, library.libraryUid);
+            checkSqlite(sqlite3_bind_int64(lookup.handle, 2, static_cast<sqlite3_int64>(library.generation)),
+                database.handle, "Binding selected catalog generation");
+            bindText(database.handle, lookup.handle, 3, pathUtf8(library.currentRoot));
+            if (sqlite3_step(lookup.handle) != SQLITE_ROW) {
+                throw std::runtime_error("The catalog changed after selection; refresh and try again.");
+            }
+            libraryId = sqlite3_column_int64(lookup.handle, 0);
+        }
+        const auto runStatement = [&](const char* sql, const char* operation) {
+            auto statement = prepare(database.handle, sql);
+            checkSqlite(sqlite3_bind_int64(statement.handle, 1, libraryId), database.handle, operation);
+            stepDone(database.handle, statement.handle, operation);
+            return static_cast<std::uint64_t>(sqlite3_changes(database.handle));
+        };
+        CatalogPruneSummary result;
+        result.files = runStatement("DELETE FROM files WHERE library_id=?1 AND removed_run IS NOT NULL;",
+            "Pruning removed catalog files");
+        result.albums = runStatement("DELETE FROM albums WHERE library_id=?1 AND removed_run IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.album_id=albums.id);", "Pruning removed catalog albums");
+        result.runs = runStatement((std::string("DELETE FROM catalog_runs WHERE run_id IN (") + kPrunableRunsSql +
+            ");").c_str(), "Pruning unreferenced catalog runs");
+        result.generation = library.generation;
+        const bool changed = result.files + result.albums + result.runs > 0;
+        if (preview || !changed) {
+            execute(database.handle, "ROLLBACK;");
+            summary = result;
+            return true;
+        }
+        auto update = prepare(database.handle,
+            "UPDATE libraries SET generation=generation+1,updated_utc=? WHERE id=? AND generation=?;");
+        bindText(database.handle, update.handle, 1, utcNow());
+        checkSqlite(sqlite3_bind_int64(update.handle, 2, libraryId), database.handle, "Binding catalog library");
+        checkSqlite(sqlite3_bind_int64(update.handle, 3, static_cast<sqlite3_int64>(library.generation)),
+            database.handle, "Binding catalog generation");
+        stepDone(database.handle, update.handle, "Advancing catalog generation");
+        if (sqlite3_changes(database.handle) != 1) {
+            throw std::runtime_error("The catalog changed after selection; refresh and try again.");
+        }
+        if (pragmaInteger(database.handle, "SELECT COUNT(*) FROM pragma_foreign_key_check;") != 0) {
+            throw std::runtime_error("Pruning would leave invalid foreign keys.");
+        }
+        validateCatalogContract(database.handle);
+        execute(database.handle, "COMMIT;");
+        result.generation = library.generation + 1;
+        summary = result;
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot prune catalog '{}': {}", library.name, error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::Optimize(const fs::path& databasePath, std::string_view storageKind)
+{
+    try {
+        Database database;
+        openCatalogForWrite(database, databasePath, storageKind, "Opening catalog for optimization");
+        execute(database.handle, "ANALYZE;");
+        execute(database.handle, "PRAGMA optimize;");
+        execute(database.handle, "VACUUM;");
+        execute(database.handle, "PRAGMA wal_checkpoint(TRUNCATE);");
+        checkSqlite(database.Close(), database.handle, "Closing optimized catalog");
+        return Validate(databasePath, storageKind);
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot optimize catalog database: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::RestoreFromBackup(const fs::path& databasePath, const fs::path& candidate,
+    std::string_view storageKind)
+{
+    fs::path staged;
+    try {
+        const auto live = fs::canonical(databasePath);
+        const auto source = fs::canonical(candidate);
+        if (samePath(live, source)) throw std::runtime_error("The backup is the live catalog database.");
+        if (!Validate(source, "auto")) throw std::runtime_error("The selected backup is not a valid catalog.");
+        fs::path stagedName{ "." };
+        stagedName += live.filename();
+        stagedName += ".restore-" + newScanId() + ".tmp";
+        staged = live.parent_path() / stagedName;
+        if (!Backup(source, staged, "auto")) throw std::runtime_error("Cannot stage the selected backup.");
+        {
+            Database database;
+            openCatalogForWrite(database, live, storageKind, "Opening catalog for restore");
+            execute(database.handle, "PRAGMA wal_checkpoint(TRUNCATE);");
+            auto mode = prepare(database.handle, "PRAGMA journal_mode=DELETE;");
+            if (sqlite3_step(mode.handle) != SQLITE_ROW || columnText(mode.handle, 0) != "delete") {
+                throw std::runtime_error("The catalog is in use; close other programs using it and try again.");
+            }
+            mode = Statement{};
+            checkSqlite(database.Close(), database.handle, "Closing catalog before restore");
+        }
+        for (const char* suffix : { "-wal", "-shm", "-journal" }) {
+            auto sidecar = live;
+            sidecar += suffix;
+            if (fs::symlink_status(sidecar).type() != fs::file_type::not_found) {
+                throw std::runtime_error("The catalog still has an open journal; close other programs and try again.");
+            }
+        }
+        fs::rename(staged, live);
+        staged.clear();
+        return Validate(live, storageKind);
+    }
+    catch (const std::exception& error) {
+        if (!staged.empty()) {
+            std::error_code ignored;
+            fs::remove(staged, ignored);
+        }
+        spdlog::error("Cannot restore catalog database: {}", error.what());
+        return false;
+    }
+}

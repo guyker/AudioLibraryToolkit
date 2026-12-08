@@ -56,10 +56,12 @@ catalog file. Existing export files are never overwritten.
 Use `track-duplicates --library-id <id> [...] --report <file>` to report exact track matches from hashes already
 stored in SQLite. It distinguishes byte-identical files from equal decoded PCM, reports missing evidence without
 decoding on demand, and does not add track groups to album quarantine.
-In Desktop, **Catalog library > Manage saved collections** shows database collections even after their Settings
+In Desktop, the **Database** panel shows database collections even after their Settings
 entries are removed. Forgetting excludes a collection from matching but retains its data and root reservation;
 permanent removal first requires a validated backup of the shared SQLite database. Neither action modifies source
-files or external catalog exports.
+files or external catalog exports. Worker clients can also inspect, check, back up, optimize and restore the
+database, list saved files missing from disk, relocate a moved collection and prune removed history
+(`database.maintenance.v1`; see `docs/api/worker-protocol-v1.md`).
 Run `AudioLibraryToolkit` without arguments for the interactive menu. The conversion command requires an FFmpeg
 executable; lossy targets also require its `libmp3lame` (MP3) or `libopus` (Opus) encoder; AAC uses FFmpeg's native
 `aac` encoder.
