@@ -104,7 +104,7 @@ async function exercise(groupCount) {
   const alert = () => document.querySelector(".alert");
   await until(() => document.querySelector(".settings-page"), "start page");
   button("Find duplicates").click();
-  const find = () => [...document.querySelectorAll(".duplicate-results-status button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
+  const find = () => [...document.querySelectorAll(".page-action-bar button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
   await until(find, "Find screen");
   await until(() => !find().disabled, "profile ready");
   await document.fonts.ready;

@@ -93,7 +93,7 @@ function installBridge(report, profiles) {
 async function exercise() {
   const check = (value, message) => { if (!value) throw Error(message); };
   const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
-  const find = () => [...document.querySelectorAll(".duplicate-results-status button")]
+  const find = () => [...document.querySelectorAll(".page-action-bar button")]
     .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
   const checks = () => [...document.querySelectorAll('input[name$="-catalog"]')];
   const filter = (label) => [...document.querySelectorAll(".catalog-picker-filter button")]
@@ -195,7 +195,7 @@ async function exercise() {
   filter("Ready only").click();
   await until(() => checks().length === 2, "return to ready collections");
   check(document.querySelector(".duplicate-results-status--none")?.textContent.includes("Not searched yet") &&
-    find().textContent.trim() === "Find duplicates" && !document.querySelector(".form-actions .primary-button"),
+    find().textContent.trim() === "Find duplicates" && !document.querySelector(".operation-form .primary-button"),
     "Before any search the status panel owns the only search action");
   await idle();
   check(window.findRequests.length === 0 && window.reportRequests.length === 0, "No automatic initial work");
@@ -441,7 +441,7 @@ async function exercise() {
   await until(() => checks().length === 1 && !checks()[0].disabled, "track-duplicate collection");
   checks()[0].click();
   await settle();
-  document.querySelector(".form-actions .primary-button").click();
+  document.querySelector(".page-action-bar .primary-button").click();
   await until(() => window.operationRequests.length === operationRequestOffset + 1, "track-duplicate request");
   const trackRequest = window.operationRequests[operationRequestOffset];
   check(trackRequest.operation === "trackDuplicates" && trackRequest.mode === "run" &&
@@ -523,9 +523,10 @@ async function exercise() {
     pageText().includes("flac"), "Overview shows database facts, attention items and statistics");
 
   tab("Maintenance").click();
-  await until(() => button("Optimize…"), "maintenance tab");
+  await until(() => button("Optimize…")?.closest(".page-action-bar"), "persistent maintenance action");
   button("Optimize…").click();
-  await until(() => pageText().includes("Optimized: 4.0 MB → 2.0 MB"), "optimize result");
+  await until(() => document.querySelector(".page-action-summary")?.textContent.includes("Optimized: 4.0 MB → 2.0 MB"),
+    "optimize result");
 
   tab("Export").click();
   await until(() => window.inventoryRequests.length > inventoryCount || checks().length > 0, "export inventory");
@@ -534,8 +535,8 @@ async function exercise() {
   await until(() => checks().length >= 1 && !checks()[0].disabled, "CSV export collection");
   if (!checks()[0].checked) checks()[0].click();
   await settle();
-  check(!document.querySelector(".form-actions .primary-button").disabled, "Export is ready to preview");
-  document.querySelector(".form-actions .primary-button").click();
+  check(!document.querySelector(".page-action-bar .primary-button").disabled, "Export is ready to preview");
+  document.querySelector(".page-action-bar .primary-button").click();
   await until(() => window.operationRequests.length === operationRequestOffset + 2, "CSV export preview request");
   const exportPreviewRequest = window.operationRequests[operationRequestOffset + 1];
   check(exportPreviewRequest.operation === "exportCatalogCsv" && exportPreviewRequest.mode === "preview" &&
@@ -551,7 +552,7 @@ async function exercise() {
   });
   await until(() => document.querySelector(".export-preview")?.textContent.includes("1 matching tracks"),
     "catalog export preview result");
-  document.querySelector(".form-actions .primary-button").click();
+  document.querySelector(".page-action-bar .primary-button").click();
   await until(() => window.operationRequests.length === operationRequestOffset + 3, "CSV export request");
   const exportRequest = window.operationRequests[operationRequestOffset + 2];
   check(exportRequest.operation === "exportCatalogCsv" && exportRequest.mode === "run" &&
@@ -601,7 +602,7 @@ async function exercise() {
     "MISSING_TITLE, BAD_DATE, MISSING_TITLE");
   findingCodes.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
-  document.querySelector(".form-actions .primary-button").click();
+  document.querySelector(".page-action-bar .primary-button").click();
   await until(() => window.operationRequests.length === operationRequestOffset + 4, "catalog-guided repair preview");
   const repairRequest = window.operationRequests[operationRequestOffset + 3];
   check(repairRequest.operation === "repair" && repairRequest.mode === "preview" &&

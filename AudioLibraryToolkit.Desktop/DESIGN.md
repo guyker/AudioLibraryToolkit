@@ -67,7 +67,9 @@ effective `MetadataSidecars` policy and `Format` for the target (labelled "from 
 `required`, and sends `metadataSidecar` only when the run differs from Settings. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
 add/remove/browse, and preserves unknown per-entry members. Compact rows keep the name and a minimum-width folder
 field on one line when space permits, wrap on narrower windows, and show a labelled Enabled/Disabled switch.
-Long source lists scroll within the workbench, not the outer document; the Save action remains reachable.
+The workbench scrolls independently of the bottom action bar. Primary run, preview, search, save and database
+actions remain visible without overlaying the form. Record-specific actions and backup restore stay beside the
+records or explanations they apply to.
 Removing a row changes configuration only.
 Before removing a source entry from Settings, the renderer explains that its database records and saved-root reservation
 remain. All database actions live in the **Database** panel (`DatabasePanel.tsx`, rail Data › Database), with
@@ -150,7 +152,7 @@ Filtering changes visibility only, retaining checked collections and displayed r
 The list reports how many collections are shown and shows each collection's source. Unready collections remain
 disabled when revealed; an empty ready view directs users to **Not ready** for the reason.
 **Refresh collections** re-runs only the inventory; it never rescans audio and does not affect displayed results.
-Collection checkboxes edit the next search's inputs only. The always-visible status panel owns the only search action:
+Collection checkboxes edit the next search's inputs only. The bottom action bar owns the only search action:
 **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search again** (primary when the
 displayed report is unavailable), out-of-date or unverifiable results offer **Update results (N collections)**, and the
 checking/searching states offer none. That action explicitly starts one search
@@ -219,7 +221,7 @@ Reader failures remain visible errors. Draft collection edits preserve submitted
 identity. Page navigation and editing the next report's output filename do not invalidate duplicate results (UI-K-009).
 Validated groups become available before advisory scoring,
 so a scoring failure cannot hide the report. Loading results or returning to Find never scrolls or moves focus
-automatically. A status notice beside the search action announces that results are available below and shows the
+automatically. A status notice in the search form announces that results are available below and shows the
 duplicate-group count, marking outdated results explicitly. **View results** scrolls to and focuses the results region
 only on user activation, keeping its heading below the sticky operation-status strip. Manual scrolling remains available.
 Loaded results identify their report path.
@@ -272,7 +274,7 @@ caches for each call and shares the same scoring rules.
 Each group has a copy button restricted to its selected albums; the global copy button still sends all selected albums.
 Both share the same confirmation and worker request flow. Completing a group copy clears only its submitted selections,
 preserving selections in other groups. Copy completion is reported without removing albums from the review list or source.
-The Find action stays with the catalog and report paths, above a separate, collapsible review section. The profile
+The catalog and report paths stay above a separate, collapsible review section. The profile
 controls identify which profile produced the current suggestions; the group filter affects visibility, not selection
 or the scope of the global copy. Filtered-out groups stay mounted with `hidden`, so changing the filter does not
 remount the list and keeps groups expanded. Groups start collapsed. Expanding one mounts its editions and group-scoped

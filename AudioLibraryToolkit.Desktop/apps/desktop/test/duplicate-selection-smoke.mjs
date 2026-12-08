@@ -98,7 +98,7 @@ async function exercise() {
   const checks = () => [...document.querySelectorAll(".duplicate-album-choice input")].map((item) => item.checked);
   await until(() => window.finishLoadingProfile && document.querySelector(".settings-page"), "profile loading");
   button("Find duplicates").click();
-  const find = () => [...document.querySelectorAll(".duplicate-results-status button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
+  const find = () => [...document.querySelectorAll(".page-action-bar button")].find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
   await until(find, "Find screen");
   await until(() => document.querySelector('input[name="duplicates-catalog"]'), "ready catalog");
   document.querySelector('input[name="duplicates-catalog"]').click();
@@ -124,8 +124,7 @@ async function exercise() {
   const heading = document.querySelector(".duplicate-report-summary-heading").getBoundingClientRect();
   const viewResultsWorks = heading.top >= document.querySelector(".run-status").getBoundingClientRect().bottom &&
     heading.top < workbench.getBoundingClientRect().bottom;
-  const reviewRegion = document.querySelector(".duplicate-review");
-  const findBeforeResults = !reviewRegion.contains(find()) && !!(find().compareDocumentPosition(reviewRegion) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const findOutsideResults = !!find().closest(".page-action-bar") && !workbench.contains(find());
   const matchHelp = document.querySelector('button[aria-label="About direct matches and confidence"]');
   matchHelp.focus();
   const tip = document.getElementById(matchHelp.getAttribute("aria-describedby"));
@@ -221,7 +220,7 @@ async function exercise() {
   await new Promise((resolve) => setTimeout(resolve, 50));
   const navigationDoesNotScroll = workbench.scrollTop <= 1;
   const retainedWithoutSearch = !!summary() && window.findRuns === runsBeforeNavigation;
-  return { waitingForProfile, findBeforeResults, tooltipVisible, keptFocus, initial, label, allAlbumsCanBeSelected,
+  return { waitingForProfile, findOutsideResults, tooltipVisible, keptFocus, initial, label, allAlbumsCanBeSelected,
     afterUncheck, review, evidenceDeferred, differenceText, dates, scopeVisible, loadingProtected, staleReportIgnored,
     resultSurvivesNavigation, retainedWithoutSearch, noSavedFileLoading,
     initialResultsDoNotScroll, availabilityNotice, manualScrollingWorks, viewResultsWorks,
@@ -253,7 +252,7 @@ app.whenReady().then(async () => {
   phase = "Find interaction";
   const ui = await window.webContents.executeJavaScript(`(${exercise})()`);
   assert.equal(ui.waitingForProfile, true);
-  assert.equal(ui.findBeforeResults, true);
+  assert.equal(ui.findOutsideResults, true);
   assert.equal(ui.tooltipVisible, true);
   assert.equal(ui.keptFocus, true);
   assert.deepEqual(ui.initial, [true, false]); // The saved portable profile keeps the MP3.

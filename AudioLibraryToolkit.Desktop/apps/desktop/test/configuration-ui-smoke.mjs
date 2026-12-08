@@ -350,11 +350,14 @@ async function settingsScrollLayout() {
     rootHeight: root.clientHeight, rootScrollHeight: root.scrollHeight,
     workbenchHeight: workbench.clientHeight, workbenchScrollHeight: workbench.scrollHeight,
   };
+  const save = [...document.querySelectorAll(".page-action-bar button")]
+    .find((button) => button.textContent === "Validate and save backend settings");
+  const before = save.getBoundingClientRect();
   workbench.scrollTop = workbench.scrollHeight;
-  const save = [...document.querySelectorAll("button")]
-    .find((button) => button.textContent === "Validate and save backend settings").getBoundingClientRect();
+  const after = save.getBoundingClientRect();
   workbench.scrollTop = 0;
-  return { ...dimensions, saveReachable: save.top >= viewport.top && save.bottom <= viewport.bottom };
+  return { ...dimensions, saveReachable: before.top >= viewport.bottom && before.bottom <= innerHeight &&
+    before.top === after.top };
 }
 
 async function exercise() {
@@ -483,7 +486,7 @@ async function exercise() {
   window.rejectRestore = false;
   window.failDefaults = true;
   button("Restore defaults").click();
-  await until(() => document.querySelector(".inline-message")?.textContent.includes("defaults unavailable"));
+  await until(() => document.querySelector(".page-action-summary")?.textContent.includes("defaults unavailable"));
   const failedRestorePreservesDraft = document.getElementById("config-Tools.FFmpeg.Flac.BitsPerSample").value === "24";
   window.failDefaults = false;
   button("Restore defaults").click();
@@ -500,7 +503,17 @@ async function exercise() {
   button("Validate and save backend settings").click();
   await until(() => window.saveCount > savedBeforeScan);
   button("Catalog library").click();
-  await until(() => button("Build catalog"));
+  const buildCatalog = await until(() => button("Build catalog"));
+  await until(() => document.querySelector(".page-action-summary")?.textContent.includes("2 libraries selected"));
+  const scroller = document.querySelector(".workbench");
+  const initialActionTop = buildCatalog.getBoundingClientRect().top;
+  scroller.scrollTop = scroller.scrollHeight;
+  if (!buildCatalog.closest(".page-action-bar") || scroller.contains(buildCatalog) ||
+      initialActionTop < 0 || initialActionTop !== buildCatalog.getBoundingClientRect().top ||
+      buildCatalog.getBoundingClientRect().bottom > innerHeight) {
+    throw Error("Build catalog should stay visible outside the form scroller with the selection summary");
+  }
+  scroller.scrollTop = 0;
   const selectors = [...document.querySelectorAll(".operation-form select")];
   const tier = selectors.find((select) => select.textContent.includes("Analyze"));
   const archive = document.querySelector(".catalog-outputs select").value;
@@ -560,7 +573,7 @@ async function exercise() {
   button("Duplicate selection").click();
   await until(() => document.querySelector(".duplicate-profile-editor"));
   button("Restore defaults").click();
-  await until(() => document.querySelector(".inline-message")?.textContent.includes("Profile defaults restored"));
+  await until(() => document.querySelector(".page-action-summary")?.textContent.includes("Profile defaults restored"));
   const profileResetDraftOnly = window.savedProfiles === undefined;
   button("Save duplicate-selection profiles").click();
   await until(() => window.savedProfiles);
@@ -902,7 +915,7 @@ app.whenReady().then(async () => {
     const scrolling = await window.webContents.executeJavaScript(`(${settingsScrollLayout})()`);
     assert.ok(scrolling.rootScrollHeight <= scrolling.rootHeight, JSON.stringify(scrolling));
     assert.ok(scrolling.workbenchScrollHeight > scrolling.workbenchHeight, "Long settings page is not scrollable");
-    assert.ok(scrolling.saveReachable, "Save is unreachable at the bottom of the settings scroller");
+    assert.ok(scrolling.saveReachable, "Save should remain visible outside the settings scroller");
   }
   window.setContentSize(1360, 900);
   await window.webContents.executeJavaScript('document.querySelector(".glyph-convert").parentElement.click()');

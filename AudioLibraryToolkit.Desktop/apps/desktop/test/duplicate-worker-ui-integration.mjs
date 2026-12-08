@@ -86,7 +86,7 @@ async function runIntegration() {
       };
       const button = (text) => [...document.querySelectorAll("button")]
         .find((item) => item.textContent.trim() === text);
-      const find = () => [...document.querySelectorAll(".duplicate-results-status button")]
+      const find = () => [...document.querySelectorAll(".page-action-bar button")]
         .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
       window.confirm = () => true;
       await until(() => document.querySelector(".run-source-list input:checked"));
@@ -128,7 +128,7 @@ async function runIntegration() {
       };
       const button = (text) => [...document.querySelectorAll("button")]
         .find((item) => item.textContent.trim() === text);
-      const find = () => [...document.querySelectorAll(".duplicate-results-status button")]
+      const find = () => [...document.querySelectorAll(".page-action-bar button")]
         .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
       let runs = 0;
       window.audioLibrary.onOperationResult(() => runs++);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   CatalogCollection,
   CatalogPruneRecord,
@@ -83,8 +84,9 @@ function UnsupportedNote({ supported }: { supported: boolean | null }) {
     : null;
 }
 
-export function DatabaseOverview({ supported, busy, collections, onOpenCollections }: CommonProps & {
+export function DatabaseOverview({ supported, busy, collections, actionBar, onOpenCollections }: CommonProps & {
   collections: CatalogCollection[];
+  actionBar: HTMLElement | null;
   onOpenCollections: () => void;
 }) {
   const [info, setInfo] = useState<DatabaseInfoRecord | null>(null);
@@ -151,8 +153,6 @@ export function DatabaseOverview({ supported, busy, collections, onOpenCollectio
     <section className="database-panel" aria-label="Database overview">
       <UnsupportedNote supported={supported} />
       <div className="catalog-manager-toolbar">
-        <button className="quiet-button compact-button" type="button" disabled={loading || supported === false}
-          onClick={() => void load()}>{loading ? "Refreshing…" : "Refresh"}</button>
         <button className="quiet-button compact-button" type="button"
           disabled={working !== "" || supported === false} onClick={() => void checkIntegrity()}
           title="Runs SQLite integrity and foreign-key checks. Read-only.">
@@ -164,7 +164,11 @@ export function DatabaseOverview({ supported, busy, collections, onOpenCollectio
           {working === "backup" ? "Backing up…" : "Back up now…"}
         </button>
       </div>
-      {message && <p className="inline-message" role="status">{message}</p>}
+      {actionBar && createPortal(<>
+        <span className="page-action-summary" role="status">{message || "Database overview"}</span>
+        <button className="quiet-button" type="button" disabled={loading || supported === false}
+          onClick={() => void load()}>{loading ? "Refreshing…" : "Refresh"}</button>
+      </>, actionBar)}
 
       {(notInSettings > 0 || withConflicts > 0) && (
         <div className="database-attention" role="note">
@@ -229,7 +233,10 @@ export function DatabaseOverview({ supported, busy, collections, onOpenCollectio
   );
 }
 
-export function DatabaseMaintenance({ supported, busy, onChanged }: CommonProps & { onChanged: () => void }) {
+export function DatabaseMaintenance({ supported, busy, actionBar, onChanged }: CommonProps & {
+  actionBar: HTMLElement | null;
+  onChanged: () => void;
+}) {
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState("");
 
@@ -286,8 +293,6 @@ export function DatabaseMaintenance({ supported, busy, onChanged }: CommonProps 
               <h3>Optimize and compact</h3>
               <p className="field-note">Refreshes query statistics and reclaims free pages. Saved data is unchanged.</p>
             </div>
-            <button className="quiet-button compact-button" type="button" disabled={disabled}
-              onClick={() => void optimize()}>{working === "optimize" ? "Optimizing…" : "Optimize…"}</button>
           </div>
         </article>
         <article className="catalog-manager-card">
@@ -301,7 +306,11 @@ export function DatabaseMaintenance({ supported, busy, onChanged }: CommonProps 
           </div>
         </article>
       </div>
-      {message && <p className="inline-message" role="status">{message}</p>}
+      {actionBar && createPortal(<>
+        <span className="page-action-summary" role="status">{message || "Database maintenance"}</span>
+        <button className="quiet-button" type="button" disabled={disabled}
+          onClick={() => void optimize()}>{working === "optimize" ? "Optimizing…" : "Optimize…"}</button>
+      </>, actionBar)}
       <p className="safety-note">
         Database tools change only the catalog database and the backup files you choose. Source folders are never modified.
       </p>

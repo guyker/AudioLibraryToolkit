@@ -115,6 +115,9 @@ the worker `flac` object, lists them in the confirmation, never writes them to t
 when they change, and **Use saved values** clears them. The panel is not gated on the `convert.flac-settings.v1` feature
 because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
+The bottom action bar keeps the current run, preview, search, save or primary database action visible while
+the form scrolls. Operation pages summarize the selected libraries or collections and indicate folder exclusions.
+Collection-specific actions and backup restore remain with their context.
 Duplicate review is report-first. **Find duplicates** lists shared SQLite catalogs from the worker inventory.
 Every collection starts unchecked on the first visit, regardless of its configured active state.
 On Convert, Catalog, Repair, Find duplicates, Track duplicates and Export, **Choose folders** defaults to all
@@ -122,9 +125,9 @@ subfolders included. Expand a branch to browse it, uncheck a folder to skip its 
 **Include all folders** to reset that collection for that action. Selection remains private to the current session.
 Catalog refreshes keep previously saved rows under excluded folders and do not replace full JSON exports.
 Changing duplicate folder scope requires a fresh search; use an unscoped search for whole-album review copies.
-The list defaults to **Ready only**; unready collections remain disabled when revealed. The user selects a ready set, then starts the search from the status panel, which always appears below
-the page heading: **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search
-again**, and out-of-date results offer **Update results (N collections)**. There is no separate bottom search button.
+The list defaults to **Ready only**; unready collections remain disabled when revealed. The user selects a ready set,
+then starts the search from the bottom action bar: **Not searched yet** offers **Find duplicates (N collections)**,
+**Up to date** offers **Search again**, and out-of-date results offer **Update results (N collections)**.
 Only that explicit action searches the selected library IDs, without rescanning audio.
 Checkbox edits never start or cancel a search or report preparation; an in-flight search retains its submitted inputs.
 Removing the last choice keeps the previous results visible and disables Find until a collection is selected.
@@ -153,7 +156,7 @@ During replacement preparation a prior report stays visible but cannot open fold
 leaves it unavailable until a new Find successfully loads its report.
 A duplicate search only writes a new report file: it never copies, moves or
 deletes albums and never re-sends earlier checkbox selections. Loading results or returning to Find preserves the
-scroll position. A notice beside the search action announces the available results and duplicate-group count below,
+scroll position. A notice in the search form announces the available results and duplicate-group count below,
 marking outdated results; **View results** scrolls to and focuses them only when activated. Users can also scroll manually.
 Results appear in a separate **Results** panel below the search setup; its sticky header shows the group count, search
 time, a freshness chip and **Close results**, and it shows an empty or searching state before results exist.
@@ -303,7 +306,7 @@ rather than an invented cause.
       output-root filenames without creating files. Refreshing defaults does not replace manually edited paths.
 - [ ] Conversion/repair require preview then execute.
 - [x] Review copies send only explicitly selected album paths, require confirmation and never modify source albums.
-- [x] The status-panel search action (**Find duplicates**, **Search again**, **Update results**) sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
+- [x] The action-bar search (**Find duplicates**, **Search again**, **Update results**) sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
       the report stays visible after a run and after a review copy.
 - [ ] Catalog inventory shows ready SQLite catalogs as selectable and other catalogs as disabled with a reason;
       all collections initially remain unchecked, including active ready ones.

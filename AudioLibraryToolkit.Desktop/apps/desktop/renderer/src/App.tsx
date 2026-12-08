@@ -417,6 +417,7 @@ export function App() {
   const [audioInputPath, setAudioInputPath] = useState("");
   const [sourceOverrides, setSourceOverrides] = useState<Record<string, boolean>>({});
   const [folderScopes, setFolderScopes] = useState<Record<string, string[]>>({});
+  const [databaseActionBar, setDatabaseActionBar] = useState<HTMLElement | null>(null);
   const [albumEstimates, setAlbumEstimates] = useState<Record<string, { count?: number; error?: string }>>({});
   const [operationPaths, setOperationPaths] = useState({
     catalogDirectory: "", reportPath: "", trackDuplicateReportPath: "",
@@ -2230,6 +2231,21 @@ export function App() {
     await refreshUnfinishedWork();
   }
 
+  const settingsSave = configurationTab === "Backend connection" ? {
+    label: "Save desktop settings", run: saveSettings, title: buttonHelp.saveDesktop,
+  } : configurationTab === "Library work" ? {
+    label: "Save library work settings", run: saveLibraryWorkSettings,
+  } : configurationTab === "Duplicate selection" ? duplicateSelectionProfiles && {
+    label: "Save duplicate-selection profiles", run: saveDuplicateSelectionProfiles,
+  } : configurationSnapshot && {
+    label: "Validate and save backend settings", run: saveBackendConfiguration, title: buttonHelp.saveBackend,
+  };
+  const selectionCount = usesConfiguredSources ? selectedSources.length
+    : usesCatalogInput && usesCatalogPicker ? selectedCatalogs.length : null;
+  const hasFolderExclusions = usesConfiguredSources ? inputFolderExclusions.some((folders) => folders.length > 0)
+    : usesCatalogInput ? hasCatalogFolderExclusions : repairFolderExclusions.length > 0;
+  const selectionLabel = usesConfiguredSources ? "library" : "collection";
+
   return (
     <div className="shell">
       <aside className="rail">
@@ -2279,6 +2295,7 @@ export function App() {
         </div>
       </aside>
 
+      <div className="workbench-layout">
       <main className="workbench">
         <section className="run-status" aria-label="Operation status">
           <span className={`status-mark mark-${runState}`} aria-hidden="true">
@@ -2453,9 +2470,11 @@ export function App() {
 
         {screen === "database" ? (
           <DatabaseOverview key={databaseRevision} supported={databaseSupported} busy={isRunning}
-            collections={catalogInventory} onOpenCollections={() => void openDatabaseTab("collections")} />
+            collections={catalogInventory} actionBar={databaseActionBar}
+            onOpenCollections={() => void openDatabaseTab("collections")} />
         ) : screen === "databaseMaintenance" ? (
-          <DatabaseMaintenance supported={databaseSupported} busy={isRunning} onChanged={databaseChanged} />
+          <DatabaseMaintenance supported={databaseSupported} busy={isRunning} actionBar={databaseActionBar}
+            onChanged={databaseChanged} />
         ) : screen === "catalogManager" ? (
           <section className="catalog-manager-panel" aria-label="Saved collection manager">
             <div className="section-heading">
@@ -2465,14 +2484,8 @@ export function App() {
                 these records. Overlapping roots remain reserved until saved data is permanently removed.
               </p>
             </div>
-            <div className="catalog-manager-toolbar">
-              <button className="quiet-button compact-button" type="button" disabled={catalogInventoryLoading}
-                onClick={() => void refreshCatalogInventory()}>
-                {catalogInventoryLoading ? "Refreshing…" : "Refresh collections"}
-              </button>
-              {catalogInventorySupported && catalogMaintenanceSupported === false &&
-                <span className="field-note">Update the backend to manage saved collections.</span>}
-            </div>
+            {catalogInventorySupported && catalogMaintenanceSupported === false &&
+              <p className="field-note">Update the backend to manage saved collections.</p>}
             {catalogInventoryMessage && <p className="inline-message" role="alert">{catalogInventoryMessage}</p>}
             {catalogManagerMessage && <p className="inline-message" role="status">{catalogManagerMessage}</p>}
             {!catalogInventoryLoading && !catalogInventoryMessage && catalogInventory.length === 0 &&
@@ -2640,9 +2653,6 @@ export function App() {
                       settingsDraft.backendPath !== settings.backendPath || settingsDraft.configPath !== settings.configPath}>
                     {checkingUpgrade ? "Checking configuration..." : "Check for configuration update"}
                   </button>
-                  <button className="primary-button" onClick={() => void saveSettings()} title={buttonHelp.saveDesktop} type="button">
-                    Save desktop settings
-                  </button>
                 </div>
                 {configurationSnapshot && (
                   <p className="configuration-location">
@@ -2666,9 +2676,6 @@ export function App() {
                   One Pause button uses this policy. Already running tracks finish safely; completed work is kept.
                   The policy is saved by the desktop and applies to newly started or resumed operations.
                 </p>
-                <button className="primary-button" type="button" onClick={() => void saveLibraryWorkSettings()}>
-                  Save library work settings
-                </button>
               </div>
             ) : configurationTab === "Duplicate selection" ? (
               <div className="configuration-panel" role="tabpanel">
@@ -2735,10 +2742,6 @@ export function App() {
                       );
                     })()}
                     <div className="configuration-actions">
-                      <button className="primary-button" type="button"
-                        onClick={() => void saveDuplicateSelectionProfiles()}>
-                        Save duplicate-selection profiles
-                      </button>
                       <span className="safety-note">
                         The quality-first, portable and best-tagged profiles are stored separately from backend
                         configuration. Changes apply to suggestions when you select Apply profile.
@@ -2797,9 +2800,6 @@ export function App() {
                       );
                     })}
                     <div className="configuration-actions">
-                      <button className="primary-button" onClick={() => void saveBackendConfiguration()} title={buttonHelp.saveBackend} type="button">
-                        Validate and save backend settings
-                      </button>
                       <span className="safety-note">
                         Comments and unknown keys are preserved. An edited list, such as the media directories,
                         is replaced as a whole, so comments inside that list are lost.
@@ -2810,11 +2810,6 @@ export function App() {
                   <p className="configuration-note">Choose a backend and use its existing configuration, or create one from defaults.</p>
                 )}
               </div>
-            )}
-            {(configurationMessage || settingsMessage || duplicateProfileMessage) && (
-              <p className="inline-message" role="status">
-                {configurationMessage || settingsMessage || duplicateProfileMessage}
-              </p>
             )}
           </section>
         ) : (
@@ -2853,18 +2848,6 @@ export function App() {
                           : " · Select one or more collections below, then find duplicates."
                         : " · Choose the catalog folder below, then find duplicates.")}
                     </div>
-                    {duplicateSearchAction && (
-                      <button className={duplicateSearchState === "current" && duplicateReportAvailable
-                        ? "quiet-button compact-button" : "primary-button compact-button"} type="button"
-                        title={duplicateSearchState === "current"
-                          ? "Runs the same search again and writes a new report. The displayed results already match the selection."
-                          : undefined}
-                        disabled={duplicateSearchDisabled}
-                        onClick={() => void startOperation()}>
-                        {duplicateSearchState === "none" && <DuplicateIcon name="search" />}
-                        {duplicateSearchAction}
-                      </button>
-                    )}
                   </section>
                   {duplicateLoadingMessage && !duplicatePreparation &&
                     <p role="status">{duplicateLoadingMessage}</p>}
@@ -3479,17 +3462,6 @@ export function App() {
                 </section>
               )}
               <div className="form-actions">
-                {selectedOperation !== "duplicates" && (
-                  <button className="primary-button" disabled={isRunning ||
-                    (usesConfiguredSources && selectedSources.length === 0) ||
-                    (usesCatalogInput && (duplicateInputsPending || selectedCatalogs.length === 0))}
-                    onClick={() => void startOperation()} type="button">
-                    {selectedOperation && (selectedOperation === "convert" || selectedOperation === "repair" ||
-                      selectedOperation === "exportCatalogCsv") && !previewReady
-                      ? selectedOperation === "exportCatalogCsv" ? "Preview export" : "Preview plan"
-                      : metadata?.verb ?? "Start operation"}
-                  </button>
-                )}
                 <span className="safety-note">
                   {selectedOperation === "duplicates"
                     ? reportPath.trim() ? "Find writes a report only. It never copies, moves or deletes albums."
@@ -3620,6 +3592,59 @@ export function App() {
           </div>
         )}
       </main>
+      {selectedOperation ? (
+        <footer className="page-action-bar" aria-label="Operation actions">
+          <span className="page-action-summary">
+            {selectionCount !== null
+              ? `${selectionCount.toLocaleString()} ${selectionCount === 1 ? selectionLabel
+                : usesConfiguredSources ? "libraries" : "collections"} selected`
+              : selectedOperation === "repair" ? inputPath ? "Library folder selected" : "No library folder selected"
+                : "Catalog search"}
+            {hasFolderExclusions && " · Folder exclusions apply"}
+          </span>
+          {selectedOperation === "duplicates" ? duplicateSearchAction && (
+            <button className={duplicateSearchState === "current" && duplicateReportAvailable
+              ? "quiet-button" : "primary-button"} type="button"
+              title={duplicateSearchState === "current"
+                ? "Runs the same search again and writes a new report. The displayed results already match the selection."
+                : undefined}
+              disabled={duplicateSearchDisabled} onClick={() => void startOperation()}>
+              {duplicateSearchState === "none" && <DuplicateIcon name="search" />}
+              {duplicateSearchAction}
+            </button>
+          ) : (
+            <button className="primary-button" type="button" disabled={isRunning ||
+              (usesConfiguredSources && selectedSources.length === 0) ||
+              (usesCatalogInput && (duplicateInputsPending || selectedCatalogs.length === 0))}
+              onClick={() => void startOperation()}>
+              {(selectedOperation === "convert" || selectedOperation === "repair" ||
+                selectedOperation === "exportCatalogCsv") && !previewReady
+                ? selectedOperation === "exportCatalogCsv" ? "Preview export" : "Preview plan"
+                : metadata?.verb ?? "Start operation"}
+            </button>
+          )}
+        </footer>
+      ) : screen === "settings" && (settingsSave || configurationMessage || settingsMessage || duplicateProfileMessage) ? (
+        <footer className="page-action-bar" aria-label="Settings actions" inert={checkingUpgrade || restoringDefaults}>
+          <span className="page-action-summary" role="status">
+            {configurationMessage || settingsMessage || duplicateProfileMessage || configurationTab}
+          </span>
+          {settingsSave && <button className="primary-button" type="button" title={settingsSave.title}
+            onClick={() => void settingsSave.run()}>{settingsSave.label}</button>}
+        </footer>
+      ) : screen === "catalogManager" ? (
+        <footer className="page-action-bar" aria-label="Collection actions">
+          <span className="page-action-summary">Saved collections</span>
+          <button className="quiet-button" type="button" disabled={catalogInventoryLoading}
+            onClick={() => void refreshCatalogInventory()}>
+            {catalogInventoryLoading ? "Refreshing…" : "Refresh collections"}
+          </button>
+        </footer>
+      ) : screen === "database" || screen === "databaseMaintenance" ? (
+        <footer ref={setDatabaseActionBar} className="page-action-bar"
+          aria-label={screen === "database" ? "Database actions" : "Maintenance actions"} />
+      ) : null}
+      </div>
       {logsOpen && (
         <div
           className="log-overlay"
