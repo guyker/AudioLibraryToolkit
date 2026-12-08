@@ -29,6 +29,10 @@
       "type": "string",
       "minLength": 1
     },
+    "excludedFolders": {
+      "description": "Root-relative subtrees omitted by a scoped scan.",
+      "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }
+    },
     "batchIntegrity": {
       "type": "string"
     },

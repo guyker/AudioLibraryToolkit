@@ -117,6 +117,11 @@ because the toolkit is bundled with Desktop.
 Conversion/repair display previews and require confirmation; MP3 offers per-issue tag choices.
 Duplicate review is report-first. **Find duplicates** lists shared SQLite catalogs from the worker inventory.
 Every collection starts unchecked on the first visit, regardless of its configured active state.
+On Convert, Catalog, Repair, Find duplicates, Track duplicates and Export, **Choose folders** defaults to all
+subfolders included. Expand a branch to browse it, uncheck a folder to skip its entire subtree, or use
+**Include all folders** to reset that collection for that action. Selection remains private to the current session.
+Catalog refreshes keep previously saved rows under excluded folders and do not replace full JSON exports.
+Changing duplicate folder scope requires a fresh search; use an unscoped search for whole-album review copies.
 The list defaults to **Ready only**; unready collections remain disabled when revealed. The user selects a ready set, then starts the search from the status panel, which always appears below
 the page heading: **Not searched yet** offers **Find duplicates (N collections)**, **Up to date** offers **Search
 again**, and out-of-date results offer **Update results (N collections)**. There is no separate bottom search button.

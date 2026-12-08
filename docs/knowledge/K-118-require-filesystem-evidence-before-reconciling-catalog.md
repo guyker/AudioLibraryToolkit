@@ -3,8 +3,9 @@ id: K-118
 kind: decision
 title: "Require filesystem evidence before reconciling catalog removals"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-113]
+superseded_by: K-127
 created: 2026-12-06
 reviewed: 2026-12-06
 cites:

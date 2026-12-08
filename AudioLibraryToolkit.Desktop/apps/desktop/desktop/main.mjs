@@ -590,6 +590,24 @@ ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDupl
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("catalogs:list", listCatalogCollections);
+ipcMain.handle("sources:folders", async (_event, source, parent) => {
+  const settings = await getSettings();
+  if (!settings.backendPath) throw new Error("Select a backend before browsing library folders.");
+  const selector = typeof source?.libraryId === "string"
+    ? { libraryId: source.libraryId } : { inputPath: source?.inputPath };
+  const result = await new WorkerClient(settings.backendPath).run({
+    operation: "listSourceFolders",
+    parameters: { ...selector, parent, ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}) },
+  });
+  if (result.status !== "succeeded")
+    throw new Error(result.stderr.trim() || result.stdout.trim() || "Could not list source folders.");
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line.startsWith('{"sourceFolders":')) continue;
+    const { sourceFolders } = JSON.parse(line);
+    if (Array.isArray(sourceFolders) && sourceFolders.every((name) => typeof name === "string")) return sourceFolders;
+  }
+  throw new Error("The backend did not return a folder list.");
+});
 ipcMain.handle("catalogs:forget", (_event, libraryId, generation) =>
   runCatalogMaintenance("forgetCatalog", libraryId, generation));
 ipcMain.handle("catalogs:delete", deleteCatalogCollection);

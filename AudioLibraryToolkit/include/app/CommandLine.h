@@ -19,6 +19,7 @@ enum class CommandAction
     Duplicates,
     TrackDuplicates,
     ListCatalogs,
+    ListSourceFolders,
     ForgetCatalog,
     DeleteCatalog,
     ExportCatalogCsv,
@@ -109,6 +110,10 @@ struct CommandLineOptions
     Jobs::JobBinding repairJob{};
     Jobs::JobBinding catalogJob{};
     ConversionOptions conversion;
+    SourceFolderScope::Folders excludedFolders;
+    SourceFolderScope::Libraries catalogExcludedFolders;
+    std::string sourceFoldersParent;
+    std::string sourceFoldersLibraryId;
 };
 
 int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& options);

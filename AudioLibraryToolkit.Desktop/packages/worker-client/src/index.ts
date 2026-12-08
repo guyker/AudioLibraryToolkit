@@ -15,7 +15,7 @@ export type WorkerOperation =
 export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "initializeDefaultConfig" |
   "readConfiguration" | "validateConfiguration" | "saveConfiguration" |
   "checkConfigurationUpgrade" | "migrateConfiguration" |
-  "listUnfinishedWork" | "listCatalogs" | "forgetCatalog" | "deleteCatalog" | DatabaseOperation |
+  "listUnfinishedWork" | "listCatalogs" | "listSourceFolders" | "forgetCatalog" | "deleteCatalog" | DatabaseOperation |
   "resume" | "dismissUnfinishedWork" | "retryFailedItems";
 
 /** Database panel operations; all require `DATABASE_MAINTENANCE_FEATURE`. */
@@ -337,6 +337,9 @@ export interface DuplicateReport {
 }
 
 export interface WorkerOperationParameters {
+  excludedFolders?: string[];
+  catalogExcludedFolders?: Record<string, string[]>;
+  parent?: string;
   inputPath?: string;
   libraryPath?: string;
   libraryIds?: string[];
@@ -759,6 +762,12 @@ export class WorkerClient {
               );
             }
             const groupOverrides = request.operation === "catalog" ? request.parameters.groupOverrides : undefined;
+            if ((request.parameters.excludedFolders?.length ||
+                Object.keys(request.parameters.catalogExcludedFolders ?? {}).length) &&
+                !(event.features ?? []).includes("source.folder-scope.v1")) {
+              throw new WorkerClientError(
+                "Backend does not advertise support for folder exclusions (source.folder-scope.v1).", stderr);
+            }
             if (groupOverrides && Object.keys(groupOverrides).length > 0 &&
                 !(event.features ?? []).includes(CATALOG_GROUP_OVERRIDES_FEATURE)) {
               throw new WorkerClientError(

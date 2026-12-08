@@ -67,6 +67,7 @@ import {
   trackDuplicateParameters,
 } from "./catalogOperations.mjs";
 import { findSourcePathConflicts } from "./sourceSelection.mjs";
+import { FolderScopePicker } from "./FolderScopePicker";
 
 type WorkflowOperation = Exclude<WorkerOperation, "scan" | "databaseImport">;
 type Screen = WorkflowOperation | "settings" | "catalogManager" | "database" | "databaseMaintenance";
@@ -415,6 +416,7 @@ export function App() {
   const [settingsMessage, setSettingsMessage] = useState("");
   const [audioInputPath, setAudioInputPath] = useState("");
   const [sourceOverrides, setSourceOverrides] = useState<Record<string, boolean>>({});
+  const [folderScopes, setFolderScopes] = useState<Record<string, string[]>>({});
   const [albumEstimates, setAlbumEstimates] = useState<Record<string, { count?: number; error?: string }>>({});
   const [operationPaths, setOperationPaths] = useState({
     catalogDirectory: "", reportPath: "", trackDuplicateReportPath: "",
@@ -648,6 +650,13 @@ export function App() {
   const usesCatalogInput = selectedOperation === "duplicates" ||
     selectedOperation === "trackDuplicates" || selectedOperation === "exportCatalogCsv";
   const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "catalog";
+  const folderScopeKey = (identity: string, root: string) =>
+    JSON.stringify([settings.backendPath, settings.configPath, selectedOperation, identity, root]);
+  const folderPicker = (identity: string, root: string, source: { inputPath: string } | { libraryId: string }) => {
+    const key = folderScopeKey(identity, root);
+    return <FolderScopePicker key={key} source={source} disabled={isRunning} excluded={folderScopes[key] ?? []}
+      onChange={(folders) => setFolderScopes((current) => ({ ...current, [key]: folders }))} />;
+  };
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
   const sourceRows = configuredLibraryRows(sourceLibraries);
@@ -661,7 +670,9 @@ export function App() {
   const selectedSourceIds = selectedRows
     .map(({ library }) => library.LibraryId)
     .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
-  const selectedSourcesKey = JSON.stringify(selectedRows.map(({ key }) => key));
+  const inputFolderExclusions = selectedRows.map(({ key, library }) =>
+    folderScopes[folderScopeKey(key, library.mediaPath!)] ?? []);
+  const selectedSourcesKey = JSON.stringify([selectedRows.map(({ key }) => key), inputFolderExclusions]);
   const sourcePathConflicts = findSourcePathConflicts(selectedRows.map(({ library }) => ({
     name: library.mediaName || library.mediaPath || "Unnamed library",
     path: library.mediaPath ?? "",
@@ -696,6 +707,14 @@ export function App() {
         "They may include the same files.")
     .join("\n");
   const selectedCatalogIds = selectedCatalogs.map(catalogSelectionKey);
+  const catalogFolderExclusions = Object.fromEntries(selectedCatalogs.flatMap((collection) => {
+    const id = catalogSelectionKey(collection);
+    const folders = folderScopes[folderScopeKey(id, collection.sourcePath)];
+    return folders?.length ? [[id, folders] as const] : [];
+  }));
+  const hasCatalogFolderExclusions = Object.keys(catalogFolderExclusions).length > 0;
+  const repairFolderExclusions = folderScopes[folderScopeKey("repair", audioInputPath)] ?? [];
+  const folderPreviewKey = JSON.stringify([catalogFolderExclusions, repairFolderExclusions]);
   const inputPath = usesCatalogInput ? selectedCatalogIds[0] ?? "" : operationSourcePath;
   const readyCatalogCount = catalogInventory.filter((collection) => collection.status === "ready").length;
   const catalogFilterOptions = [
@@ -709,7 +728,8 @@ export function App() {
     ? JSON.stringify({
       configRevision: configurationSnapshot?.revision ?? "",
       collections: selectedCatalogs.map((collection) =>
-        ({ catalogPath: catalogSelectionKey(collection), contentKey: collection.contentKey }))
+        ({ catalogPath: catalogSelectionKey(collection), contentKey: collection.contentKey,
+          excludedFolders: catalogFolderExclusions[catalogSelectionKey(collection)] ?? [] }))
         .sort((left, right) => left.catalogPath.localeCompare(right.catalogPath)),
     })
     : "";
@@ -762,7 +782,7 @@ export function App() {
         }
 
         if (loadedDuplicateSetKey !== catalogSetKey && reasons.length === 0)
-          reasons.push("The selected collection or configuration identity changed.");
+          reasons.push("The selected collections, folder exclusions or configuration changed.");
 
         return { state: reasons.length === 0 ? "current" as const : "outdated" as const, reasons };
       })()
@@ -1240,7 +1260,7 @@ export function App() {
   useEffect(() => {
     previewVersionRef.current++;
     setPreviewReady(false);
-  }, [screen, inputPath, selectedSourcesKey, outputDirectory, options, tagIssueResolutions, configurationSnapshot,
+  }, [screen, inputPath, selectedSourcesKey, folderPreviewKey, outputDirectory, options, tagIssueResolutions, configurationSnapshot,
     flacOverrideResult]);
 
   useEffect(() => {
@@ -1678,6 +1698,12 @@ export function App() {
         { ...options, reportPath: duplicateReportPath, trackDuplicateReportPath: selectedTrackReportPath },
         tagIssueResolutions, flacOverrideResult.overrides, selectedCatalogIds, catalogGroupOverrides,
         sidecarParameter(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? "")));
+      if (usesCatalogInput && hasCatalogFolderExclusions) {
+        parameters.catalogExcludedFolders = catalogFolderExclusions;
+      }
+      if (selectedOperation === "repair" && repairFolderExclusions.length > 0) {
+        parameters.excludedFolders = repairFolderExclusions;
+      }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error));
       return;
@@ -1783,6 +1809,8 @@ export function App() {
         operation: selectedOperation,
         mode,
         parameters,
+        ...(usesConfiguredSources && inputFolderExclusions.some((folders) => folders.length > 0)
+          ? { inputFolderExclusions } : {}),
         ...(usesConfiguredSources
           ? selectedOperation === "catalog"
             ? { inputLibraryIds: selectedSourceIds }
@@ -2017,6 +2045,10 @@ export function App() {
   }
 
   async function copySelectedAlbumsForReview(albumPaths = selectedDuplicatePaths, groupNumber?: number) {
+    if (hasCatalogFolderExclusions) {
+      setErrorMessage("Whole-album copy is not available with folder exclusions. Include all folders and search again.");
+      return;
+    }
     if (!duplicateReportAvailableRef.current) {
       setErrorMessage("The displayed report is no longer available. Reopen it before copying albums for review.");
       return;
@@ -2470,7 +2502,7 @@ export function App() {
                       <div><dt>Settings</dt><dd>{configuredLabel}</dd></div>
                       {isSaved && <>
                         <div><dt>Saved data</dt><dd>{collection.albumCount} albums · {collection.trackCount} tracks</dd></div>
-                        <div><dt>Last successful scan</dt><dd>{collection.lastFullRunUtc || "No committed run"}</dd></div>
+                        <div><dt>Last full scan</dt><dd>{collection.lastFullRunUtc || "No full scan committed"}</dd></div>
                       </>}
                     </dl>
                     {conflictText && <p className="catalog-manager-conflicts">
@@ -2863,7 +2895,8 @@ export function App() {
                         const estimate = albumEstimates[library.mediaPath ?? ""];
                         const name = library.mediaName || library.mediaPath?.split(/[\\/]/).filter(Boolean).at(-1) || "Unnamed library";
                         return (
-                          <label className="run-source-option" key={key}>
+                          <div className="configured-picker-row" key={key}>
+                          <label className="run-source-option">
                             <input type="checkbox" name="operation-source" value={library.mediaPath ?? ""}
                               checked={checked}
                               disabled={unavailable}
@@ -2882,6 +2915,8 @@ export function App() {
                             </span>}
                             {unavailable && <span className="run-source-unavailable">Folder required</span>}
                           </label>
+                          {checked && folderPicker(key, library.mediaPath!, { inputPath: library.mediaPath! })}
+                          </div>
                         );
                       })}
                       {repeatedSourceWarning && <p className="source-repeat-warning" role="status" aria-live="polite">
@@ -2921,6 +2956,8 @@ export function App() {
                 onBrowse={() => pickDirectory(setAudioInputPath)}
                 browseLabel="Browse"
               />}
+              {selectedOperation === "repair" && inputPath.trim() &&
+                folderPicker("repair", inputPath, { inputPath: inputPath.trim() })}
               </FormSection>}
               {selectedOperation !== "duplicates" && (
                 <FormSection title={selectedOperation === "trackDuplicates" ? "Report" : "Output"}
@@ -3100,6 +3137,7 @@ export function App() {
                       const location = collection.sourcePath || collection.catalogPath;
                       return (
                         <div className="catalog-picker-row" key={`${catalogSelectionKey(collection)}-${index}`}>
+                          <div className="catalog-folder-row">
                           <label className="run-source-option">
                             <input type="checkbox" name={`${selectedOperation}-catalog`}
                               value={catalogSelectionKey(collection)}
@@ -3119,6 +3157,10 @@ export function App() {
                             {selectedOperation === "duplicates" && resultCatalogPaths.has(catalogSelectionKey(collection)) &&
                               <span className="duplicate-result-collection-badge">In results</span>}
                           </label>
+                          {ready && selectedCatalogPaths.includes(catalogSelectionKey(collection)) &&
+                            folderPicker(catalogSelectionKey(collection), collection.sourcePath,
+                              { libraryId: catalogSelectionKey(collection) })}
+                          </div>
                         </div>
                       );
                     })}
@@ -3559,7 +3601,7 @@ export function App() {
                   profiles={duplicateSelectionProfiles?.profiles ?? []}
                   activeProfileId={activeDuplicateProfileId}
                   isRunning={isRunning || duplicateInputsPending || !!duplicatePreparation || !duplicateReportAvailable ||
-                    !duplicateReportMatchesSelection}
+                    !duplicateReportMatchesSelection || hasCatalogFolderExclusions}
                   reportAvailable={duplicateReportAvailable}
                   outputDirectory={outputDirectory}
                   onSelect={setAlbumSelected}

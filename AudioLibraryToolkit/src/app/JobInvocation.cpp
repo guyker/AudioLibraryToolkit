@@ -163,6 +163,16 @@ std::string JobInvocation::Serialize(const CommandLineOptions& options, const fs
     writeString(writer, "outputDirectory", absoluteUtf8(outputRoot));
     if (!configPath.empty()) writeString(writer, "configPath", absoluteUtf8(configPath));
     if (!options.outputName.empty()) writeString(writer, "outputName", options.outputName);
+    if (!options.excludedFolders.empty()) {
+        writer.Key("excludedFolders");
+        writer.StartArray();
+        for (const auto& folder : options.excludedFolders) {
+            const auto value = folder.generic_u8string();
+            writer.String(reinterpret_cast<const char*>(value.data()),
+                static_cast<rapidjson::SizeType>(value.size()));
+        }
+        writer.EndArray();
+    }
     if (convert) writeConversion(writer, options);
     else if (catalog) writeCatalog(writer, options);
     else writeRepair(writer, options);

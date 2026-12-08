@@ -159,6 +159,23 @@ std::string databaseCommandFor(const std::string& operation)
     return found == commands.end() ? std::string{} : found->second;
 }
 
+bool readExcludedFolders(const rapidjson::Value& value, SourceFolderScope::Folders& folders, std::string& error)
+{
+    if (value.IsArray()) {
+        for (const auto& item : value.GetArray()) {
+            if (!item.IsString() ||
+                !SourceFolderScope::IsRelativeFolder({item.GetString(), item.GetStringLength()})) {
+                error = "Folder exclusions must be non-empty root-relative paths with '/' separators.";
+                return false;
+            }
+            folders.push_back(CommonUtils::path_from_utf8({item.GetString(), item.GetStringLength()}));
+        }
+        return true;
+    }
+    error = "Folder exclusions must be an array.";
+    return false;
+}
+
 bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
     std::string& error)
 {
@@ -240,6 +257,18 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         options.action = CommandAction::ListCatalogs;
         if (params.HasMember("shared")) {
             error = "listCatalogs always reads SQLite; omit the shared parameter.";
+            return false;
+        }
+    }
+    else if (operation == "listSourceFolders") {
+        options.action = CommandAction::ListSourceFolders;
+        if (!getString(params, "parent", options.sourceFoldersParent, false, error) ||
+            !getString(params, "inputPath", options.inputPath, false, error) ||
+            !getString(params, "libraryId", options.sourceFoldersLibraryId, false, error)) return false;
+        if (options.inputPath.empty() == options.sourceFoldersLibraryId.empty() ||
+            (!options.sourceFoldersParent.empty() &&
+                !SourceFolderScope::IsRelativeFolder(options.sourceFoldersParent))) {
+            error = "listSourceFolders requires either inputPath or libraryId and an optional relative parent.";
             return false;
         }
     }
@@ -390,6 +419,37 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
 
     if (!inputKey.empty() && !getString(params, inputKey.c_str(), options.inputPath, true, error))
         return false;
+    if (params.HasMember("excludedFolders")) {
+        if (operation != "convert" && operation != "catalog" && operation != "repair") {
+            error = "excludedFolders is not supported for this operation.";
+            return false;
+        }
+        if (!readExcludedFolders(params["excludedFolders"], options.excludedFolders, error)) return false;
+        options.conversion.excludedFolders = options.excludedFolders;
+    }
+    if (params.HasMember("catalogExcludedFolders")) {
+        const auto* ids = operation == "duplicates" ? &options.duplicateLibraryIds :
+            operation == "trackDuplicates" ? &options.trackDuplicateLibraryIds :
+            operation == "exportCatalogCsv" ? &options.exportLibraryIds : nullptr;
+        const auto& scopes = params["catalogExcludedFolders"];
+        if (!ids || !scopes.IsObject()) {
+            error = "catalogExcludedFolders requires a saved-catalog operation and an object keyed by library ID.";
+            return false;
+        }
+        for (auto member = scopes.MemberBegin(); member != scopes.MemberEnd(); ++member) {
+            const std::string id(member->name.GetString(), member->name.GetStringLength());
+            if (std::ranges::find(*ids, id) == ids->end()) {
+                error = "Folder exclusions refer to a library outside the selection.";
+                return false;
+            }
+            SourceFolderScope::Folders folders;
+            if (!readExcludedFolders(member->value, folders, error)) return false;
+            if (!folders.empty() && !options.catalogExcludedFolders.emplace(id, std::move(folders)).second) {
+                error = "Folder exclusions contain a repeated library ID.";
+                return false;
+            }
+        }
+    }
     if (params.HasMember("outputDirectory")) {
         if (!getString(params, "outputDirectory", options.outputDirectory, true, error)) return false;
         options.outputDirectorySpecified = true;
@@ -664,6 +724,10 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             error = "duplicateSelectionAction is no longer supported; duplicate selections are copy-only.";
             return false;
         }
+        if (!options.duplicateQuarantinePaths.empty() && !options.catalogExcludedFolders.empty()) {
+            error = "Whole-album copy is not available for a folder-scoped duplicate search.";
+            return false;
+        }
     }
     return true;
 }
@@ -717,7 +781,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.StartArray();
         for (const auto* capability : std::array{
                 "convert", "catalog", "duplicates", "trackDuplicates", "listCatalogs", "forgetCatalog",
-                "deleteCatalog", "exportCatalogCsv", "databaseInfo", "checkDatabase", "backupDatabase",
+                "deleteCatalog", "exportCatalogCsv", "listSourceFolders", "databaseInfo", "checkDatabase", "backupDatabase",
                 "catalogStatistics", "missingFiles", "optimizeDatabase", "relocateCatalog", "pruneCatalog",
                 "restoreDatabase", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
@@ -739,6 +803,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("duplicates.tracks.v1");
         writer.String("repair.catalog-findings.v1");
         writer.String("catalog.group-overrides.v1");
+        writer.String("source.folder-scope.v1");
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");
         writer.String("operation.pause.v1");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MediaAlbum.h"
+#include "SourceFolderScope.h"
 
 #include <filesystem>
 #include <cstdint>
@@ -22,6 +23,7 @@ struct CatalogLibraryOptions
     std::string extractionFingerprint;
     std::optional<std::uint64_t> expectedGeneration; // Zero means not yet registered.
     std::string publicationId;
+    SourceFolderScope::Folders excludedFolders;
 };
 
 struct CatalogLibraryInfo
@@ -38,6 +40,10 @@ struct CatalogLibraryInfo
     std::uint64_t albumCount{ 0 };
     std::uint64_t fileCount{ 0 };
     std::uint64_t generation{ 0 };
+    std::string latestRunId;
+    std::string latestRunScope;
+    std::string latestRunUtc;
+    std::string latestRunProfile;
 };
 
 struct CatalogRemovalPreview
@@ -119,7 +125,8 @@ public:
         const std::vector<std::string>& libraryUids,
         DirectoryContentEntryList& albums,
         std::string_view storageKind = "auto",
-        std::span<const CatalogLibraryInfo> expected = {});
+        std::span<const CatalogLibraryInfo> expected = {},
+        const SourceFolderScope::Libraries& exclusions = {});
     static bool ReadExtractionCache(const std::filesystem::path& databasePath,
         const CatalogLibraryOptions& library, std::map<std::string, MediaRecord>& records);
     static bool ForgetLibrary(const std::filesystem::path& databasePath, const CatalogLibraryInfo& library,

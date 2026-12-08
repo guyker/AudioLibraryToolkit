@@ -1659,7 +1659,8 @@ FindingImpact DescribeFindingImpact(const Finding& finding)
 int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     const std::set<std::string>& rules, Plan& plan, std::size_t workers, bool dryRun,
     const RepairIntegrity::Categories& categories, const Jobs::JobBinding& job,
-    const std::optional<CatalogCandidateFilter>& candidateFilter)
+    const std::optional<CatalogCandidateFilter>& candidateFilter,
+    const SourceFolderScope::Folders& excludedFolders)
 {
     spdlog::info("Repair source folder: '{}'.", utf8(input));
     plan = {};
@@ -1810,9 +1811,15 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     RepairProgress discovery("discovery", std::nullopt, "entries");
     std::set<fs::path> discoveredSelectedPaths;
     try {
-        for (const auto& entry : fs::recursive_directory_iterator(plan.input)) {
+        for (auto it = fs::recursive_directory_iterator(plan.input);
+             it != fs::recursive_directory_iterator(); ++it) {
+            const auto& entry = *it;
             if (const auto pause = pausePreparation(); pause != 0) return pause;
             discovery.Advance();
+            if (SourceFolderScope::Excludes(excludedFolders, entry.path().lexically_relative(plan.input))) {
+                it.disable_recursion_pending();
+                continue;
+            }
             if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
                 spdlog::error("Repair input contains a link or reparse point: '{}'.", utf8(entry.path()));
                 return -1;
@@ -1974,16 +1981,22 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
             if (const auto pause = pausePreparation(); pause != 0) return pause;
             const auto root = folder.empty() ? plan.input : plan.input / folder;
             directories.insert(folder);
-            for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            for (auto it = fs::recursive_directory_iterator(root);
+                 it != fs::recursive_directory_iterator(); ++it) {
+                const auto& entry = *it;
                 if (const auto pause = pausePreparation(); pause != 0) return pause;
                 planning.Advance();
+                const auto relative = entry.path().lexically_relative(plan.input);
+                if (SourceFolderScope::Excludes(excludedFolders, relative)) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
                 if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
                     spdlog::error("Affected repair folder contains a link or reparse point: '{}'.",
                         utf8(entry.path()));
                     return -1;
                 }
                 const auto status = entry.symlink_status();
-                const auto relative = entry.path().lexically_relative(plan.input);
                 if (fs::is_directory(status)) {
                     directories.insert(relative);
                     continue;

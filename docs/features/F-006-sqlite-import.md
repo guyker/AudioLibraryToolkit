@@ -7,7 +7,7 @@ The shared SQLite database defaults to `catalog.sqlite` in the versioned per-use
 `Catalog.DatabasePath` can select another supported local-storage path. `Catalog.StorageKind=network` refuses the
 live database, and automatic classification fails closed for network or unclassified storage.
 
-The database uses schema version 3 and stable configured library GUIDs. `catalog` extracts each complete library
+The database uses schema v3 for full runs and upgrades to v4 on the first scoped publication. Stable configured library GUIDs are unchanged. `catalog` extracts each selected library
 directly and `CatalogDatabase::Import` publishes the in-memory records in a `BEGIN IMMEDIATE` transaction,
 upserts current album/file records, soft-removes records
 positively verified absent from disk, and increments the library generation. Records omitted from the scan whose
@@ -15,7 +15,9 @@ paths still exist are retained but excluded from current matching. A failed publ
 changes. A missing or empty `mediaName` uses the source folder name for publication and display. SQLite uses WAL
 with `synchronous=FULL`; the application updates the live database rather than replacing
 the database file or manually deleting journal sidecars (K-111). The destination must be outside the recorded source
-library. Reconciliation requires a completed full-library catalog run and a reachable, listable source root.
+library. Reconciliation requires a completed catalog run and a reachable, listable source root. An explicit
+worker folder exclusion stops discovery and reconciliation under that subtree. Excluded rows stay unchanged even
+if the files are gone. The latest full scan remains visible, and partial JSON exports never replace a full export.
 Removals exceeding 20% of currently present files or exceeding 500 files require explicit authorization. The menu
 requests `REMOVE` after `RUN`; CLI `catalog` uses `--allow-mass-removal`, and worker `catalog` uses
 `allowMassRemoval: true`. The publication transaction recomputes the removal count and rolls back when mass removal
@@ -86,7 +88,7 @@ documented in the manifest. Unavailable optional groups are reported in preview 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Shared SQLite catalog; Output-directory anchoring; Files and schemas
   (SQLite catalog schema v3)
-- K-042 SQLite long-path VFS; K-115 stable library-relative file identity; K-118 complete-run reconciliation;
+- K-042 SQLite long-path VFS; K-115 stable library-relative file identity; K-127 scoped reconciliation;
   K-050 complete album fragments;
   K-111 transactional publication and SQLite-managed sidecars;
   K-120 operation exports and shared catalog storage; K-121 mass-removal authorization;
@@ -119,7 +121,9 @@ documented in the manifest. Unavailable optional groups are reported in preview 
 - [ ] CLI/worker mass removal fails closed without explicit authorization; an unreachable source cannot reconcile, even with authorization.
 - [ ] Menu mass removal requires exact `REMOVE` after `RUN`; canceling leaves shared catalog rows unchanged.
 - [ ] A failed publication rolls back all album and child-row changes.
-- [ ] Every table/view and column has a `schema_docs` entry and schema v3 AI guide metadata exists.
+- [ ] Every table/view and column has a `schema_docs` entry and AI guide metadata exists.
+- [ ] A scoped run upgrades v3 transactionally, preserves excluded records and the previous full export, and
+      reconciles only included paths under the usual removal threshold.
 - [ ] Every finding code has an `enum_docs` entry, and each table/view DDL carries an inline interpretation comment.
 - [ ] Non-ASCII and >260-character database paths open on Windows.
 - [ ] An incompatible catalog database is refused without modification.

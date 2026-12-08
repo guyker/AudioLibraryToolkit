@@ -1317,6 +1317,10 @@ int FolderConvert::PrepareConversion(
                 it != fs::recursive_directory_iterator(); ++it) {
                 const auto& entry = *it;
                 discovery.Advance();
+                if (SourceFolderScope::Excludes(options.excludedFolders, entry.path().lexically_relative(inputRoot))) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
                 if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
                     spdlog::error("Conversion source contains a link or reparse point: '{}'.",
                         CommonUtils::path_to_utf8(entry.path()));
@@ -1886,7 +1890,8 @@ int FolderConvert::PrepareConversion(
     }
     if (previousManifest.trusted) {
         for (const auto& [relative, previous] : previousManifest.files) {
-            if (representedManifestOutputs.contains(relative)) continue;
+            if (representedManifestOutputs.contains(relative) ||
+                SourceFolderScope::Excludes(options.excludedFolders, previous.source)) continue;
             const auto target = plan.output / relative;
             if (fs::is_regular_file(target, ec) && !ec) plan.orphanOutputs.push_back(relative);
             ec.clear();

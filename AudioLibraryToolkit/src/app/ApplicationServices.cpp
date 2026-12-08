@@ -62,7 +62,7 @@ bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs:
     const auto library = std::ranges::find(libraries, options.repairCatalogLibraryId,
         &CatalogLibraryInfo::libraryUid);
     if (library == libraries.end() || library->lifecycleState != "active" ||
-        library->latestFullRunStatus != "committed" || library->latestFullRunId.empty()) {
+        library->latestRunId.empty()) {
         spdlog::error("Catalog-guided repair requires an active library with a committed full scan.");
         return false;
     }
@@ -77,7 +77,7 @@ bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs:
             "selection and start a new repair.", options.repairCatalogLibraryId);
         return false;
     }
-    if (!options.repairCatalogRunId.empty() && options.repairCatalogRunId != library->latestFullRunId) {
+    if (!options.repairCatalogRunId.empty() && options.repairCatalogRunId != library->latestRunId) {
         spdlog::error("Catalog '{}' has a different committed scan run than this targeted repair job; refresh its "
             "finding selection and start a new repair.", options.repairCatalogLibraryId);
         return false;
@@ -94,7 +94,7 @@ bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs:
     std::set<std::string> matchedCodes;
     filter = {};
     filter.libraryId = library->libraryUid;
-    filter.runId = library->latestFullRunId;
+    filter.runId = library->latestRunId;
     filter.databasePath = pathToUtf8(databaseIdentity);
     filter.generation = library->generation;
     filter.findingCodes.assign(requestedCodes.begin(), requestedCodes.end());
@@ -115,6 +115,8 @@ bool resolveRepairCatalogCandidates(const CommandLineOptions& options, const fs:
         }
         for (const auto& track : album.trackList) {
             if (!track.catalogRecord) continue;
+            if (SourceFolderScope::Excludes(options.excludedFolders,
+                    (albumRelative / track.trackPath).lexically_normal())) continue;
             bool selected = false;
             for (const auto& finding : track.catalogRecord->findings) {
                 if (requestedCodes.contains(finding.code)) {
@@ -441,7 +443,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             RunLogging::SetConsoleToStderr(!(options.legacyRepairProgress && settings->RepairCategories.Legacy()));
 
         if (options.action != CommandAction::Duplicates && options.action != CommandAction::TrackDuplicates &&
-            options.action != CommandAction::ListCatalogs && options.action != CommandAction::ForgetCatalog &&
+            options.action != CommandAction::ListCatalogs && options.action != CommandAction::ListSourceFolders &&
+            options.action != CommandAction::ForgetCatalog &&
             options.action != CommandAction::DeleteCatalog && options.action != CommandAction::Database &&
             !options.outputDirectorySpecified &&
             (settings->OutDirectory.empty() || std::ranges::all_of(settings->OutDirectory,
@@ -615,7 +618,7 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             const bool outputRootExisted = fs::exists(outputRoot, outputRootError);
             const int preparation = AudioRepair::Prepare(inputPath, target, options.overwrite, rules, plan,
                 options.repairJobs, options.repairDryRun, categories,
-                options.preview ? Jobs::JobBinding{} : job, candidateFilter);
+                options.preview ? Jobs::JobBinding{} : job, candidateFilter, options.excludedFolders);
             if (preparation == AudioRepair::PausedResult) return PausedExitCode;
             if (preparation != 0) {
                 if (!job.resume && plan.jobRun && plan.jobRun->Active() &&
@@ -691,6 +694,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
         }
         case CommandAction::ListCatalogs:
             return ApplicationServiceOperations::ListSharedCatalogs(std::cout);
+        case CommandAction::ListSourceFolders:
+            return ApplicationServiceOperations::ListSourceFolders(options);
 
         case CommandAction::ForgetCatalog:
             return ApplicationServiceOperations::ForgetCatalog(options);

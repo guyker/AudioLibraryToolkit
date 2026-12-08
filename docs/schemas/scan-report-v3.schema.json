@@ -18,6 +18,7 @@
   "properties": {
     "schemaVersion": { "enum": [3] },
     "runId": { "type": "string", "minLength": 1 },
+    "excludedFolders": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
     "sqliteCommitted": { "type": "boolean" },
     "catalogJsonOutcome": { "enum": ["not-requested", "not-attempted", "installed", "failed"] },
     "catalogArchiveOutcome": { "enum": ["not-requested", "not-attempted", "installed", "failed"] },

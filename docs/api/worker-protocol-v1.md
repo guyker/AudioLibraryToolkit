@@ -23,6 +23,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | `duplicates` | `libraryIds` (non-empty array of committed library IDs) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
 | `trackDuplicates` | `libraryIds` (non-empty array of committed library IDs), `reportPath` | `configPath` |
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
+| `listSourceFolders` | `inputPath` or `libraryId` | `parent` (defaults to root), `configPath` |
 | `forgetCatalog` | `libraryId`, `generation` (decimal string from inventory) | `outputDirectory`, `configPath` |
 | `deleteCatalog` | `libraryId`, `generation` (decimal string from inventory), `backupPath` | `outputDirectory`, `configPath` |
 | `databaseInfo`, `checkDatabase`, `optimizeDatabase` | none | `configPath` |
@@ -67,6 +68,16 @@ requires integrity. Each catalog record reports its actual `extractionGroups`, a
 when their coverage includes every group requested by the operation. Native FLAC archive export remains an
 independent sink. The worker advertises `catalog.group-overrides.v1` in `ready.features`; clients must check it
 before relying on group selection because older v1 workers may ignore new fields.
+
+`source.folder-scope.v1` advertises folder selection. `listSourceFolders` emits one stdout JSON object
+`{"sourceFolders":["child", ...]}` containing direct child names only. `inputPath` is an absolute source root;
+linked/reparse directories are not browsable. `libraryId` browses current committed paths without source I/O.
+`parent` and exclusions are UTF-8 slash-separated, root-relative folder paths, without empty, dot or parent
+components. `convert`, `catalog` and `repair` accept `excludedFolders` (one array for the selected source).
+`duplicates`, `trackDuplicates` and `exportCatalogCsv` accept `catalogExcludedFolders` (an object mapping selected
+library IDs to arrays). Empty exclusions preserve existing behavior. Exclusions apply to whole subtrees and are
+saved with resumable invocations. A scoped catalog refresh leaves excluded SQLite rows and previous full exports
+unchanged. Whole-album review copy is rejected when the duplicate request has exclusions.
 
 `listCatalogs` inventories the SQLite database, not export folders. The `libraryId` identifies
 the collection and `contentKey` changes when its committed generation changes. Multiple rows can share the same
@@ -212,7 +223,7 @@ collection to `newRoot` after the folder was moved, keeping its history; the new
 configured or saved collection. It does not edit Settings; clients update the matching `MediaDirectoryList`
 entry themselves. `pruneCatalog` is the only database operation accepting `preview`, which counts without changing
 anything. A run requires `backupPath`, creates the backup first and then removes removed-file/album history and scan
-runs no longer referenced, except the latest full run, and advances the collection generation; exports made from
+runs no longer referenced, except the latest committed run and latest full run, and advances the collection generation; exports made from
 pruned runs can no longer be verified
 against the database. `restoreDatabase` validates `restorePath`, first backs up the live database to `backupPath`,
 then replaces it; on failure the live database is unchanged. Optimize, relocate, prune and restore are refused

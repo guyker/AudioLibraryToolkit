@@ -35,6 +35,17 @@
 #include <spdlog/spdlog.h>
 #include <iostream>
 #include "CommonUtils.h"
+#include "SourceFolderScope.h"
+
+bool SourceFolderScope::SameComponent(const std::filesystem::path& left, const std::filesystem::path& right)
+{
+#ifdef _WIN32
+    return CompareStringOrdinal(left.c_str(), static_cast<int>(left.native().size()),
+        right.c_str(), static_cast<int>(right.native().size()), TRUE) == CSTR_EQUAL;
+#else
+    return left == right;
+#endif
+}
 
 namespace PlatformUtils {
 

@@ -303,7 +303,7 @@ test("does not send catalog group overrides without the advertised worker featur
   assert.equal(requestText, "");
 });
 
-test("does not send catalog operations or repair filters without their advertised features", async () => {
+test("does not send feature-dependent requests to older workers", async () => {
   for (const { operation, parameters, feature, mode } of [
     { operation: "trackDuplicates", parameters: { libraryIds: ["library"], reportPath: "tracks.json" },
       feature: "duplicates.tracks.v1" },
@@ -319,6 +319,10 @@ test("does not send catalog operations or repair filters without their advertise
     { operation: "pruneCatalog", parameters: { libraryId: "library", generation: "1" }, mode: "preview",
       feature: "database.maintenance.v1" },
     { operation: "databaseInfo", parameters: {}, feature: "database.maintenance.v1" },
+    { operation: "convert", parameters: { inputPath: "generated-fixture", excludedFolders: ["omit"] },
+      feature: "source.folder-scope.v1" },
+    { operation: "duplicates", parameters: { libraryIds: ["library"], catalogExcludedFolders: { library: ["omit"] } },
+      feature: "source.folder-scope.v1" },
   ]) {
     let requestText = "";
     const spawnWorker = () => {

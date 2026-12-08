@@ -15,6 +15,11 @@ export function sourceBatchPaths(request) {
       ? "Source batches require conversion or cataloging and absolute source paths."
       : "Catalog source batches require non-empty library IDs.");
   }
+  const exclusions = request.inputFolderExclusions;
+  if (exclusions !== undefined && (!Array.isArray(exclusions) || exclusions.length !== inputs.length ||
+      exclusions.some((folders) => !Array.isArray(folders) || folders.some((folder) => typeof folder !== "string")))) {
+    throw new TypeError("Source batches require one folder exclusion list per source.");
+  }
   return [...inputs];
 }
 
@@ -36,7 +41,12 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
       result = await run({
         operation: request.operation,
         mode: request.mode,
-        parameters: { ...request.parameters, inputPath },
+        parameters: {
+          ...request.parameters,
+          inputPath,
+          ...(request.inputFolderExclusions?.[index]?.length
+            ? { excludedFolders: request.inputFolderExclusions[index] } : {}),
+        },
       }, (event) => onEvent(event, source));
     } catch (error) {
       const failure = new Error(`Source ${source.index}/${source.total} (${inputPath}): ${

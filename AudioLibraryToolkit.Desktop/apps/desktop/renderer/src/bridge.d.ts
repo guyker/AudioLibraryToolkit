@@ -68,6 +68,7 @@ interface AudioLibraryBridge {
   listCatalogCollections(requestId: string, onProgress: (progress: WorkerProgressSnapshot) => void):
     Promise<{ supported: boolean; maintenanceSupported?: boolean; databaseSupported?: boolean;
       collections: CatalogCollection[] }>;
+  listSourceFolders(source: { inputPath: string } | { libraryId: string }, parent: string): Promise<string[]>;
   forgetCatalogCollection(libraryId: string, generation: string): Promise<string>;
   deleteCatalogCollection(libraryId: string, generation: string, name: string): Promise<string | null>;
   /** Dialogs for backup, restore and relocate targets run in the main process. */
@@ -115,6 +116,7 @@ interface AudioLibraryBridge {
     parameters: WorkerOperationParameters;
     inputPaths?: string[];
     inputLibraryIds?: string[];
+    inputFolderExclusions?: string[][];
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
   /** Uses the saved Library work pause policy; false means there is no pausable operation. */

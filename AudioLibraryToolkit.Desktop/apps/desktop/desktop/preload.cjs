@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     ipcRenderer.invoke("duplicates:selection-profiles:save", profiles),
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
+  listSourceFolders: (source, parent) => ipcRenderer.invoke("sources:folders", source, parent),
   listCatalogCollections: (requestId, onProgress) => {
     const listener = (_event, payload) => {
       if (payload.requestId === requestId) onProgress(payload.progress);

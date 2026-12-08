@@ -3905,6 +3905,116 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({path: path.read_bytes() for root in (self.source, other)
                           for path in root.rglob("*.flac")}, before)
 
+    def test_worker_partial_catalog_preserves_excluded_rows_and_full_export(self):
+        source = self.work / "scope-source"
+        output = self.work / "scope-output"
+        config = self.work / "scope-config.json"
+        library_id = str(uuid.uuid4())
+        for folder in ("keep", "omit", "omitted"):
+            (source / folder).mkdir(parents=True)
+            (source / folder / "track.flac").write_bytes(self.fixture.read_bytes())
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        settings.update(OutDirectory=str(output), MediaDirectoryList=[
+            {"LibraryId": library_id, "mediaName": "Scope", "mediaPath": str(source), "isActive": True}
+        ])
+        config.write_text(json.dumps(settings), encoding="utf-8")
+
+        def request(operation, mode="run", env=None, **parameters):
+            payload = {"protocolVersion": 1, "requestId": "scope-request", "type": mode,
+                       "operation": operation, "parameters": {
+                           "configPath": str(config), "outputDirectory": str(output), **parameters}}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    env=env or self.config_environment(), timeout=180)
+            return [json.loads(line) for line in result.stdout.splitlines()]
+
+        def successful(events):
+            self.assertTrue(any(item["type"] == "completed" and item["status"] == "succeeded"
+                                for item in events), events)
+
+        successful(request("catalog", inputPath=library_id, exportJson=True))
+        full_manifest, = (output / "catalog-json").glob("*/scan-manifest.json")
+        full_manifest_bytes = full_manifest.read_bytes()
+        db = self.catalog_database
+
+        def snapshot():
+            with closing(sqlite3.connect(db)) as connection:
+                return (
+                    dict(connection.execute("SELECT relative_path,last_seen_run FROM files")),
+                    dict(connection.execute("SELECT relative_path,removed_run FROM files")),
+                    connection.execute("SELECT latest_full_run_id FROM library_status").fetchone()[0],
+                    connection.execute("PRAGMA user_version").fetchone()[0],
+                )
+
+        before = snapshot()
+        self.assertEqual(before[3], 3)
+        (source / "omit" / "track.flac").unlink()
+        (source / "omit").rmdir()
+        (source / "keep" / "track.flac").unlink()
+        rejected = request("catalog", inputPath=library_id, excludedFolders=["omit"], exportJson=True)
+        self.assertFalse(any(event.get("status") == "succeeded" for event in rejected), rejected)
+        self.assertEqual(before, snapshot())
+        successful(request("catalog", inputPath=library_id, excludedFolders=["omit"], exportJson=True,
+                           allowMassRemoval=True))
+        after = snapshot()
+        self.assertEqual(after[2:], (before[2], 4))
+        self.assertEqual(after[0]["omit/track.flac"], before[0]["omit/track.flac"])
+        self.assertIsNone(after[1]["omit/track.flac"])
+        self.assertIsNotNone(after[1]["keep/track.flac"])
+        self.assertNotEqual(after[0]["omitted/track.flac"], before[0]["omitted/track.flac"])
+        self.assertEqual(full_manifest.read_bytes(), full_manifest_bytes)
+        scoped_manifest, = (output / "catalog-reports").glob("*/partial/*/scan-manifest.json")
+        self.assertEqual(json.loads(scoped_manifest.read_text(encoding="utf-8"))["excludedFolders"], ["omit"])
+        physical = request("listSourceFolders", inputPath=str(source))
+        saved = request("listSourceFolders", libraryId=library_id)
+        successful(physical)
+        successful(saved)
+        def folders(events):
+            return next(json.loads(event["text"])["sourceFolders"] for event in events
+                        if event.get("type") == "output" and event["text"].startswith('{"sourceFolders":'))
+
+        self.assertEqual(folders(physical), ["keep", "omitted"])
+        self.assertEqual(folders(saved), ["omit", "omitted"])
+        self.assertEqual((source / "omitted" / "track.flac").read_bytes(), self.fixture.read_bytes())
+        export = request("exportCatalogCsv", mode="preview", libraryIds=[library_id],
+                         catalogExcludedFolders={library_id: ["omit"]})
+        successful(export)
+        preview = next(json.loads(event["text"]) for event in export
+                       if event.get("type") == "output" and '"matchingTrackCount":' in event["text"])
+        self.assertEqual(preview["matchingTrackCount"], 1)
+
+        (source / "keep" / "included.flac").write_bytes(self.fixture.read_bytes())
+        successful(request("convert", inputPath=str(source), target="flac", excludedFolders=["omitted"]))
+        self.assertEqual([path.name for path in output.rglob("*.flac")], ["included.flac"])
+        successful(request("convert", inputPath=str(source), target="flac", update=True))
+        excluded_output, = output.rglob("track.flac")
+        excluded_bytes = excluded_output.read_bytes()
+        excluded_mtime = excluded_output.stat().st_mtime_ns
+        successful(request("convert", inputPath=str(source), target="flac", update=True,
+                           excludedFolders=["omitted"]))
+        self.assertEqual(excluded_output.read_bytes(), excluded_bytes)
+        self.assertEqual(excluded_output.stat().st_mtime_ns, excluded_mtime)
+        successful(request("catalog", inputPath=library_id, allowMassRemoval=True))
+        reset = snapshot()
+        self.assertNotEqual(reset[2], before[2])
+        self.assertIsNotNone(reset[1]["omit/track.flac"])
+
+        invalid = request("catalog", inputPath=library_id, excludedFolders=["keep/../omit"])
+        self.assertTrue(any(item["type"] == "error" and "root-relative" in item["message"]
+                            for item in invalid), invalid)
+
+        paused = request("catalog", inputPath=library_id, excludedFolders=["omitted"], exportJson=True,
+                         env=self.job_environment(PAUSE_AFTER_DISCOVERY=1))
+        self.assertTrue(any(item["type"] == "completed" and item["status"] == "paused"
+                            for item in paused), paused)
+        job_env = self.job_environment()
+        record, = self.job_records(job_env)
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=job_env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        after_resume = snapshot()
+        self.assertEqual(after_resume[0]["omitted/track.flac"], reset[0]["omitted/track.flac"])
+        self.assertNotEqual(after_resume[0]["keep/included.flac"], reset[0]["keep/included.flac"])
+
     def test_worker_lists_only_complete_catalogs_and_matches_selected_catalog_set(self):
         output = self.work / "out"
         config = self.work / "multi-catalog-config.json"

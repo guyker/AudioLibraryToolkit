@@ -1,4 +1,6 @@
 #pragma once
+
+#include "SourceFolderScope.h"
 #include "JobJournal.h"
 #include "RepairRules.h"
 
@@ -107,7 +109,8 @@ int Prepare(const std::filesystem::path& input, const std::filesystem::path& out
     bool overwrite, const std::set<std::string>& rules, Plan& plan,
     std::size_t workers = 4, bool dryRun = false, const RepairIntegrity::Categories& categories = {},
     const Jobs::JobBinding& job = {},
-    const std::optional<CatalogCandidateFilter>& candidateFilter = std::nullopt);
+    const std::optional<CatalogCandidateFilter>& candidateFilter = std::nullopt,
+    const SourceFolderScope::Folders& excludedFolders = {});
 bool ReportDestinationConflicts(const Plan& plan);
 int Execute(Plan& plan, std::size_t* repaired = nullptr, std::size_t* copied = nullptr);
 int PrintDryRunReport(const Plan& plan);

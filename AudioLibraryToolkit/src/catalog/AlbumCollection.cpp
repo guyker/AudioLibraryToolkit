@@ -354,7 +354,7 @@ void validateAlbumTags(TrackInfoList& tracks)
 CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
     std::filesystem::path albumCollectionDirPath, bool bIncludeMetadata, size_t batchSize,
     ScanDiscoveryCounts* counts, std::function<bool()> shouldStop, bool* stoppedEarly,
-    bool resuming) {
+    bool resuming, SourceFolderScope::Folders excludedFolders) {
 
     std::chrono::steady_clock::time_point startTimePoint = std::chrono::steady_clock::now();
     if (stoppedEarly) *stoppedEarly = false;
@@ -389,6 +389,10 @@ CommonUtils::Generator<MediaAlbumListPtr> AlbumCollection::LoadAlbumsCo(
 
         const auto& entry = *it;
         discovery.Advance();
+        if (SourceFolderScope::Excludes(excludedFolders, entry.path().lexically_relative(albumCollectionDirPath))) {
+            it.disable_recursion_pending();
+            continue;
+        }
         if (PlatformUtils::IsLinkOrReparsePoint(entry.path())) {
             it.disable_recursion_pending();
             throw fs::filesystem_error("Source library contains a link or reparse point; scan stopped.",

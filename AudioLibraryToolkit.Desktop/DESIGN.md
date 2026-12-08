@@ -140,6 +140,10 @@ collections by stable library ID. Unready entries are visible but disabled; ther
 All collections start unchecked when the app first opens Find;
 configuration activity does not select duplicate inputs. Choices are private to the current Desktop connection
 and survive navigation and inventory rechecks; newly discovered collections remain unchecked.
+Each selected source or saved catalog can also retain a session-only folder scope, keyed by action and collection.
+The picker loads one level on demand through `listSourceFolders`; it excludes subtrees without changing roots or
+membership. Batches carry exclusions by source entry, not by path, and duplicate freshness includes the submitted
+scope. Scoped searches cannot run whole-album review copies.
 The collection availability filter defaults to **Ready only**. Three visible buttons (**Ready only**, **Not ready**,
 **All collections**) show their counts and apply immediately; the pressed state identifies the active filter.
 Filtering changes visibility only, retaining checked collections and displayed results without launching work.

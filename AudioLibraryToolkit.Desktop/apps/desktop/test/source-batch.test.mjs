@@ -38,6 +38,18 @@ test("catalog batches submit each stable library ID as the worker input selector
   assert.equal(result.sourceBatch.completed, libraryIds.length);
 });
 
+test("folder exclusions follow source entries, including entries sharing a path", async () => {
+  const batch = { ...request, inputPaths: [paths[0], paths[0]],
+    inputFolderExclusions: [["first/outtakes"], ["second"]] };
+  const calls = [];
+  await runSourceBatch(batch, sourceBatchPaths(batch), async ({ parameters }) => {
+    calls.push([parameters.inputPath, parameters.excludedFolders]);
+    return success;
+  }, options());
+  assert.deepEqual(calls, [[paths[0], ["first/outtakes"]], [paths[0], ["second"]]]);
+  assert.throws(() => sourceBatchPaths({ ...batch, inputFolderExclusions: [[]] }), /per source/);
+});
+
 test("repeated source entries are both previewed and executed in their selected order", async () => {
   const inputPaths = [paths[0], paths[0]];
   for (const mode of ["preview", "run"]) {

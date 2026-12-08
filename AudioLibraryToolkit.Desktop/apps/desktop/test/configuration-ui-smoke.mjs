@@ -66,6 +66,8 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
   };
   window.audioLibrary = {
     getSettings: async () => structuredClone(window.desktopSettings),
+    listSourceFolders: async (_source, parent) => parent === "" ? ["Album", "Other"] :
+      parent === "Album" ? ["Bonus"] : [],
     listCatalogCollections: async () => ({ supported: tooltipFixture, collections: tooltipFixture ? [{
       libraryId: "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", name: "First",
       sourcePath: "C:\\fixture\\First", catalogPath: "C:\\generated-output\\catalog.sqlite",
@@ -599,6 +601,19 @@ async function exerciseRepeatedSources() {
   inputs()[0].click();
   await until(() => inputs().every((input) => input.checked) && document.querySelector(".source-repeat-warning"));
   const warning = document.querySelector(".source-repeat-warning").textContent;
+  const pickers = [...document.querySelectorAll(".folder-scope-picker")];
+  pickers[0].querySelector("button").click();
+  await until(() => pickers[0].querySelector('[aria-label="Expand Album"]'));
+  pickers[0].querySelector('[aria-label="Expand Album"]').click();
+  await until(() => pickers[0].querySelectorAll(".folder-scope-list input").length === 3);
+  const firstFolders = pickers[0].querySelectorAll(".folder-scope-list input");
+  firstFolders[1].click();
+  await until(() => firstFolders[0].indeterminate);
+  pickers[0].querySelector("button").click();
+  pickers[1].querySelector("button").click();
+  await until(() => pickers[1].querySelectorAll(".folder-scope-list input").length === 2);
+  pickers[1].querySelectorAll(".folder-scope-list input")[1].click();
+  pickers[1].querySelector("button").click();
   window.holdOperation = true;
   button("Preview plan").click();
   await until(() => window.operations.length === 1);
@@ -946,9 +961,12 @@ app.whenReady().then(async () => {
   const repeated = await repeatedWindow.webContents.executeJavaScript(`(${exerciseRepeatedSources})()`);
   assert.deepEqual(repeated.initialChecks, [true, false]);
   assert.ok(repeated.secondOnly && repeated.warning.includes("may repeat work"));
-  for (const request of [repeated.preview, repeated.execution])
+  for (const request of [repeated.preview, repeated.execution]) {
     assert.deepEqual(request.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\First"]);
+    assert.deepEqual(request.inputFolderExclusions, [["Album/Bonus"], ["Other"]]);
+  }
   assert.equal(repeated.scan.inputLibraryIds.length, 2);
+  assert.equal(repeated.scan.inputFolderExclusions, undefined);
   assert.equal(repeated.scan.parameters.archiveFlacMetadata, "binary");
   assert.equal(repeated.saved, 0);
   assert.ok(repeated.confirmations.some((prompt) => prompt.includes("Each entry will run separately")));

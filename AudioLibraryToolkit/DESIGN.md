@@ -38,7 +38,7 @@ reads committed SQLite catalog snapshots.
 | FFmpeg runtime | `src/platform/FFmpegRuntime.cpp`, `include/platform/FFmpegRuntime.h` | `ValidateLibraries` checks loaded library identity/location; `ResolveEncoder` selects and preflights the app-relative encoder or an explicit absolute override |
 | Catalog metadata | `src/metadata/TagLibReader.cpp`, `include/metadata/TagLibReader.h`, `include/catalog/MediaRecord.h`, `include/catalog/CatalogExtractionSelection.h`, `src/catalog/MediaRecordJson.cpp` | Read-only TagLib extraction, mandatory and optional extraction groups, group coverage, normalized multi-value tags, source-scoped raw tags, picture descriptors, and schema-v2 JSON |
 | Track/album model | `src/media/MediaTrack.cpp`, `include/media/MediaTrack.h`, `include/media/MediaInformation.h`, `include/media/MediaAlbum.h` | `MediaTrack` (legacy probe parsing/comparison), `FFprobeOutput`, `MediaAlbum` |
-| Catalog database | `src/catalog/CatalogDatabase.cpp`, `include/catalog/CatalogDatabase.h` | Shared schema-v3 SQLite catalog, stable library IDs, transactional full-run publication and library inventory |
+| Catalog database | `src/catalog/CatalogDatabase.cpp`, `include/catalog/CatalogDatabase.h` | Shared SQLite catalog (v3/v4), stable library IDs, transactional full and scoped publications and library inventory |
 | Catalog export | `src/app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::ExportCatalogCsv` | Reads selected committed snapshots; previews counts/sample records/coverage or exports selected fields and filters as staged CSV tables or JSON, without reopening source audio |
 | Album collection | `src/catalog/AlbumCollection.cpp`, `include/catalog/AlbumCollection.h` | Discovery (`AlbumCollection::LoadAlbumsCo`), metadata import/cache reuse, JSON save/load, `AlbumCollection::ExportToDatabase` |
 | Duplicate matching | `src/duplicates/DuplicateMatcher.cpp`, `include/duplicates/DuplicateMatcher.h` | `DuplicateMatcher::FindDuplicates`: aliases, candidate indexes, pair evaluation, confidence and grouping |
@@ -783,7 +783,7 @@ requires a new run. A `catalog` job persists its original baseline and uses its 
 replaying the same committed run does not republish rows or increment the generation. A newer generation
 prevents replay of the old publication. Reports and FLAC archive directories use the same run ID; recovery
 checks for changed extraction records and validates any existing archive before reusing it.
-Only a completed full-library catalog run can reconcile absences. CLI and worker requests catalog the source directly;
+Only a completed catalog run can reconcile absences, and only within its included area. CLI and worker requests catalog the source directly;
 they do not import JSON exports. A currently reachable, listable source root is required. An unreadable or
 unreachable root fails closed. An unseen file is soft-removed only after checking for filesystem absence; unseen
 paths still on disk are retained as excluded and are not used in current matching. Before menu publication, the user sees the number of currently cataloged files that
@@ -791,6 +791,12 @@ would be removed; removals over 20% of currently present files or over 500 files
 ordinary `RUN` confirmation. CLI `catalog --allow-mass-removal` and worker `catalog` with
 `allowMassRemoval: true` explicitly authorize the same threshold. `CatalogDatabase::Import` recalculates
 current-file and removal counts inside its `BEGIN IMMEDIATE` transaction and rolls back an unapproved mass removal.
+A worker run with root-relative folder exclusions leaves all rows under those subtrees unchanged, without probing
+their saved paths. Scoped publication upgrades v3 to v4 in the publication transaction and records the exclusions
+in `catalog_runs.excluded_folders`; it advances generation without changing the last full run. The first partial
+run can create a usable catalog with no recorded full scan. Scoped scan JSON lives in a run-specific folder under
+`catalog-reports/<library>/partial/`; optional FLAC archives and reports retain their run IDs and record the exclusions.
+Older workers cannot open a v4 database.
 `CatalogDatabase::ListLibraries` exposes status and counts; `ReadAlbums` filters by stable library ID. JSON export
 remains an optional catalog artifact and can be regenerated from a committed snapshot without reopening source audio.
 
@@ -1043,7 +1049,7 @@ case-insensitively (default `.flac` and `.mp3`); TagLib properties are also avai
 Ogg/Opus, WavPack/APE, WAV and AIFF files. The scan rejects the whole batch if an accepted track cannot be serialized
 as usable audio metadata.
 
-**SQLite catalog schema v3:** normalized `libraries`, `albums`, `files`, `tags`, `raw_tags`, `pictures`, `chapters`,
+**SQLite catalog schema v3/v4:** normalized `libraries`, `albums`, `files`, `tags`, `raw_tags`, `pictures`, `chapters`,
 `chapter_tags`, `measurements` and `findings` tables, with `v_tracks`, `v_findings` and `v_albums` views.
 `files.record_json` preserves the complete schema-v2 record; file identity is `(library_id, relative_path)`, where
 `library_id` is the stable configured library GUID.
@@ -1197,5 +1203,5 @@ rows above. Other CLI options use their owning command's options, not the conver
 
 ## Knowledge links
 
-Conversion safety: K-041, K-048, K-056, K-029, K-097, K-032, K-038. Format tuning: K-084. Manual menu: K-024. Catalog/DB: K-042, K-118, K-115, K-120, K-121, K-050, K-111. Platform/build: K-006, K-110, K-069, K-062, K-033.
+Conversion safety: K-041, K-048, K-056, K-029, K-097, K-032, K-038. Format tuning: K-084. Manual menu: K-024. Catalog/DB: K-042, K-127, K-115, K-120, K-121, K-050, K-111. Platform/build: K-006, K-110, K-069, K-062, K-033.
 Only live entries are listed; superseded history is in `docs/knowledge/index.md` under "Closed".

@@ -2,6 +2,7 @@
 
 #include "Mp3TagIssues.h"
 #include "JobJournal.h"
+#include "SourceFolderScope.h"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -333,6 +334,7 @@ struct ConversionOptions
     std::optional<std::string> flacOverrides{};
     // Persistent pause/resume binding (F-014); set by the application for executed runs only.
     Jobs::JobBinding job{};
+    SourceFolderScope::Folders excludedFolders{};
 };
 
 // Named run defaults from Conversion.Presets. Unset members leave the configured defaults in place.

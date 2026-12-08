@@ -305,7 +305,29 @@ struct ScanManifestData
     std::vector<ScanManifestBatch> batches;
     std::vector<ScanManifestArchive> archives;
     std::map<std::string, std::size_t> unsupportedFormats;
+    SourceFolderScope::Folders excludedFolders;
 };
+
+template <typename Writer>
+void writeFolderExclusions(Writer& writer, const SourceFolderScope::Folders& folders)
+{
+    writer.StartArray();
+    for (const auto& folder : folders) {
+        const auto path = folder.generic_u8string();
+        writer.String(reinterpret_cast<const char*>(path.data()), static_cast<rapidjson::SizeType>(path.size()));
+    }
+    writer.EndArray();
+}
+
+template <typename Writer>
+void writeLibraryFolderExclusions(Writer& writer, const SourceFolderScope::Libraries& exclusions,
+    const std::string& libraryId)
+{
+    const auto scope = exclusions.find(libraryId);
+    if (scope == exclusions.end()) return;
+    writer.Key("excludedFolders");
+    writeFolderExclusions(writer, scope->second);
+}
 
 using ScanBatchFingerprint = std::pair<std::uintmax_t, std::string>;
 using ScanBatchFingerprints = std::map<std::string, ScanBatchFingerprint>;
@@ -522,6 +544,10 @@ bool writeScanManifest(const fs::path& stagedDirectory, ScanManifestData& manife
     writer.Key("schemaVersion"); writer.Int(1);
     writer.Key("scanId"); writer.String(manifest.id.data(),
         static_cast<rapidjson::SizeType>(manifest.id.size()));
+    if (!manifest.excludedFolders.empty()) {
+        writer.Key("excludedFolders");
+        writeFolderExclusions(writer, manifest.excludedFolders);
+    }
     if (!manifest.producingCatalogRunId.empty()) {
         writer.Key("producingCatalogRunId");
         writer.String(manifest.producingCatalogRunId.data(),
@@ -769,6 +795,7 @@ struct ScanReport
     std::size_t batchesInstalled{ 0 };
     std::vector<ScanDiagnostic> diagnostics;
     std::int64_t durationMs{ 0 };
+    SourceFolderScope::Folders excludedFolders;
 };
 
 std::string serializeScanReport(const ScanReport& report)
@@ -792,6 +819,10 @@ std::string serializeScanReport(const ScanReport& report)
     if (report.sqliteCommitted.has_value()) {
         writer.Key("sqliteCommitted");
         writer.Bool(*report.sqliteCommitted);
+    }
+    if (!report.excludedFolders.empty()) {
+        writer.Key("excludedFolders");
+        writeFolderExclusions(writer, report.excludedFolders);
     }
     if (report.catalogJsonOutcome) {
         writer.Key("catalogJsonOutcome"); writer.String(report.catalogJsonOutcome);
@@ -3107,6 +3138,8 @@ using ScanJobFactory = std::function<Jobs::JobBinding(const MediaDirectoryElemen
 struct CatalogScanPublication
 {
     fs::path reportRoot;
+    fs::path scopedExport;
+    SourceFolderScope::Folders excludedFolders;
     bool exportJson{false};
     std::function<bool(const DirectoryContentEntryList&)> commit;
     std::function<bool(const DirectoryContentEntryList&, const fs::path&, ScanReport&)> exportArchives;
@@ -3305,7 +3338,9 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             return 1;
         }
         std::error_code ec;
-        const fs::path targetDirectory = fs::absolute(OutputLayout::Catalog(outputRoot, libraryName), ec);
+        const fs::path targetDirectory = fs::absolute(
+            publication && !publication->scopedExport.empty()
+                ? publication->scopedExport : OutputLayout::Catalog(outputRoot, libraryName), ec);
         if (ec) {
             spdlog::error("Cannot resolve scan output directory: {}", ec.message());
             preflightFailure("Cannot resolve scan output directory: " + ec.message(), outputRoot, ec);
@@ -3359,6 +3394,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         scanReport.outputDirectory = pathToUtf8(targetDirectory);
         if (publication) {
             scanReport.sqliteCommitted = false;
+            scanReport.excludedFolders = publication->excludedFolders;
             scanReport.catalogJsonOutcome = publication->exportJson ? "not-attempted" : "not-requested";
             scanReport.catalogArchiveOutcome = publication->exportArchives ? "not-attempted" : "not-requested";
         }
@@ -3498,6 +3534,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
 
         AlbumCollection ac;
         ScanManifestData scanManifest;
+        scanManifest.excludedFolders = scanReport.excludedFolders;
         scanManifest.id = scanReport.runId;
         int count = 0;
         std::size_t processedAlbums = 0;
@@ -3760,7 +3797,8 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             else {
                 for (auto albums : ac.LoadAlbumsCo(
                     libraryIoPath, false, settings->AlbumsSplitThreshold, &scanReport.discovery,
-                    pauseRequested, &discoveryStoppedEarly, job.resume)) {
+                    pauseRequested, &discoveryStoppedEarly, job.resume,
+                    publication ? publication->excludedFolders : SourceFolderScope::Folders{})) {
                     if (jobRun.Active() && !jobRun.SetTotal(scanReport.discovery.albums)) {
                         throw std::runtime_error("Cannot persist scan discovery total for job " + job.id);
                     }
@@ -4064,6 +4102,7 @@ struct DuplicateReportContext
         std::string committedUtc;
         std::string profile;
         std::uint64_t generation = 0;
+        SourceFolderScope::Folders excludedFolders;
     };
     std::string createdUtc;
     std::vector<Collection> collections;
@@ -4114,6 +4153,10 @@ bool writeDuplicateReport(const fs::path& reportPath, const char* status,
         writer.Key("catalogCommittedUtc"); writeJsonString(writer, collection.committedUtc);
         writer.Key("catalogProfile"); writeJsonString(writer, collection.profile);
         writer.Key("catalogGeneration"); writer.Uint64(collection.generation);
+        if (!collection.excludedFolders.empty()) {
+            writer.Key("excludedFolders");
+            writeFolderExclusions(writer, collection.excludedFolders);
+        }
         writer.Key("albums"); writer.Uint64(collection.albums);
         writer.Key("tracks"); writer.Uint64(collection.tracks);
         writer.Key("albumsInGroups"); writer.Uint64(albumsInGroups[index]);
@@ -4254,7 +4297,8 @@ DuplicateMatcher::Options effectiveDuplicateOptions()
 int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums, bool openDuplicateFolders,
     ManualOperationSummary* summary = nullptr, const DuplicateReview::Options* review = nullptr,
     const fs::path& reportPath = {}, const std::vector<fs::path>* quarantinePaths = nullptr,
-    const std::vector<CatalogLibraryInfo>& catalogLibraries = {}, const fs::path& databasePath = {})
+    const std::vector<CatalogLibraryInfo>& catalogLibraries = {}, const fs::path& databasePath = {},
+    const SourceFolderScope::Libraries& exclusions = {})
 {
 	AlbumCollection albumCollection;
 	std::shared_ptr<DirectoryContentEntryList> albumListPtr = std::make_shared<DirectoryContentEntryList>();
@@ -4279,9 +4323,11 @@ int ProcessCatalogDuplicateAlbums(const DirectoryContentEntryList& catalogAlbums
     reportContext.createdUtc = Jobs::NowUtc();
     *albumListPtr = catalogAlbums;
     for (const auto& library : catalogLibraries) {
+        const auto scope = exclusions.find(library.libraryUid);
         reportContext.collections.push_back({
             databasePath, library.currentRoot, 0, 0, library.libraryUid,
-            library.latestFullRunId, library.latestFullRunUtc, library.profile, library.generation});
+            library.latestRunId, library.latestRunUtc, library.latestRunProfile, library.generation,
+            scope == exclusions.end() ? SourceFolderScope::Folders{} : scope->second});
     }
     for (const auto& album : *albumListPtr) {
         for (const auto& track : album.trackList) {
@@ -5272,7 +5318,7 @@ static int runCatalog(const CommandLineOptions& request,
             AlbumCollection collection;
             try {
                 for (auto batch : collection.LoadAlbumsCo(plan.source, false, settings->AlbumsSplitThreshold,
-                         &plan.discovery.counts)) {
+                         &plan.discovery.counts, {}, nullptr, false, request.excludedFolders)) {
                     albums += batch->size();
                     for (const auto& album : *batch) tracks += album.trackList.size();
                     plan.discovery.batches.push_back(std::move(batch));
@@ -5368,6 +5414,7 @@ static int runCatalog(const CommandLineOptions& request,
                 } else if (fs::create_directory(staged, ec)) {
                     ScanManifestData manifest;
                     manifest.id = report.runId;
+                    manifest.excludedFolders = report.excludedFolders;
                     if (archiveBatchMetadata(albums, root, staged, manifest, request.flacMetadataArchive,
                                                 report.diagnostics) &&
                                             writeScanManifest(staged, manifest, request.flacMetadataArchive, true)) {
@@ -5399,12 +5446,21 @@ static int runCatalog(const CommandLineOptions& request,
         const auto key = pathFromUtf8(*library.mediaName);
         const auto archives = out / "catalog-archives" / key;
         const CatalogLibraryOptions catalog{
-            library.libraryId, plan.displayName, plan.source, extractionSelection.Profile(), "full",
+            library.libraryId, plan.displayName, plan.source, extractionSelection.Profile(),
+            request.excludedFolders.empty() ? "full" : "partial",
             settings->CatalogStorageKind, catalogExtractionFingerprint(*settings),
-            request.catalogBaseGeneration.value_or(plan.generation), plan.job.id
+            request.catalogBaseGeneration.value_or(plan.generation), plan.job.id, request.excludedFolders
         };
         CatalogScanPublication publication;
         publication.reportRoot = out / "catalog-reports" / key;
+        publication.excludedFolders = request.excludedFolders;
+        if (!request.excludedFolders.empty()) {
+            if (plan.job.id.empty()) {
+                spdlog::error("A scoped catalog publication requires a persistent run ID.");
+                return 1;
+            }
+            publication.scopedExport = publication.reportRoot / "partial" / pathFromUtf8(plan.job.id);
+        }
         publication.exportJson = request.exportCatalogJson;
         bool published = false;
         auto approval = MenuConfirmation::Run;
@@ -5454,7 +5510,8 @@ static int runCatalog(const CommandLineOptions& request,
             if (published) {
                 if (summary->completed++ == 0) summary->outputs.push_back(db);
                 summary->outputs.push_back(publication.reportRoot);
-                if (request.exportCatalogJson) summary->outputs.push_back(OutputLayout::Catalog(out, key));
+                if (request.exportCatalogJson) summary->outputs.push_back(publication.scopedExport.empty()
+                    ? OutputLayout::Catalog(out, key) : publication.scopedExport);
                 if (request.flacMetadataArchive != MetadataSidecarFormat::None) summary->outputs.push_back(archives);
             }
             if (status == ScanPausedResult) {
@@ -5506,6 +5563,59 @@ int CatalogConfiguredLibraries(std::vector<MediaDirectoryElement> libraries,
     return status == ScanPausedResult ? 0 : status;
 }
 
+int ApplicationServiceOperations::ListSourceFolders(const CommandLineOptions& options)
+{
+    const auto parent = pathFromUtf8(options.sourceFoldersParent);
+    std::set<std::string> children;
+    if (!options.sourceFoldersLibraryId.empty()) {
+        const auto settings = AppSettingsJson::AppSetting();
+        std::vector<CatalogCurrentFile> files;
+        if (!CatalogDatabase::ReadCurrentFiles(sharedCatalogDatabasePath(*settings),
+                options.sourceFoldersLibraryId, files, settings->CatalogStorageKind)) return 1;
+        for (const auto& file : files) {
+            const auto folder = pathFromUtf8(file.relativePath).parent_path();
+            const auto mismatch = std::ranges::mismatch(parent, folder, SourceFolderScope::SameComponent);
+            if (mismatch.in1 == parent.end() && mismatch.in2 != folder.end()) {
+                children.insert(pathToUtf8(*mismatch.in2));
+            }
+        }
+    } else {
+        auto root = pathFromUtf8(options.inputPath);
+        if (!root.is_absolute() || options.inputPath.find('\0') != std::string::npos) {
+            spdlog::error("Folder browsing requires an absolute source path.");
+            return 1;
+        }
+        root = scanOutputIoPath(root);
+        if (!fs::is_directory(root) || PlatformUtils::IsLinkOrReparsePoint(root)) {
+            spdlog::error("The folder browser source is not an accessible, non-link directory.");
+            return 1;
+        }
+        for (const auto& component : parent) {
+            root /= component;
+            if (!fs::is_directory(root) || PlatformUtils::IsLinkOrReparsePoint(root)) {
+                spdlog::error("The requested folder is not an accessible, non-link directory.");
+                return 1;
+            }
+        }
+        for (const auto& entry : fs::directory_iterator(root)) {
+            if (!PlatformUtils::IsLinkOrReparsePoint(entry.path()) && entry.is_directory()) {
+                const auto name = pathToUtf8(entry.path().filename());
+                if (SourceFolderScope::IsRelativeFolder(name)) children.insert(name);
+            }
+        }
+    }
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    writer.StartObject();
+    writer.Key("sourceFolders");
+    writer.StartArray();
+    for (const auto& name : children) writer.String(name.data(), static_cast<rapidjson::SizeType>(name.size()));
+    writer.EndArray();
+    writer.EndObject();
+    std::cout << buffer.GetString() << '\n';
+    return 0;
+}
+
 int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
 {
     const auto settings = AppSettingsJson::AppSetting();
@@ -5551,11 +5661,12 @@ int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
         } else if (!fs::is_directory(library.currentRoot)) {
             entry.status = "source-missing";
             entry.reason = "Catalog source directory is unavailable.";
-        } else if (library.latestFullRunStatus != "committed") {
+        } else if (library.latestRunId.empty()) {
             entry.status = "not-scanned";
-            entry.reason = "No complete catalog run has been committed.";
+            entry.reason = "No catalog run has been committed.";
         } else {
             entry.status = "ready";
+            if (library.latestRunScope == "partial") entry.reason = "Latest refresh covered only selected folders.";
         }
         for (const auto& other : settings->MediaDirectoryList) {
             if (other.libraryId == library.libraryUid || other.mediaPath.empty()) continue;
@@ -6058,7 +6169,7 @@ int ApplicationServiceOperations::ExportCatalogCsv(
         }
         const auto library = std::ranges::find(libraries, id, &CatalogLibraryInfo::libraryUid);
         if (library == libraries.end() || library->lifecycleState != "active" ||
-            library->latestFullRunStatus != "committed" || library->generation == 0) {
+            library->latestRunId.empty() || library->generation == 0) {
             spdlog::error("No active, committed catalog snapshot for library ID '{}'.", id);
             return 1;
         }
@@ -6067,7 +6178,7 @@ int ApplicationServiceOperations::ExportCatalogCsv(
 
     DirectoryContentEntryList albums;
     if (!CatalogDatabase::ReadAlbums(database, options.exportLibraryIds, albums,
-            settings->CatalogStorageKind, selected)) return 1;
+            settings->CatalogStorageKind, selected, options.catalogExcludedFolders)) return 1;
 
     struct TrackEntry
     {
@@ -6205,8 +6316,8 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             rapidjson::Value(entry.library->name.data(),
                 static_cast<rapidjson::SizeType>(entry.library->name.size()), allocator), allocator);
         wrapper.AddMember("catalogRunId",
-            rapidjson::Value(entry.library->latestFullRunId.data(),
-                static_cast<rapidjson::SizeType>(entry.library->latestFullRunId.size()), allocator), allocator);
+            rapidjson::Value(entry.library->latestRunId.data(),
+                static_cast<rapidjson::SizeType>(entry.library->latestRunId.size()), allocator), allocator);
         wrapper.AddMember("catalogGeneration", rapidjson::Value(entry.library->generation), allocator);
         rapidjson::Value recordValue;
         recordValue.CopyFrom(record, allocator);
@@ -6397,9 +6508,10 @@ int ApplicationServiceOperations::ExportCatalogCsv(
                 writer.StartObject();
                 writer.Key("libraryId"); writeJsonString(writer, library.libraryUid);
                 writer.Key("name"); writeJsonString(writer, library.name);
-                writer.Key("catalogRunId"); writeJsonString(writer, library.latestFullRunId);
-                writer.Key("catalogCommittedUtc"); writeJsonString(writer, library.latestFullRunUtc);
+                writer.Key("catalogRunId"); writeJsonString(writer, library.latestRunId);
+                writer.Key("catalogCommittedUtc"); writeJsonString(writer, library.latestRunUtc);
                 writer.Key("generation"); writer.Uint64(library.generation);
+                writeLibraryFolderExclusions(writer, options.catalogExcludedFolders, library.libraryUid);
                 writer.EndObject();
             }
             writer.EndArray();
@@ -6441,7 +6553,7 @@ int ApplicationServiceOperations::ExportCatalogCsv(
             for (const auto& entry : matchingTracks) {
                 const auto& record = *entry.record;
                 std::vector<std::string> row{ entry.library->libraryUid, entry.library->name,
-                    entry.library->latestFullRunId, std::to_string(entry.library->generation),
+                    entry.library->latestRunId, std::to_string(entry.library->generation),
                     entry.relativePath, std::to_string(record.sizeBytes), record.format };
                 if (options.catalogExportFields.contains("technical")) {
                     row.insert(row.end(), { optionalDouble(record.durationSeconds),
@@ -6609,9 +6721,10 @@ int ApplicationServiceOperations::ExportCatalogCsv(
                 writer.StartObject();
                 writer.Key("libraryId"); writeJsonString(writer, library.libraryUid);
                 writer.Key("name"); writeJsonString(writer, library.name);
-                writer.Key("catalogRunId"); writeJsonString(writer, library.latestFullRunId);
-                writer.Key("catalogCommittedUtc"); writeJsonString(writer, library.latestFullRunUtc);
+                writer.Key("catalogRunId"); writeJsonString(writer, library.latestRunId);
+                writer.Key("catalogCommittedUtc"); writeJsonString(writer, library.latestRunUtc);
                 writer.Key("generation"); writer.Uint64(library.generation);
+                writeLibraryFolderExclusions(writer, options.catalogExcludedFolders, library.libraryUid);
                 writer.EndObject();
             }
             writer.EndArray();
@@ -6665,7 +6778,7 @@ int ApplicationServiceOperations::FindCatalogDuplicates(const CommandLineOptions
         if (!seen.insert(uid).second) continue;
         const auto entry = std::ranges::find(inventory, uid, &CatalogLibraryInfo::libraryUid);
         if (entry == inventory.end() || entry->lifecycleState != "active" ||
-            entry->latestFullRunStatus != "committed") {
+            entry->latestRunId.empty()) {
             spdlog::error("No active, committed catalog for library ID '{}'.", uid);
             return 1;
         }
@@ -6700,11 +6813,13 @@ int ApplicationServiceOperations::FindCatalogDuplicates(const CommandLineOptions
     }
     std::vector<std::string> ids(seen.begin(), seen.end());
     DirectoryContentEntryList albums;
-    if (!CatalogDatabase::ReadAlbums(database, ids, albums, settings->CatalogStorageKind, selected)) return 1;
+    if (!CatalogDatabase::ReadAlbums(database, ids, albums, settings->CatalogStorageKind, selected,
+            options.catalogExcludedFolders)) return 1;
     std::vector<fs::path> paths;
     for (const auto& path : options.duplicateQuarantinePaths) paths.push_back(pathFromUtf8(path));
     return ProcessCatalogDuplicateAlbums(albums, paths.empty() && options.openDuplicateFolders, nullptr,
-        paths.empty() ? nullptr : &review, report, paths.empty() ? nullptr : &paths, selected, database);
+        paths.empty() ? nullptr : &review, report, paths.empty() ? nullptr : &paths, selected, database,
+        options.catalogExcludedFolders);
 }
 
 int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOptions& options)
@@ -6728,7 +6843,7 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
         }
         const auto library = std::ranges::find(inventory, id, &CatalogLibraryInfo::libraryUid);
         if (library == inventory.end() || library->lifecycleState != "active" ||
-            library->latestFullRunStatus != "committed" || library->generation == 0) {
+            library->latestRunId.empty() || library->generation == 0) {
             spdlog::error("No active, committed catalog snapshot for library ID '{}'.", id);
             return 1;
         }
@@ -6773,7 +6888,7 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
 
     DirectoryContentEntryList albums;
     if (!CatalogDatabase::ReadAlbums(database, options.trackDuplicateLibraryIds,
-            albums, settings->CatalogStorageKind, selected)) return 1;
+            albums, settings->CatalogStorageKind, selected, options.catalogExcludedFolders)) return 1;
 
     struct TrackFile
     {
@@ -6906,9 +7021,10 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
         writer.StartObject();
         writer.Key("libraryId"); writer.String(library.libraryUid.c_str());
         writer.Key("name"); writer.String(library.name.c_str());
-        writer.Key("catalogRunId"); writer.String(library.latestFullRunId.c_str());
-        writer.Key("catalogCommittedUtc"); writer.String(library.latestFullRunUtc.c_str());
+        writer.Key("catalogRunId"); writer.String(library.latestRunId.c_str());
+        writer.Key("catalogCommittedUtc"); writer.String(library.latestRunUtc.c_str());
         writer.Key("generation"); writer.Uint64(library.generation);
+        writeLibraryFolderExclusions(writer, options.catalogExcludedFolders, library.libraryUid);
         writer.Key("tracks"); writer.Uint64(tracksByLibrary[library.libraryUid]);
         writer.Key("tracksWithWholeFileHash"); writer.Uint64(fileHashesByLibrary[library.libraryUid]);
         writer.Key("tracksWithVerifiedPcmHash"); writer.Uint64(pcmHashesByLibrary[library.libraryUid]);
@@ -7822,6 +7938,7 @@ const char* workerOperationName(CommandAction action)
     case CommandAction::Duplicates: return "duplicates";
     case CommandAction::TrackDuplicates: return "trackDuplicates";
     case CommandAction::ListCatalogs: return "listCatalogs";
+    case CommandAction::ListSourceFolders: return "listSourceFolders";
     case CommandAction::ForgetCatalog: return "forgetCatalog";
     case CommandAction::DeleteCatalog: return "deleteCatalog";
     case CommandAction::Database: return "database";

@@ -29,6 +29,7 @@ int Catalog(const CommandLineOptions& options, const std::filesystem::path& outp
 int FindCatalogDuplicates(const CommandLineOptions& options, const std::filesystem::path& outputRoot);
 int FindCatalogTrackDuplicates(const CommandLineOptions& options);
 int ListSharedCatalogs(std::ostream& output);
+int ListSourceFolders(const CommandLineOptions& options);
 int ForgetCatalog(const CommandLineOptions& options);
 int DeleteCatalog(const CommandLineOptions& options);
 int Database(const CommandLineOptions& options);

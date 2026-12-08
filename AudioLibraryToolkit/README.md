@@ -478,7 +478,7 @@ later runs do not retire earlier archives. Conversion sidecars are configured se
 Duplicate matching reads the committed SQLite catalog and does not depend on JSON manifests. `DecodeWorkers` caps the
 independent full-decode stage. `duplicates` reports matches without
 opening folders; pass `--open` to open matched folders in Explorer. `catalog` publishes directly to the shared
-schema-v3 SQLite catalog in per-user configuration storage (or `Catalog.DatabasePath`), independent of
+SQLite catalog (schema v3, upgraded to v4 on the first folder-scoped publication) in per-user configuration storage (or `Catalog.DatabasePath`), independent of
 `--output-dir`. Reconciliation removes only records absent from a complete successful full-library catalog run with
 a reachable, listable source root. If removals exceed 20% of currently present files or exceed 500 files, menu
 cataloging requires `REMOVE` after `RUN`; noninteractive catalog requests require `--allow-mass-removal`. The SQLite
