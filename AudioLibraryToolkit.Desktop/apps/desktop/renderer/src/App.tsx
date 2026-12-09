@@ -19,6 +19,8 @@ import {
   CollectionDatabaseActions, DatabaseMaintenance, DatabaseOverview, databaseTabs, type DatabaseTab,
 } from "./DatabasePanel";
 import { RunProgress } from "./RunProgress";
+import { ActionIcon } from "./ActionIcon";
+import { formatProgressTime } from "./progressPresentation.mjs";
 import { OperationFailure, type OperationFailureDetails } from "./OperationFailure";
 import {
   buildConfigurationPatch,
@@ -539,6 +541,9 @@ export function App() {
   const [runMessage, setRunMessage] = useState("Choose an operation to begin.");
   const [runOutput, setRunOutput] = useState("");
   const [runProgress, setRunProgress] = useState<WorkerProgressSnapshot | null>(null);
+  const [catalogTimings, setCatalogTimings] = useState<Record<string, number>>({});
+  const [catalogGuideOpen, setCatalogGuideOpen] = useState(false);
+  const activeCatalogTimingRef = useRef<{ requestId: string; key: string } | null>(null);
   const runProgressRef = useRef<WorkerProgressSnapshot | null>(null);
   const [structuredAvailable, setStructuredAvailable] = useState<boolean | null>(null);
   const [runOperationLabel, setRunOperationLabel] = useState("Run status");
@@ -776,6 +781,12 @@ export function App() {
       ? library.LibraryId : key;
     return folderScopes[folderScopeKey(selectedOperation ?? "", identity, library.mediaPath!)] ?? [];
   });
+  const catalogTimingKey = (tier: string) => JSON.stringify([
+    settings.backendPath, settings.configPath, configurationSnapshot?.revision ?? "",
+    selectedRows.map(({ library }, index) => [library.LibraryId, library.mediaPath, inputFolderExclusions[index]]),
+    tier, options.fullRescan === true, catalogGroupOverrides, options.exportJson === true, options.archiveFlacMetadata,
+    outputDirectory,
+  ]);
   const selectedSourcesKey = JSON.stringify([selectedRows.map(({ key }) => key), inputFolderExclusions]);
   const sourcePathConflicts = findSourcePathConflicts(selectedRows.map(({ key, library }) => ({
     key,
@@ -1286,6 +1297,14 @@ export function App() {
     });
     const unsubscribeResult = window.audioLibrary.onOperationResult((result) => {
       if (result.requestId !== activeRequestRef.current) return;
+      const timing = activeCatalogTimingRef.current;
+      if (timing?.requestId === result.requestId) {
+        activeCatalogTimingRef.current = null;
+        if (result.status === "succeeded" && !pauseRequestedRef.current) {
+          const elapsed = Math.max(0, performance.now() - runStartedAtRef.current);
+          setCatalogTimings((current) => ({ ...current, [timing.key]: elapsed }));
+        }
+      }
       if (activeModeRef.current === "preview" && result.status === "succeeded" &&
           activePreviewVersionRef.current === previewVersionRef.current) {
         setPreviewReady(true);
@@ -1415,6 +1434,7 @@ export function App() {
     });
     const unsubscribeError = window.audioLibrary.onOperationError((failure) => {
       if (failure.requestId !== activeRequestRef.current) return;
+      activeCatalogTimingRef.current = null;
       if (activeOperationRef.current === "duplicates") {
         setReportRevision((current) => current + 1);
       }
@@ -2045,6 +2065,8 @@ export function App() {
     const requestId = crypto.randomUUID();
     cancelDuplicatePreparation();
     activeRequestRef.current = requestId;
+    activeCatalogTimingRef.current = selectedOperation === "catalog" && !catalogReplacements
+      ? { requestId, key: catalogTimingKey(String(options.tier)) } : null;
     activeSourceRef.current = 0;
     activePreviewVersionRef.current = previewVersionRef.current;
     activeModeRef.current = mode;
@@ -2090,6 +2112,7 @@ export function App() {
       await window.audioLibrary.startOperation({ requestId, ...submission });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      activeCatalogTimingRef.current = null;
       activeRequestRef.current = "";
       activeModeRef.current = "run";
       activeOperationRef.current = null;
@@ -2649,7 +2672,7 @@ export function App() {
             onClick={() => setLogsOpen(true)}
             type="button"
           >
-            View logs
+            <ActionIcon name="logs" />View logs
           </button>
         </section>
         <header className="page-head">
@@ -2660,6 +2683,7 @@ export function App() {
           {selectedOperation === "catalog" && (
             <button className="quiet-button" type="button" onClick={() => void openDatabaseTab("collections")}
               title="Saved collections, export and database maintenance">
+              <ActionIcon name="database" />
               {savedCollectionCount > 0
                 ? `Database · ${savedCollectionCount} saved collection${savedCollectionCount === 1 ? "" : "s"}`
                 : "Open Database"}
@@ -3208,6 +3232,19 @@ export function App() {
               {(usesConfiguredSources || (!usesCatalogInput && sourceLibraries.length > 0)) && (
                 <div className="configured-source-field">
                   {usesConfiguredSources ? (
+                    <>
+                    <div className="source-actions">
+                      {(sourceSelectionMessage || sourceSettingsIssues) && <button type="button" className="quiet-button compact-button"
+                        title="Check configured source folders again without changing your selection"
+                        disabled={isRunning} onClick={() => setSourceCheckVersion((version) => version + 1)}>
+                        <ActionIcon name="refresh" />Recheck source folders
+                      </button>}
+                      <button type="button" className="quiet-button compact-button"
+                        title="Open Library & paths in Settings"
+                        onClick={() => { setScreen("settings"); setConfigurationTab("Library & paths"); }}>
+                        <ActionIcon name="settings" />Manage libraries
+                      </button>
+                    </div>
                     <fieldset className="run-source-list" aria-describedby="run-source-help" disabled={isRunning}>
                       <legend>Libraries to process <HelpTip id="sources-help" label="libraries to process"
                         text="Initial checks follow enabled collections in Settings. If enabled defaults overlap, only their conflicting groups start unchecked. Disabled entries never block other selections. Changes here are session-only; overlapping sources cannot be checked together. Multiple libraries run in order; a failure normally stops the remaining batch, with completed outputs kept. Cataloging may replace overlapping saved catalogs only after confirmation and backup." /></legend>
@@ -3255,10 +3292,6 @@ export function App() {
                         <strong>Settings notice: </strong>Some configured collection folders overlap or are unavailable.
                         {" "}Review Settings &gt; Library &amp; paths. Unselected entries do not block this run.
                       </p>}
-                      {(sourceSelectionMessage || sourceSettingsIssues) && <button type="button" className="quiet-button compact-button"
-                        onClick={() => setSourceCheckVersion((version) => version + 1)}>
-                        Recheck source folders
-                      </button>}
                       {savedSourceConflicts.length > 0 && <p className="source-repeat-warning" role="status">
                         <strong>Saved database: </strong>Building this selection requires replacing saved catalog data for {savedSourceConflicts.map((saved) =>
                           `"${saved.name}" (${saved.trackCount} tracks)`).join(", ")}.
@@ -3266,6 +3299,7 @@ export function App() {
                         {" "}all data for the replaced collections is removed. Deselecting a library does not remove its saved data.
                       </p>}
                     </fieldset>
+                    </>
                   ) : (
                   <SelectField label="Saved library"
                     help="Fill the library folder from a saved library, or choose a folder below for this repair run. Choosing one here does not edit the saved library list."
@@ -3282,10 +3316,6 @@ export function App() {
                   {usesConfiguredSources && (
                     <>
                       {selectedSources.length === 0 && <p>Select at least one library above, or add one in Settings &gt; Library &amp; paths.</p>}
-                      <button type="button" className="quiet-button compact-button"
-                        onClick={() => { setScreen("settings"); setConfigurationTab("Library & paths"); }}>
-                        Manage libraries
-                      </button>
                     </>
                   )}
                 </div>
@@ -3700,6 +3730,12 @@ export function App() {
                 <div className="field-grid">
                   <SelectField label="Scan depth"
                     help="Standard reads tags and audio properties for cataloging and duplicate matching. Verify also decodes audio to look for corruption. Analyze adds signal measurements. Both take longer than Standard. A quick rescan may reuse previous results for unchanged files; choose a deep rescan to recheck them now, for example after suspected damage."
+                    accessory={<button type="button" className="quiet-button compact-button catalog-guide-trigger"
+                      aria-expanded={catalogGuideOpen} aria-controls="catalog-depth-guide"
+                      title="Show or hide scan depth details and the timing reference"
+                      onClick={() => setCatalogGuideOpen((open) => !open)}>
+                      <ActionIcon name="guide" />{catalogGuideOpen ? "Hide guide" : "Scan guide"}
+                    </button>}
                     value={String(options.tier)} onChange={(event) => setOption("tier", event.target.value)}>
                       <option value="catalog">Standard</option>
                       <option value="integrity">Verify</option>
@@ -3712,6 +3748,34 @@ export function App() {
                       <option value="quick">Quick: reuse unchanged files</option>
                       <option value="deep">Deep: re-read every file</option>
                   </SelectField>
+                </div>
+                <div id="catalog-depth-guide" className="catalog-depth-guide" aria-label="Scan depth guide" hidden={!catalogGuideOpen}>
+                  <p><strong>Standard:</strong> Reads file identity, audio properties, tags, artwork and chapter
+                    details; by default also keeps raw tags and reports metadata issues. Use it for your catalog and
+                    album duplicate matching. It does not decode the full audio and is usually the fastest.</p>
+                  <p><strong>Verify:</strong> Includes Standard, then decodes audio to find decoding errors and
+                    records integrity evidence such as file and audio hashes when available. Use it to check files
+                    and support exact track matching. Full decoding usually takes longer than Standard.</p>
+                  <p><strong>Analyze:</strong> Includes Verify, then measures signal characteristics such as peaks,
+                    clipping, silence and used bit depth. Use it when investigating audio quality; the extra
+                    measurements can take longer than Verify.</p>
+                  <p className="field-note">These are defaults. “Choose what to extract” can change raw tags,
+                    findings, integrity and signal analysis for any depth. Findings report issues; they do not
+                    repair files. Records go to the database; optional exports are separate.</p>
+                  <p><strong>Selected for this run:</strong> {catalogOptionalGroups
+                    .filter(({ key }) => catalogGroupOverrides[key] ?? catalogGroupDefaults(String(options.tier))[key])
+                    .map(({ label }) => label).join(", ") || "no optional groups"}.</p>
+                  <p><strong>Rescan:</strong> Quick can reuse unchanged, sufficiently covered data; Deep reads every
+                    included file again. Replacing another saved collection always rereads included files.</p>
+                  <p><strong>Time estimate:</strong> {selectedRows.length === 0
+                    ? "Select at least one collection."
+                    : catalogTimings[catalogTimingKey(String(options.tier))] !== undefined
+                      ? `The last successful matching run in this session took about ${formatProgressTime(Math.max(1000,
+                        catalogTimings[catalogTimingKey(String(options.tier))]))}.`
+                      : "No matching run measured in this session yet."}
+                    {" "}The reference uses the same collections, included folders, depth, rescan and output choices.
+                    Changes to files, cache reuse, drive speed and system load can make the next run much faster or slower.
+                    Replacement runs are not used as estimates.</p>
                 </div>
                 <details className="advanced-extraction">
                   <summary>Choose what to extract</summary>
@@ -4055,7 +4119,8 @@ function PathField({ label, value, placeholder, onChange, onBrowse, browseLabel,
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
         />
-        <button className="browse-button" disabled={disabled} onClick={onBrowse} type="button">{browseLabel}</button>
+        <button className="browse-button" disabled={disabled} onClick={onBrowse} type="button"
+          title={`Choose ${label.toLowerCase()}`}><ActionIcon name="folder" />{browseLabel}</button>
       </div>
     </div>
   );
@@ -4082,16 +4147,20 @@ function withCurrentOption(options: readonly ConfigurationOption[], current: str
     ? options : [{ value: current, label: `${current} (current value)` }, ...options];
 }
 
-function SelectField({ label, help, fieldClassName = "", children, ...props }: ComponentProps<"select"> & {
+function SelectField({ label, help, fieldClassName = "", accessory, children, ...props }: ComponentProps<"select"> & {
   label: string;
   help: string;
   fieldClassName?: string;
+  accessory?: ReactNode;
 }) {
   const id = useId();
   return (
     <div className={`field ${fieldClassName}`}>
       <FieldHeading id={id} htmlFor={id} label={label} help={help} />
-      <select {...props} id={id} aria-describedby={`${id}-help`}>{children}</select>
+      {accessory ? <div className="select-with-accessory">
+        <select {...props} id={id} aria-describedby={`${id}-help`}>{children}</select>
+        {accessory}
+      </div> : <select {...props} id={id} aria-describedby={`${id}-help`}>{children}</select>}
     </div>
   );
 }

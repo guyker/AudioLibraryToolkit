@@ -112,7 +112,8 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
       else delete window.folderScopeStore.scopes[key];
       return structuredClone(window.folderScopeStore);
     },
-    listSourceFolders: async (_source, parent) => parent === "" ? ["Album", "Other"] :
+    listSourceFolders: async (_source, parent) => parent === "" ? ["Album", "Other",
+      ...(window.longFolderFixture ? ["Very long folder name ".repeat(12)] : [])] :
       parent === "Album" ? ["Bonus"] : [],
     listCatalogCollections: async () => ({ supported: tooltipFixture, collections: tooltipFixture ? [{
       libraryId: "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", name: "First",
@@ -188,6 +189,7 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
           completed: 1, total: 2, unit: "albums", phaseElapsedMs: 1, phase: "fixture", phaseId: "fixture" } },
       });
       window.completeOperation = () => operationResult({ requestId: request.requestId, status: "succeeded", exitCode: 0 });
+      window.pauseResult = () => operationResult({ requestId: request.requestId, status: "paused", exitCode: 0 });
       window.failOperation = (stderr) => operationResult({
         requestId: request.requestId, status: "failed", exitCode: 1, stderr,
       });
@@ -757,6 +759,12 @@ async function exerciseSelectionPolicy() {
   const initialRunNotice = document.querySelector(".source-repeat-warning")?.textContent ?? "";
   const settingsNotice = document.querySelector(".source-settings-notice")?.textContent ?? "";
   const missingDisabled = inputs()[3].disabled && !inputs()[3].checked;
+  const actionBar = document.querySelector(".source-actions");
+  const recheckBounds = button("Recheck source folders").getBoundingClientRect();
+  const manageBounds = button("Manage libraries").getBoundingClientRect();
+  const actionsTogether = actionBar.contains(button("Recheck source folders")) &&
+    actionBar.contains(button("Manage libraries")) && recheckBounds.top === manageBounds.top &&
+    actionBar.compareDocumentPosition(document.querySelector(".run-source-list")) & Node.DOCUMENT_POSITION_FOLLOWING;
   if (!inputs()[0].checked) inputs()[0].click();
   inputs()[1].click();
   await until(() => document.querySelector(".source-repeat-warning")?.textContent.includes("Cannot select"));
@@ -788,9 +796,154 @@ async function exerciseSelectionPolicy() {
   button("Catalog library").click();
   await until(() => inputs().length === 4 && !inputs()[0].disabled);
   const unsavedDraftDidNotChangeRun = !inputs()[0].checked && inputs()[1].checked && inputs()[2].checked;
-  return { initialChecks, initialRunNotice, settingsNotice, missingDisabled, conflictIsRunSelection,
+  return { initialChecks, initialRunNotice, settingsNotice, missingDisabled, actionsTogether: !!actionsTogether, conflictIsRunSelection,
     conflictRefused, recheckPreserved, missingNotRunError, settingsOverlap, missingSettingsOnly,
     enabledWarning, unsavedDraftDidNotChangeRun, saved: window.saveCount, operations: window.operations.length };
+}
+
+async function exerciseCatalogTiming() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Catalog timing UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
+  const guide = () => document.querySelector(".catalog-depth-guide").textContent;
+  const unavailable = () => guide().includes("No matching run measured");
+  await until(() => document.querySelector('.run-source-list input:checked'));
+  button("Catalog library").click();
+  await until(() => button("Build catalog") && !button("Build catalog").disabled);
+  const guidePanel = document.querySelector("#catalog-depth-guide");
+  const guideTrigger = button("Scan guide");
+  const initiallyClosed = guidePanel.hidden && guideTrigger.getAttribute("aria-expanded") === "false" &&
+    guideTrigger.getAttribute("aria-controls") === guidePanel.id;
+  const depthSelect = [...document.querySelectorAll(".operation-form select")]
+    .find((select) => select.textContent.includes("Analyze"));
+  const guideBesideDepth = depthSelect.parentElement.contains(guideTrigger) &&
+    Math.abs(depthSelect.getBoundingClientRect().top - guideTrigger.getBoundingClientRect().top) < 10;
+  guideTrigger.click();
+  await until(() => !guidePanel.hidden && button("Hide guide")?.getAttribute("aria-expanded") === "true");
+  button("Hide guide").click();
+  await until(() => guidePanel.hidden && button("Scan guide")?.getAttribute("aria-expanded") === "false");
+  button("Scan guide").click();
+  await until(() => !guidePanel.hidden);
+  const explanations = ["Standard:", "Verify:", "Analyze:", "Quick", "Deep"].every((text) => guide().includes(text));
+  const firstUnavailable = unavailable();
+  window.holdOperation = true;
+  button("Build catalog").click();
+  await until(() => window.operations.length === 1);
+  window.failOperation("fixture failure");
+  await until(() => !button("Build catalog").disabled);
+  const failedUnavailable = unavailable();
+  button("Build catalog").click();
+  await until(() => window.operations.length === 2);
+  window.pauseResult();
+  await until(() => !button("Build catalog").disabled);
+  const pausedUnavailable = unavailable();
+  button("Build catalog").click();
+  await until(() => window.operations.length === 3);
+  window.completeOperation();
+  await until(() => guide().includes("last successful matching run"));
+  const measured = true;
+  const tier = [...document.querySelectorAll(".operation-form select")].find((select) => select.textContent.includes("Analyze"));
+  const initialTier = tier.value;
+  tier.value = "catalog";
+  tier.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(unavailable);
+  const tierInvalidates = unavailable() && !guide().includes("Integrity, Signal analysis");
+  tier.value = initialTier;
+  tier.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => guide().includes("last successful matching run"));
+  const tierRestores = guide().includes("last successful matching run");
+  document.querySelector(".advanced-extraction summary").click();
+  const integrity = [...document.querySelectorAll(".advanced-extraction label")]
+    .find((label) => label.textContent.includes("Integrity:"));
+  integrity.querySelector("input").click();
+  await until(unavailable);
+  const overrideInvalidates = unavailable() && !guide().includes("Integrity, Signal analysis");
+  button("Reset to defaults").click();
+  await until(() => guide().includes("last successful matching run"));
+  const overrideRestores = guide().includes("last successful matching run");
+  const rescan = [...document.querySelectorAll(".operation-form select")]
+    .find((select) => select.textContent.includes("Deep: re-read"));
+  const initialRescan = rescan.value;
+  rescan.value = initialRescan === "quick" ? "deep" : "quick";
+  rescan.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(unavailable);
+  const rescanInvalidates = true;
+  rescan.value = initialRescan;
+  rescan.dispatchEvent(new Event("change", { bubbles: true }));
+  await until(() => guide().includes("last successful matching run"));
+  const secondSource = document.querySelectorAll('.run-source-list input[name="operation-source"]')[1];
+  secondSource.click();
+  await until(unavailable);
+  const sourceInvalidates = true;
+  secondSource.click();
+  await until(() => guide().includes("last successful matching run"));
+  const picker = document.querySelector(".folder-scope-picker");
+  picker.querySelector("button").click();
+  await until(() => picker.querySelectorAll(".folder-scope-list input").length === 2);
+  picker.querySelector(".folder-scope-list input").click();
+  await until(unavailable);
+  const folderInvalidates = unavailable();
+  picker.querySelector(".folder-scope-list input").click();
+  await until(() => guide().includes("last successful matching run"));
+  const folderRestores = guide().includes("last successful matching run");
+  picker.querySelector("button").click();
+  return { initiallyClosed, guideBesideDepth, explanations, firstUnavailable, failedUnavailable, pausedUnavailable, measured, tierInvalidates,
+    tierRestores, overrideInvalidates, overrideRestores, rescanInvalidates, sourceInvalidates, folderInvalidates, folderRestores };
+}
+
+async function exerciseFolderPickerLayout() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Folder picker UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  await until(() => document.querySelector('.run-source-list input:checked'));
+  window.longFolderFixture = true;
+  const trigger = document.querySelector(".folder-scope-trigger");
+  trigger.scrollIntoView({ block: "center" });
+  trigger.click();
+  const panel = await until(() => {
+    const current = document.querySelector('.folder-scope-popover:not([hidden])');
+    return current?.querySelectorAll(".folder-scope-list input").length === 3 ? current : null;
+  });
+  const bounds = panel.getBoundingClientRect();
+  const withinViewport = bounds.left >= 0 && bounds.right <= innerWidth &&
+    bounds.top >= 0 && bounds.bottom <= innerHeight;
+  const expandedWidth = bounds.width >= 500;
+  const longLabel = [...panel.querySelectorAll("label")].find((label) => label.textContent.startsWith("Very long"));
+  const tree = panel.querySelector(".folder-scope-tree");
+  const noWrapping = getComputedStyle(longLabel).whiteSpace === "nowrap" &&
+    tree.scrollWidth > tree.clientWidth && longLabel.title.includes("Very long");
+  const expand = panel.querySelector('[aria-label="Expand Album"]');
+  expand.click();
+  const nested = await until(() => [...panel.querySelectorAll("label")].find((label) => label.title === "Album/Bonus"));
+  const album = panel.querySelector('label[title="Album"] input');
+  nested.querySelector("input").click();
+  await until(() => album.indeterminate);
+  const mixedState = album.indeterminate;
+  album.click();
+  await until(() => !album.checked && nested.querySelector("input").disabled);
+  const inheritedState = nested.querySelector("input").disabled && !nested.querySelector("input").checked;
+  panel.querySelector(".folder-scope-reset").click();
+  await until(() => album.checked && nested.querySelector("input").checked);
+  panel.querySelector('[aria-label="Close folder selection"]').click();
+  await until(() => panel.hidden);
+  const closeRestoresFocus = panel.hidden && document.activeElement === trigger;
+  trigger.click();
+  await until(() => !panel.hidden);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await until(() => panel.hidden);
+  const escapeRestoresFocus = panel.hidden && document.activeElement === trigger;
+  return { withinViewport, expandedWidth, noWrapping, mixedState, inheritedState, closeRestoresFocus, escapeRestoresFocus };
 }
 
 async function exerciseCatalogReplacement() {
@@ -858,6 +1011,7 @@ async function exerciseCatalogReplacement() {
   const scopesPreserved = window.folderScopeSaveCount === scopeSaves &&
     JSON.stringify(window.folderScopeStore) === JSON.stringify(savedScopes) &&
     !picker.querySelector(".folder-scope-trigger").textContent.includes("All folders");
+  const replacementNotMeasured = document.querySelector(".catalog-depth-guide").textContent.includes("No matching run measured");
   window.replacementCollections = [];
   button("Build catalog").click();
   await until(() => window.operations.length === 2 && !button("Build catalog").disabled);
@@ -878,7 +1032,7 @@ async function exerciseCatalogReplacement() {
   };
   button("Build catalog").click();
   await until(() => window.operations.length === 3);
-  return { declined, canceledBackup, incompatibleBlocked, oldBackendBlocked, scopedDeclined, scopedBackupCanceled,
+  return { declined, canceledBackup, incompatibleBlocked, oldBackendBlocked, scopedDeclined, scopedBackupCanceled, replacementNotMeasured,
     scopedConfirmation, scopesPreserved, confirmation, request,
     ordinaryRequest, mixedRequest: structuredClone(window.operation), saved: window.saveCount };
 }
@@ -1245,7 +1399,7 @@ app.whenReady().then(async () => {
     if (fixture === "disabled-overlap") assert.equal(selection.initialRunNotice, "");
     else assert.match(selection.initialRunNotice, /enabled in Settings overlap.*left unchecked for this session/);
     assert.match(selection.settingsNotice, /Settings notice:.*Unselected entries do not block this run/);
-    for (const name of ["missingDisabled", "conflictIsRunSelection", "conflictRefused", "recheckPreserved",
+    for (const name of ["missingDisabled", "actionsTogether", "conflictIsRunSelection", "conflictRefused", "recheckPreserved",
       "missingNotRunError", "settingsOverlap", "missingSettingsOnly", "enabledWarning", "unsavedDraftDidNotChangeRun"])
       assert.equal(selection[name], true, `${fixture}: ${name}`);
     assert.equal(selection.saved, 0);
@@ -1279,12 +1433,24 @@ app.whenReady().then(async () => {
   assert.deepEqual(flacSession.restoredValues, { compression: "-1", cue: "keep", engine: "swr" });
   assert.equal(flacSession.restoredParameters.flac, undefined);
   assert.equal(flacSession.saves, 0);
+  const timingWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "catalog-timing-smoke", backgroundThrottling: false } });
+  await timingWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const timing = await timingWindow.webContents.executeJavaScript(`(${exerciseCatalogTiming})()`);
+  assert.ok(Object.values(timing).every(Boolean), JSON.stringify(timing));
+  timingWindow.destroy();
+  const folderWindow = new BrowserWindow({ show: false, width: 760, height: 700,
+    webPreferences: { preload, partition: "folder-picker-layout-smoke", backgroundThrottling: false } });
+  await folderWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const folderLayout = await folderWindow.webContents.executeJavaScript(`(${exerciseFolderPickerLayout})()`);
+  assert.ok(Object.values(folderLayout).every(Boolean), JSON.stringify(folderLayout));
+  folderWindow.destroy();
   const replacementWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "catalog-replacement-smoke", backgroundThrottling: false } });
   await replacementWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
   const replacement = await replacementWindow.webContents.executeJavaScript(`(${exerciseCatalogReplacement})()`);
   assert.ok(replacement.declined && replacement.canceledBackup && replacement.incompatibleBlocked && replacement.oldBackendBlocked &&
-    replacement.scopedDeclined && replacement.scopedBackupCanceled && replacement.scopesPreserved);
+    replacement.scopedDeclined && replacement.scopedBackupCanceled && replacement.scopesPreserved && replacement.replacementNotMeasured);
   assert.match(replacement.scopedConfirmation, /Included folders and files directly in the collection root/);
   assert.match(replacement.scopedConfirmation, /unchecked folders from the replaced collections will not be retained/);
   assert.deepEqual(replacement.request.inputFolderExclusions, [["Album"]]);

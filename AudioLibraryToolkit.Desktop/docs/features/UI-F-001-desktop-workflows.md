@@ -6,6 +6,12 @@ Status: experimental
 Contextual "?" help across Convert audio, Catalog library, Find duplicates, Repair metadata and Settings
 explains when to use non-obvious options, their cost and whether they affect outputs or saved preferences.
 Help opens on hover, keyboard focus or click; Escape dismisses it without changing focus or field values.
+An optional **Scan guide** beside Scan depth describes the default work and purpose of Standard, Verify and Analyze, displays the effective
+optional groups, and explains Quick, Deep and replacement rereads. A pre-run timing reference is available only
+after a successful matching non-replacement batch in the current session; it is not a guaranteed duration.
+Library management and, when needed, source recheck actions appear together above the library list.
+Folder selection opens a wider, viewport-aware tree. Long folder names stay on one line and can be scrolled
+horizontally; closing it with Escape or the close button returns focus to its trigger.
 The **Rescan** choice in Catalog library offers **Quick** (default: reuse unchanged files) or **Deep** (re-read every
 file) and explains stale-data scenarios and the extra work of a deep rescan. The Database panel offers **Quick rescan…**
 and **Deep rescan…** per collection; each opens Catalog library with only that collection and the mode selected, and

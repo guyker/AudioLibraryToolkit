@@ -10,6 +10,7 @@ import type {
   WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
 import type { DatabaseActionRequest } from "./bridge";
+import { ActionIcon } from "./ActionIcon";
 
 export type DatabaseTab = "overview" | "collections" | "export" | "maintenance";
 
@@ -167,7 +168,8 @@ export function DatabaseOverview({ supported, busy, collections, actionBar, onOp
       {actionBar && createPortal(<>
         <span className="page-action-summary" role="status">{message || "Database overview"}</span>
         <button className="quiet-button" type="button" disabled={loading || supported === false}
-          onClick={() => void load()}>{loading ? "Refreshing…" : "Refresh"}</button>
+          title="Refresh database information without scanning source files"
+          onClick={() => void load()}><ActionIcon name="refresh" />{loading ? "Refreshing…" : "Refresh"}</button>
       </>, actionBar)}
 
       {(notInSettings > 0 || withConflicts > 0) && (

@@ -56,6 +56,7 @@ It removes the affected collections' entire saved data/history, even data outsid
 into the selected collection; excluded data from replaced collections is removed. Failure before database commit leaves old catalogs intact. Deselecting a collection
 alone never changes saved data; normal Quick/Deep rescans are unchanged.
 Each selected source shows an approximate album-folder count, calculated in the background without reading audio.
+Use **All folders** beside a selected source to choose included subfolders; long names can be scrolled horizontally.
 Conversion and repair show non-mutating
 previews before execution; MP3 conversion has per-issue tag choices. Duplicate detection only writes a report; the report
 lets you open each matching album's folder, select duplicate albums and explicitly confirm copying them for review to
@@ -66,6 +67,8 @@ raw tags, findings, integrity decoding or signal measurements per run; identity,
 tags and structure remain required. These records are saved to the catalog database; **Catalog JSON files** are an
 optional additional export. Original FLAC metadata archives are separate. JSON and byte-exact native FLAC metadata
 are optional exports, not prerequisites.
+Open **Scan guide** beside Scan depth to see what each depth does and a timing reference after a successful matching run in the current
+session. It is unavailable on the first matching run and can vary with file changes, reuse and system load.
 Open the **Database** panel (Data › Database, or the "Database" button on Catalog library) for every database action.
 **Overview** shows database facts, statistics and items needing attention, and can check integrity or create a
 backup. **Collections** finds database entries that are no longer in Settings, including forgotten entries and

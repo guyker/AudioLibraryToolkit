@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { subscribeToLogs } from "./logStream.mjs";
+import { ActionIcon } from "./ActionIcon";
 
 export function latestLogLine(text: string): string {
   const lines = text.split(/\r?\n|\r/);
@@ -62,8 +63,9 @@ export function LogViewer({ text, onClose, onOpenWindow, closeLabel = "Close" }:
               Jump to latest
             </button>
           )}
-          <button className="quiet-button" disabled={!text} onClick={() => void copyLogs()} type="button">
-            Copy logs
+          <button className="quiet-button" disabled={!text} onClick={() => void copyLogs()} type="button"
+            title="Copy the displayed logs to the clipboard">
+            <ActionIcon name="copy" />Copy logs
           </button>
           {onOpenWindow && (
             <button className="quiet-button" onClick={onOpenWindow} type="button">

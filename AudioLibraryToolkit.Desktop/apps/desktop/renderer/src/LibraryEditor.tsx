@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { configuredLibraries, type ConfiguredLibrary } from "./libraries.mjs";
 import { findSourcePathConflicts } from "./sourceSelection.mjs";
+import { ActionIcon } from "./ActionIcon";
 
 export function LibraryEditor({ value, onChange, onBeforeRemove }: {
   value: unknown;
@@ -60,7 +61,8 @@ export function LibraryEditor({ value, onChange, onBeforeRemove }: {
         Could not check Settings source folders: {resolution.error}
       </p>}
       <button type="button" className="quiet-button compact-button"
-        onClick={() => setCheckVersion((version) => version + 1)}>Recheck Settings folders</button>
+        title="Check configured source folders again without saving changes"
+        onClick={() => setCheckVersion((version) => version + 1)}><ActionIcon name="refresh" />Recheck Settings folders</button>
       {libraries.map((library, index) => (
         <fieldset key={index} className="library-row">
           <legend className="visually-hidden">Library {index + 1}</legend>
@@ -74,7 +76,8 @@ export function LibraryEditor({ value, onChange, onBeforeRemove }: {
             <div className="path-control">
               <input value={library.mediaPath ?? ""}
                 onChange={(event) => update(index, { mediaPath: event.target.value })} />
-              <button type="button" className="browse-button" onClick={() => void browse(index)}>Browse</button>
+              <button type="button" className="browse-button" title="Choose a source folder"
+                onClick={() => void browse(index)}><ActionIcon name="folder" />Browse</button>
             </div>
           </label>
           <label className="library-switch" title="Controls whether this library starts checked in Convert audio and Catalog library. A disabled library can still be selected for one run. Save backend settings to keep this default.">

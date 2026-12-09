@@ -167,8 +167,15 @@ separately. Estimates are advisory, never preflight or authorization. Missing/in
 unavailable state with the reason, not zero. Superseded scans are cancelled and late results cannot replace current counts.
 Forms send selected inputs explicitly. Catalog library uses worker `catalog` for shared SQLite publication, with
 independent JSON and native FLAC export toggles and per-run optional extraction-group overrides. The form explains that
-extracted records go to the required database and optionally to Catalog JSON; original FLAC archives are separate. The worker
-advertises `catalog.group-overrides.v1`; the protocol documents mandatory group coverage, profile defaults and
+extracted records go to the required database and optionally to Catalog JSON; original FLAC archives are separate.
+The scan guide opens on demand beside Scan depth and describes each profile's default work and use, the effective
+optional groups and rescan policy. Library recheck and Settings actions share a compact toolbar above the list.
+Its pre-run timing reference is the elapsed time of the last successful, non-replacement catalog batch in this
+session with the same sources, folder exclusions, profile, overrides, rescan, outputs and connection/configuration
+revision. Failed, paused and replacement runs do not supply a reference. It is unavailable without a matching run,
+is not persisted, and does not predict changes in files, cache reuse or machine load. In-run progress remains
+work-driven and independent of this reference.
+The worker advertises `catalog.group-overrides.v1`; the protocol documents mandatory group coverage, profile defaults and
 signal's integrity dependency. The worker client refuses non-empty overrides when the connected worker does not
 advertise that feature. Find duplicates uses worker `listCatalogs` to list shared SQLite
 collections by stable library ID. Unready entries are visible but disabled; there is no JSON-directory fallback.
@@ -178,7 +185,10 @@ and survive navigation and inventory rechecks; newly discovered collections rema
 Each selected source or saved catalog can also retain a folder scope in the Desktop user-data store, keyed by
 operation and collection identity with its source root as a guard. The picker loads one level on demand through
 `listSourceFolders`; it excludes subtrees without changing roots or membership. Batches carry exclusions by source
-entry, not by path, and duplicate freshness includes the submitted scope. Scoped searches cannot run whole-album
+entry, not by path. Its viewport-bounded folder panel uses a horizontally scrollable, single-line tree for long names;
+Escape and the close control return focus to the trigger. Shared browse, refresh and related actions retain visible
+labels alongside decorative icons.
+Duplicate freshness includes the submitted scope. Scoped searches cannot run whole-album
 review copies, but their report albums remain manually selectable. Copy buttons show the folder-scope restriction;
 including all folders requires a new search before copying becomes available.
 The collection availability filter defaults to **Ready only**. Three visible buttons (**Ready only**, **Not ready**,
