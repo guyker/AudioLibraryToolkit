@@ -188,6 +188,9 @@ operation and collection identity with its source root as a guard. The picker lo
 entry, not by path. Its viewport-bounded folder panel uses a horizontally scrollable, single-line tree for long names;
 Escape and the close control return focus to the trigger. Shared browse, refresh and related actions retain visible
 labels alongside decorative icons.
+Find shows the folder-scope trigger beside every ready collection, disabled until that collection is checked,
+so the optional selection is discoverable before searching. Its collection guidance explains that unchecked
+subfolders are excluded from this search, not removed from the catalog.
 Duplicate freshness includes the submitted scope. Scoped searches cannot run whole-album
 review copies, but their report albums remain manually selectable. Copy buttons show the folder-scope restriction;
 including all folders requires a new search before copying becomes available.

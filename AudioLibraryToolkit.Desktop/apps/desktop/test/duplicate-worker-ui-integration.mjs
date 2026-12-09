@@ -55,7 +55,9 @@ async function runIntegration() {
     assert.equal(defaults.status, "succeeded", defaults.stderr);
     const configuration = JSON.parse(defaults.stdout).configuration;
     configuration.Library.OutDirectory = outputDirectory;
-    configuration.Library.MediaDirectoryList = [{ mediaPath: libraryPath, isActive: true }];
+    configuration.Library.MediaDirectoryList = [{
+      LibraryId: "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5", mediaPath: libraryPath, isActive: true,
+    }];
     await writeFile(configPath, JSON.stringify(configuration));
     const catalog = await client.run({ operation: "catalog",
       parameters: { configPath, inputPath: libraryPath, profile: "standard", exportJson: true } });
@@ -93,8 +95,27 @@ async function runIntegration() {
       button("Find duplicates").click();
       const collection = await until(() => document.querySelector('.catalog-picker input:not(:disabled)'));
       if (collection.checked) throw Error("Collections must start unchecked");
+      if (!document.querySelector(".folder-scope-trigger")?.disabled)
+        throw Error("Folder selection must be visible before the collection is checked");
       collection.click();
       await until(() => find() && !find().disabled);
+      const picker = () => document.querySelector(".folder-scope-trigger");
+      picker().click();
+      const excluded = await until(() => [...document.querySelectorAll(".folder-scope-row label")]
+        .find((label) => label.textContent.trim() === "second")?.querySelector("input"));
+      excluded.click();
+      await until(() => picker().textContent.includes("1 excluded") && !find().disabled);
+      document.querySelector('[aria-label="Close folder selection"]').click();
+      find().click();
+      await until(() => document.querySelector(".duplicate-output-chip")?.textContent.trim() === "Up to date");
+      if (document.querySelector(".duplicate-group-summary")) throw Error("Excluded album was still matched");
+      const scopedReportPath = document.querySelector(".duplicate-results-file").dataset.reportPath;
+      picker().click();
+      await until(() => document.querySelector(".folder-scope-reset"));
+      document.querySelector(".folder-scope-reset").click();
+      await until(() => picker().textContent.includes("All folders") && !find().disabled &&
+        document.querySelector(".duplicate-output-chip")?.textContent.trim() === "Out of date");
+      document.querySelector('[aria-label="Close folder selection"]').click();
       const workbench = document.querySelector(".workbench");
       workbench.scrollTop = 0;
       find().click();
@@ -102,6 +123,7 @@ async function runIntegration() {
       await until(() => !button("Stop loading") && button("View results"));
       await new Promise((resolve) => setTimeout(resolve, 50));
       return { summary: document.querySelector(".duplicate-review").textContent,
+        scopedReportPath,
         reportPath: document.querySelector(".duplicate-results-file").dataset.reportPath,
         collections: [...document.querySelectorAll(".duplicate-report-collections tbody tr")].length,
         resultsDoNotScroll: workbench.scrollTop <= 1,
@@ -112,6 +134,8 @@ async function runIntegration() {
     assert.equal(first.resultsDoNotScroll, true, "Generated search results preserve the viewport");
     assert.match(first.notice, /Results available below · 1 duplicate group/);
     console.log("Actual Find displayed duplicate groups");
+    const scopedReport = JSON.parse(await readFile(first.scopedReportPath, "utf8"));
+    assert.equal(scopedReport.groups.length, 0, "Excluding one edition removes the duplicate pair");
     const firstReport = await readFile(first.reportPath, "utf8");
     assert.equal(JSON.parse(firstReport).groups.length, 1);
     const reloaded = new Promise((resolve) => window.webContents.once("did-finish-load", resolve));
@@ -121,7 +145,8 @@ async function runIntegration() {
       const until = async (probe) => {
         const start = performance.now();
         while (!probe()) {
-          if (performance.now() - start > 20_000) throw Error(`Restart UI timed out: ${document.body.innerText}`);
+          if (performance.now() - start > 20_000) throw Error(
+            `Restart UI timed out (${runs} completed runs): ${document.body.innerText}`);
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
         return probe();
@@ -159,7 +184,7 @@ async function runIntegration() {
       const reportInput = [...document.querySelectorAll(".duplicate-search .path-field input")].at(-1);
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(reportInput, latestPath);
       reportInput.dispatchEvent(new Event("input", { bubbles: true }));
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(() => find() && !find().disabled && reportInput.value === latestPath);
       find().click();
       await until(() => runs === 2 && document.querySelector(".operation-failure"));
       return { startsUnchecked, noRestoredResults, noSavedFileLoading, selectionDidNotSearch,

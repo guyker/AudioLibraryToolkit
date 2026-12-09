@@ -22,11 +22,12 @@ for (const report of [eligible, reviewOnly]) {
   report.statistics.pairsReported++;
 }
 
-function installBridge(reports, profiles, scoped = false) {
+function installBridge(reports, profiles) {
   let runs = 0;
   let result;
-  const scopeKey = JSON.stringify(["", "duplicates", "catalog-A", "source"]);
-  const scopes = scoped ? { [scopeKey]: ["Excluded"] } : {};
+  const scopes = {};
+  window.savedFolderScopes = scopes;
+  window.folderRequests = [];
   window.copyPrompts = [];
   window.copyRequests = [];
   window.copyAttempts = 0;
@@ -50,7 +51,10 @@ function installBridge(reports, profiles, scoped = false) {
       else delete scopes[key];
       return { version: 1, scopes };
     },
-    listSourceFolders: async () => ["Included", "Excluded"],
+    listSourceFolders: async (source, parent) => {
+      window.folderRequests.push({ source, parent });
+      return ["Included", "Excluded"];
+    },
     getDuplicateSelectionProfiles: () => new Promise((resolve) => {
       window.finishLoadingProfile = () => resolve(profiles);
     }),
@@ -255,7 +259,24 @@ async function exerciseScopedGroups() {
   window.finishLoadingProfile();
   button("Find duplicates").click();
   await until(() => document.querySelector('input[name="duplicates-catalog"]'), "collection list");
-  document.querySelector('input[name="duplicates-catalog"]').click();
+  const collection = document.querySelector('input[name="duplicates-catalog"]');
+  const picker = () => document.querySelector(".folder-scope-trigger");
+  if (!picker()?.disabled) throw Error("Folder selection must be visible but disabled until its collection is checked");
+  collection.click();
+  await until(() => !picker().disabled, "folder picker enabled");
+  picker().click();
+  await until(() => document.querySelectorAll(".folder-scope-tree input").length === 2, "root folders");
+  const folder = [...document.querySelectorAll(".folder-scope-row label")]
+    .find((label) => label.textContent.trim() === "Excluded").querySelector("input");
+  folder.click();
+  await until(() => picker().textContent.includes("1 excluded") &&
+    Object.values(window.savedFolderScopes).some((folders) => folders.includes("Excluded")), "folder scope saved");
+  if (window.findRuns !== 0) throw Error("Changing folder selection must not start a search");
+  collection.click();
+  await until(() => picker().disabled, "folder picker disabled when unchecked");
+  collection.click();
+  await until(() => !picker().disabled && picker().textContent.includes("1 excluded"), "scope retained");
+  document.querySelector('[aria-label="Close folder selection"]').click();
   const find = () => [...document.querySelectorAll(".page-action-bar button")]
     .find((item) => /^(Find duplicates|Update results|Search again)(?: \(|$)/.test(item.textContent.trim()));
   await until(() => find() && !find().disabled, "search enabled");
@@ -263,6 +284,9 @@ async function exerciseScopedGroups() {
   await until(() => document.querySelectorAll(".duplicate-group-summary").length === 4 &&
     !document.querySelector(".duplicate-preparation"), "four result groups");
   const submittedScope = window.lastFindParameters.catalogExcludedFolders;
+  const folderRequest = window.folderRequests[0];
+  if (folderRequest.source.libraryId !== "catalog-A" || folderRequest.parent !== "")
+    throw Error("Folder browsing must use the selected saved collection ID");
   for (const summary of document.querySelectorAll(".duplicate-group-summary")) summary.click();
   await until(() => document.querySelectorAll(".duplicate-album-choice input").length === 8, "eight albums");
   const firstChoices = [...document.querySelectorAll(".duplicate-group")].map((group) =>
@@ -387,7 +411,7 @@ app.whenReady().then(async () => {
     statistics: { ...reviewOnly.statistics, pairsReported: 4 },
   };
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
-    func: ${installBridge}, args: ${JSON.stringify([[scopedReport, scopedReport], profiles, true])}
+    func: ${installBridge}, args: ${JSON.stringify([[scopedReport, scopedReport], profiles])}
   });`);
   const scopedWindow = new BrowserWindow({ show: false, webPreferences: {
     preload, partition: "scoped-duplicate-smoke", backgroundThrottling: false,

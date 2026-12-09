@@ -750,10 +750,11 @@ export function App() {
       setFolderScopeSaving(folderScopePendingRef.current > 0);
     }
   }
-  const folderPicker = (identity: string, root: string, source: { inputPath: string } | { libraryId: string }) => {
+  const folderPicker = (identity: string, root: string, source: { inputPath: string } | { libraryId: string },
+    disabled = false) => {
     if (!selectedOperation) return null;
     const key = folderScopeKey(selectedOperation, identity, root);
-    return <FolderScopePicker key={key} source={source} disabled={isRunning || !folderScopesReady}
+    return <FolderScopePicker key={key} source={source} disabled={disabled || isRunning || !folderScopesReady}
       excluded={folderScopes[key] ?? []}
       onChange={(folders) => {
         setFolderScopes((current) => ({ ...current, [key]: folders }));
@@ -3531,13 +3532,13 @@ export function App() {
                         ? "Choose ready collections whose committed records should be exported. This reads the catalog database only; source audio is not reopened."
                         : selectedOperation === "trackDuplicates"
                           ? "Choose ready collections to compare. Track duplicates uses stored whole-file hashes and verified decoded-audio hashes; it does not reopen or decode source audio."
-                          : "These are libraries already published by Catalog library. Ready means the saved catalog can be searched, not that the app has just reread the source audio. If files changed since cataloging, update Catalog library first. Select collections, then explicitly start Find duplicates."} /></legend>
+                          : "These are libraries already published by Catalog library. Check a collection, then use All folders beside it to exclude subfolders from this search. Ready means the saved catalog can be searched, not that the app has just reread the source audio. If files changed since cataloging, update Catalog library first. Folder choices do not change the catalog or start a search."} /></legend>
                     <p id="catalog-picker-help">
                       {selectedOperation === "exportCatalogCsv"
                         ? "Choose one or more ready collections. The export contains committed catalog data only."
                         : selectedOperation === "trackDuplicates"
                           ? "Choose one or more ready collections. The report distinguishes byte-identical files from identical decoded audio."
-                          : "Choose which ready collections to search, then start from the panel above. Selecting doesn't start a search."}
+                          : "Check the collections to search. Use All folders beside each checked collection to uncheck subfolders you want to skip, then Find duplicates. Selecting folders does not start a search."}
                     </p>
                     {catalogInventory.length === 0 && !catalogInventoryLoading &&
                       <p>No catalog collections are available yet. Catalog a library first.</p>}
@@ -3589,9 +3590,11 @@ export function App() {
                               {selectedOperation === "duplicates" && resultCatalogPaths.has(catalogSelectionKey(collection)) &&
                                 <span className="duplicate-result-collection-badge">In results</span>}
                             </label>
-                            {ready && selectedCatalogPaths.includes(catalogSelectionKey(collection)) &&
+                            {ready && (selectedOperation === "duplicates" ||
+                                selectedCatalogPaths.includes(catalogSelectionKey(collection))) &&
                               folderPicker(catalogSelectionKey(collection), collection.sourcePath,
-                                { libraryId: catalogSelectionKey(collection) })}
+                                { libraryId: catalogSelectionKey(collection) },
+                                !selectedCatalogPaths.includes(catalogSelectionKey(collection)))}
                           </div>
                         </div>
                       );

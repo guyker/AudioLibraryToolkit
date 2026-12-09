@@ -153,6 +153,8 @@ Every collection starts unchecked on the first visit, regardless of its configur
 On Convert, Catalog, Repair, Find duplicates, Track duplicates and Export, the inline folder-scope control reads
 **All folders** by default and shows the excluded-folder count when narrowed. Open it to expand a branch and
 uncheck a folder to skip its entire subtree, or use **Include all** to reset that collection for that action.
+Find duplicates shows this control beside every ready collection; check the collection to enable it.
+This narrows only the search of saved catalog records, not the catalog itself.
 The folder tree opens in a compact popover without adding rows to the collection list. Exclusions persist between
 sessions in Desktop user data, separated by operation and collection identity, and are not part of the backend
 configuration. If the source root changes, the picker starts with all folders included. Empty exclusions remove the
