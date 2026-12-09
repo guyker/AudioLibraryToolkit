@@ -194,6 +194,8 @@ async function runIntegration() {
       const failures = [];
       window.audioLibrary.onOperationResult((result) => results.push(result));
       window.audioLibrary.onOperationError((failure) => failures.push(failure));
+      await until(() => button("Resume") || document.querySelector(".unfinished-global button"));
+      document.querySelector(".unfinished-global button")?.click();
       await until(() => button("Resume") && !button("Resume").disabled);
       button("Resume").click();
       await until(() => results.at(-1)?.status === "succeeded" || failures.length);

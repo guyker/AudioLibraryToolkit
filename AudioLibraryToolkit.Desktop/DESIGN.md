@@ -375,6 +375,12 @@ for running or stale jobs, and Retry is offered only for failed-items jobs. Olde
 empty list. Desktop requests stale records too, shows their output location and recovery guidance, and offers
 **Refresh unfinished work** without starting a run. Jobs also refresh on connection changes, at startup and after
 operations. The panel appears immediately while checking, even before any jobs have been returned.
+Job cards and resume-setting prompts appear only on the page that owns the job's operation (scan jobs belong to
+Catalog library); other pages show one compact status notice per owning task with a **View** button. Startup
+checking, listing failures and the dismissal notice stay global because they concern shared recovery state.
+Pending checks and dismissals are non-interactive status lines (`role="status"`), not disabled buttons. Generally,
+a button the user clicked keeps its busy label with `aria-busy` and a spinner, while automatic background work keeps
+button labels stable and reports progress in adjacent status text; disabled quiet/browse buttons are visibly dimmed.
 New workflow runs wait for checking or dismissal to finish; each pending action has visible status.
 Refresh only reloads job status, while Resume starts restoring the original saved work with an immediate
 loading message before backend progress arrives. Dismiss warns before forgetting a job that a retained output marker can block reuse and preserves

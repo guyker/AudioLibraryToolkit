@@ -353,7 +353,16 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
   flex: 0 0 auto; border: 1px solid rgba(215, 230, 219, .2); border-radius: 4px;
   background: transparent; padding: 0 13px; min-height: 40px; font-size: 11px; cursor: pointer;
 }
-.browse-button:hover, .quiet-button:hover { border-color: var(--sage); background: rgba(120, 149, 141, .08); }
+.browse-button:hover:not(:disabled), .quiet-button:hover:not(:disabled) { border-color: var(--sage); background: rgba(120, 149, 141, .08); }
+.browse-button:disabled, .quiet-button:disabled { opacity: .45; cursor: not-allowed; }
+.quiet-button[aria-busy="true"], .browse-button[aria-busy="true"] { display: inline-flex; align-items: center; gap: 7px; opacity: .7; cursor: progress; }
+.quiet-button[aria-busy="true"]::before, .browse-button[aria-busy="true"]::before, .busy-status::before {
+  content: ""; flex: 0 0 auto; width: 9px; height: 9px; border: 1.5px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: busy-spin .8s linear infinite;
+}
+.busy-status { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; color: var(--muted); }
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .quiet-button[aria-busy="true"]::before, .browse-button[aria-busy="true"]::before, .busy-status::before { animation: none; } }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 17px 22px; margin: 24px 0 27px; align-items: center; }
 .field-wide { grid-column: 1 / -1; }
 .check-field { display: flex; position: relative; align-items: flex-start; gap: 10px; color: #c4cec7; font-size: 12px; line-height: 1.45; cursor: pointer; }
@@ -412,6 +421,8 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .task-global-notice > span { flex: 1 1 20rem; min-width: 0; overflow-wrap: anywhere; }
 .task-global-notice button { margin-inline-start: 0; }
 .task-global-notice button:first-of-type { margin-inline-start: auto; }
+.task-global-notice + .task-global-notice { margin-top: -10px; }
+.task-global-notice.unfinished-global { position: static; border-color: rgba(213, 167, 79, .42); }
 .log-overlay { position: fixed; inset: 0; z-index: 20; display: flex; padding: clamp(16px, 4vh, 44px) clamp(16px, 4vw, 56px); background: rgba(9, 17, 20, .62); }
 .log-sheet { flex: 1; min-width: 0; display: flex; border: 1px solid rgba(213, 167, 79, .35); border-radius: 6px; background: #132126; box-shadow: 0 24px 60px rgba(0, 0, 0, .45); overflow: hidden; }
 .log-window { height: 100dvh; display: flex; flex-direction: column; background: #132126; }

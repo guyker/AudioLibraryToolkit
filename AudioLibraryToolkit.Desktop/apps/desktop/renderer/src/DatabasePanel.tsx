@@ -155,21 +155,23 @@ export function DatabaseOverview({ supported, busy, collections, actionBar, onOp
       <UnsupportedNote supported={supported} />
       <div className="catalog-manager-toolbar">
         <button className="quiet-button compact-button" type="button"
-          disabled={working !== "" || supported === false} onClick={() => void checkIntegrity()}
+          disabled={working !== "" || supported === false} aria-busy={working === "check"} onClick={() => void checkIntegrity()}
           title="Runs SQLite integrity and foreign-key checks. Read-only.">
           {working === "check" ? "Checking…" : "Check integrity"}
         </button>
         <button className="quiet-button compact-button" type="button"
-          disabled={working !== "" || busy || supported === false} onClick={() => void backUp()}
+          disabled={working !== "" || busy || supported === false} aria-busy={working === "backup"} onClick={() => void backUp()}
           title="Writes a verified copy of the database to a location you choose.">
           {working === "backup" ? "Backing up…" : "Back up now…"}
         </button>
       </div>
       {actionBar && createPortal(<>
-        <span className="page-action-summary" role="status">{message || "Database overview"}</span>
+        <span className="page-action-summary" role="status">
+          {loading && !message ? "Loading database information…" : message || "Database overview"}
+        </span>
         <button className="quiet-button" type="button" disabled={loading || supported === false}
           title="Refresh database information without scanning source files"
-          onClick={() => void load()}><ActionIcon name="refresh" />{loading ? "Refreshing…" : "Refresh"}</button>
+          onClick={() => void load()}><ActionIcon name="refresh" />Refresh</button>
       </>, actionBar)}
 
       {(notInSettings > 0 || withConflicts > 0) && (
@@ -313,13 +315,14 @@ export function DatabaseMaintenance({ supported, busy, actionBar, onChanged }: C
               <p className="field-note">Validates a backup and swaps it in after saving a safety copy of the current database.</p>
             </div>
             <button className="quiet-button compact-button danger-text" type="button" disabled={disabled}
+              aria-busy={working === "restore"}
               onClick={() => void restore()}>{working === "restore" ? "Restoring…" : "Restore…"}</button>
           </div>
         </article>
       </div>
       {actionBar && createPortal(<>
         <span className="page-action-summary" role="status">{message || "Database maintenance"}</span>
-        <button className="quiet-button" type="button" disabled={disabled}
+        <button className="quiet-button" type="button" disabled={disabled} aria-busy={working === "optimize"}
           onClick={() => void optimize()}>{working === "optimize" ? "Optimizing…" : "Optimize…"}</button>
       </>, actionBar)}
       <p className="safety-note">
@@ -438,13 +441,16 @@ export function CollectionDatabaseActions({ collection, supported, busy, onChang
       <div className="catalog-manager-actions">
         <button className="quiet-button compact-button" type="button" disabled={disabled}
           title="Checks whether saved tracks still exist in the source folder. Read-only."
+          aria-busy={working === "missing"}
           onClick={() => void findMissing()}>
           {working === "missing" ? `Checking files… ${progress}` : "Find missing files"}
         </button>
         <button className="quiet-button compact-button" type="button" disabled={disabled || busy}
+          aria-busy={working === "relocate"}
           onClick={() => void relocate()}>{working === "relocate" ? "Moving…" : "Change source folder…"}</button>
         <button className="quiet-button compact-button" type="button" disabled={disabled || busy}
           title="Shows how much removed-item and unused scan history can be pruned."
+          aria-busy={working === "prune" && !pruneEstimate}
           onClick={() => void previewPrune()}>{working === "prune" && !pruneEstimate ? "Checking…" : "Prune history…"}</button>
         {onRescan && (
           <>
@@ -487,7 +493,7 @@ export function CollectionDatabaseActions({ collection, supported, busy, onChang
           </p>
           <div className="catalog-manager-actions">
             <button className="quiet-button compact-button danger-text" type="button"
-              disabled={working !== "" || busy} onClick={() => void applyPrune()}>
+              disabled={working !== "" || busy} aria-busy={working === "prune"} onClick={() => void applyPrune()}>
               {working === "prune" ? "Pruning…" : "Back up and prune…"}
             </button>
             <button className="quiet-button compact-button" type="button" disabled={working !== ""}

@@ -282,10 +282,11 @@ async function exercisePauseSettings() {
   await until(() => document.querySelector('.run-source-list input[name="operation-source"]:checked'));
   await until(() => window.jobListCalls >= 1);
   await until(() => window.releaseUnfinishedWork);
-  if (!button("Checking unfinished work…") ||
-      !document.body.innerText.includes("Checking for saved jobs before starting new work") ||
+  const startupStatus = document.querySelector('[aria-label="Unfinished work"] .busy-status[role="status"]');
+  if (!startupStatus?.textContent.includes("Checking for saved jobs before starting new work") ||
+      [...document.querySelectorAll('[aria-label="Unfinished work"] button')].length ||
       !button("Preview plan").disabled) {
-    throw Error("Startup recovery discovery must be visible and prevent starting a competing job");
+    throw Error("Startup recovery discovery must be a non-interactive status and prevent starting a competing job");
   }
   button("Preview plan").click();
   if (window.operations.length) throw Error("New work started before recovery discovery finished");
@@ -377,7 +378,15 @@ async function exercisePauseSettings() {
     input: "C:\\fixture\\First", output: "C:\\generated-output", created: "", updated: "", pauseReason: "user",
     lastItem: "", pid: 0, sessions: 1, total: 12, completed: 5, failed: 0, suspects: [], invocation: {} }];
   window.completeOperation();
+  const unfinishedNotice = await until(() => document.querySelector(".unfinished-global"));
+  const unfinishedScopedAway = !document.querySelector('[aria-label="Unfinished work"]') && !button("Resume") &&
+    unfinishedNotice.textContent.includes("Catalog library has an unfinished job");
+  unfinishedNotice.querySelector("button").click();
   await until(() => button("Resume"));
+  const unfinishedOnOwner = document.querySelector(".page-head h1")?.textContent === "Catalog library" &&
+    !document.querySelector(".unfinished-global");
+  if (!unfinishedScopedAway || !unfinishedOnOwner)
+    throw Error("Unfinished work must show its job only on the owning page and link there from other pages");
   const scanResumeExplained = document.body.innerText.includes("checks the folder and track inventory again");
   button("Resume").click();
   await until(() => window.operation.operation === "resume" &&
@@ -447,6 +456,9 @@ async function exercisePauseSettings() {
   const restoredAfterLaunchFailure = !!document.querySelector('[aria-label="Unfinished work"]');
   window.unfinishedJobs = [{ ...window.unfinishedJobs[0], operation: "convert", status: "stale" }];
   button("Refresh unfinished work").click();
+  const convertNotice = await until(() => document.querySelector(".unfinished-global"));
+  if (!convertNotice.textContent.includes("Convert audio")) throw Error("A job moved to another task must link to it");
+  convertNotice.querySelector("button").click();
   await until(() => document.body.innerText.includes("Reconnect the output drive"));
   if (button("Resume") || !document.body.innerText.includes("Output: C:\\generated-output")) {
     throw Error("An unavailable job must show its output and must not offer Resume");
@@ -457,9 +469,10 @@ async function exercisePauseSettings() {
   window.holdUnfinishedWork = true;
   button("Refresh unfinished work").click();
   await until(() => window.releaseUnfinishedWork);
-  if (!button("Checking unfinished work…").disabled || !button("Resume").disabled ||
-      !button("Dismiss").disabled || !button("Build catalog").disabled) {
-    throw Error("Refresh must report activity and disable competing actions until the status check finishes");
+  const refreshStatus = document.querySelector('[aria-label="Unfinished work"] .busy-status[role="status"]');
+  if (!refreshStatus?.textContent.includes("Checking for saved jobs") || button("Refresh unfinished work") ||
+      !button("Resume").disabled || !button("Dismiss").disabled || !button("Preview plan").disabled) {
+    throw Error("Refresh must report activity as status text and disable competing actions until the check finishes");
   }
   window.rejectUnfinishedWork = true;
   window.releaseUnfinishedWork();
@@ -474,7 +487,7 @@ async function exercisePauseSettings() {
   button("Dismiss").click();
   await until(() => window.releaseDismissal);
   if (!document.body.innerText.includes("Dismissing saved job") || !button("Dismiss").disabled ||
-      !button("Build catalog").disabled) {
+      !button("Preview plan").disabled) {
     throw Error("Dismiss must report activity and prevent competing actions");
   }
   window.releaseDismissal();

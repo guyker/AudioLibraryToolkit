@@ -959,6 +959,16 @@ export function App() {
     ? operationInfo[owner as WorkflowOperation].title
     : owner === "catalogManager" ? "Saved collections"
       : owner === "database" || owner === "databaseMaintenance" ? "Database" : "Settings";
+  const workScreen = (work: UnfinishedWork): WorkflowOperation => work.operation === "scan" ? "catalog"
+    : work.operation in operationInfo ? work.operation as WorkflowOperation : "catalog";
+  const pageUnfinishedWork = unfinishedWork.filter((work) => workScreen(work) === screen);
+  const otherUnfinishedWork = [...unfinishedWork.reduce((owners, work) => {
+    const owner = workScreen(work);
+    if (owner !== screen) owners.set(owner, (owners.get(owner) ?? 0) + 1);
+    return owners;
+  }, new Map<WorkflowOperation, number>())];
+  const pageResumeChanges = pendingResumeChanges && workScreen(pendingResumeChanges.work) === screen
+    ? pendingResumeChanges : null;
   const pageDescription = databaseTab
     ? "Inspect, export and maintain the shared SQLite catalog, including collections no longer in Settings."
     : metadata?.description ?? "Choose the backend executable and local paths used by this desktop client.";
@@ -2586,8 +2596,7 @@ export function App() {
     runStartedAtRef.current = performance.now();
     const title = operationInfo[work.operation as WorkflowOperation]?.title ?? work.operation;
     setRunOperationLabel(`${operation === "resume" ? "Resume" : "Retry failed files"}: ${title}`);
-    setRunOwner(work.operation === "scan" ? "catalog" : work.operation in operationInfo
-      ? work.operation as WorkflowOperation : "catalog");
+    setRunOwner(workScreen(work));
     setRunMessage(operation === "resume"
       ? "Loading saved progress. Large jobs can take a while before scanning or processing continues…"
       : "Retrying the files that failed…");
@@ -2727,7 +2736,7 @@ export function App() {
             operation={runOperationLabel} elapsedMs={elapsedMs} structuredAvailable={structuredAvailable} />
           {isRunning && pauseAvailable && (
             <button className="quiet-button" onClick={() => void pauseOperation()} type="button"
-              disabled={pauseRequested !== null}
+              disabled={pauseRequested !== null} aria-busy={pauseRequested !== null}
               title={`Save progress after the current ${activePauseScopeRef.current === "item" ? "track" : "album"}. Change future runs in Settings > Library work.`}>
               {pauseRequested ? "Pausing…" : "Pause"}
             </button>
@@ -2840,21 +2849,35 @@ export function App() {
           </div>
         )}
 
-        {!activeRequest && (refreshingUnfinishedWork || dismissingWork || unfinishedWork.length > 0 ||
-            unfinishedMessage || pendingResumeChanges || dismissedWorkNotice) && (
+        {!activeRequest && otherUnfinishedWork.map(([owner, count]) => (
+          <div key={owner} className="task-global-notice unfinished-global" role="status">
+            <strong>{taskTitle(owner)} has {count === 1 ? "an unfinished job" : `${count} unfinished jobs`}.</strong>
+            <span>Resume or dismiss it from its page.</span>
+            <button type="button" className="quiet-button compact-button"
+              aria-label={`View unfinished ${taskTitle(owner)} work`} onClick={() => setScreen(owner)}>
+              View
+            </button>
+          </div>
+        ))}
+
+        {!activeRequest && (refreshingUnfinishedWork || dismissingWork || pageUnfinishedWork.length > 0 ||
+            unfinishedMessage || pageResumeChanges || dismissedWorkNotice) && (
           <section className="unfinished-work" aria-label="Unfinished work"
             aria-busy={refreshingUnfinishedWork || dismissingWork}>
             <div className="unfinished-head">
               <strong>Unfinished work</strong>
-              <span>Resume continues a saved job. Refresh only checks whether its status or output availability changed.</span>
-              <button className="quiet-button compact-button" type="button"
-                title="Reload saved job status. This does not start or resume any work."
-                disabled={refreshingUnfinishedWork || dismissingWork} onClick={() => void refreshUnfinishedWork()}>
-                {refreshingUnfinishedWork ? "Checking unfinished work…" : "Refresh unfinished work"}
-              </button>
+              {pageUnfinishedWork.length > 0 &&
+                <span>Resume continues a saved job. Refresh only checks whether its status or output availability changed.</span>}
+              {!refreshingUnfinishedWork && (pageUnfinishedWork.length > 0 || unfinishedMessage) && (
+                <button className="quiet-button compact-button" type="button"
+                  title="Reload saved job status. This does not start or resume any work."
+                  disabled={dismissingWork} onClick={() => void refreshUnfinishedWork()}>
+                  Refresh unfinished work
+                </button>
+              )}
             </div>
             {(refreshingUnfinishedWork || dismissingWork) && (
-              <p role="status">{dismissingWork
+              <p className="busy-status" role="status">{dismissingWork
                 ? "Dismissing saved job. Completed outputs will not be changed…"
                 : "Checking for saved jobs before starting new work…"}</p>
             )}
@@ -2867,7 +2890,7 @@ export function App() {
               </div>
             )}
             <ul>
-              {unfinishedWork.map((work) => (
+              {pageUnfinishedWork.map((work) => (
                 <li key={work.jobId} className={`unfinished-${work.status}`}>
                   <div className="unfinished-text">
                     <strong>{operationInfo[work.operation as WorkflowOperation]?.title ?? work.operation}</strong>
@@ -2924,7 +2947,7 @@ export function App() {
                 </li>
               ))}
             </ul>
-            {pendingResumeChanges && (
+            {pageResumeChanges && (
               <div className="unfinished-warning" role="alert">
                 <strong>Output-shaping settings changed</strong>
                 <p>
@@ -2935,7 +2958,7 @@ export function App() {
                 <div className="unfinished-actions">
                   <button className="quiet-button compact-button" type="button"
                     disabled={refreshingUnfinishedWork || dismissingWork} onClick={() => {
-                    const pending = pendingResumeChanges;
+                    const pending = pageResumeChanges;
                     if (!window.confirm(
                       "Resume with the current output-shaping settings?\n\n" +
                       "This can mix outputs made with different settings. The worker will record the current " +
@@ -3042,8 +3065,9 @@ export function App() {
                       {isSaved && (
                         <button className="quiet-button compact-button danger-text" type="button"
                           disabled={catalogActionId !== "" || catalogMaintenanceSupported !== true}
+                          aria-busy={catalogActionId === collection.libraryId}
                           onClick={() => void deleteSavedCollection(collection)}>
-                          {catalogActionId === collection.libraryId ? "Working…" : "Remove saved data…"}
+                          {catalogActionId === collection.libraryId ? "Removing…" : "Remove saved data…"}
                         </button>
                       )}
                     </div>
@@ -3113,6 +3137,7 @@ export function App() {
                   <button
                     className="quiet-button"
                     disabled={discoveringBackend}
+                    aria-busy={discoveringBackend}
                     onClick={() => void discoverBackend()}
                     title={buttonHelp.discover}
                     type="button"
@@ -4205,10 +4230,12 @@ export function App() {
         </footer>
       ) : screen === "catalogManager" ? (
         <footer className="page-action-bar" aria-label="Collection actions">
-          <span className="page-action-summary">Saved collections</span>
+          <span className="page-action-summary" role="status">
+            {catalogInventoryLoading ? "Loading saved collections…" : "Saved collections"}
+          </span>
           <button className="quiet-button" type="button" disabled={catalogInventoryLoading}
             onClick={() => void refreshCatalogInventory()}>
-            {catalogInventoryLoading ? "Refreshing…" : "Refresh collections"}
+            Refresh collections
           </button>
         </footer>
       ) : screen === "database" || screen === "databaseMaintenance" ? (
