@@ -1918,7 +1918,6 @@ export function App() {
     const previewable = selectedOperation === "convert" || selectedOperation === "repair" ||
       selectedOperation === "exportCatalogCsv";
     const mode: "preview" | "run" = previewable && !previewReady ? "preview" : "run";
-    let operationFolderExclusions = inputFolderExclusions;
     let catalogReplacements: (CatalogReplacement | null)[] | undefined;
     let replacementMessage = "";
     if (selectedOperation === "catalog") {
@@ -1933,10 +1932,9 @@ export function App() {
       if (new Set(ids).size !== ids.length)
         throw new Error("Multiple selected collections would replace the same saved collection. Build one new collection at a time.");
       if (replacing.length) {
-        const expandedSources = replacing.filter((source) =>
-          inputFolderExclusions[selectedSourceIds.indexOf(source.libraryId)]?.length);
-        operationFolderExclusions = plan.sources.map((source, index) =>
-          source.collections.length ? [] : inputFolderExclusions[index]);
+        if (!plan.scopedSupported && replacing.some((source) =>
+          inputFolderExclusions[selectedSourceIds.indexOf(source.libraryId)]?.length))
+          throw new Error("This backend cannot replace saved collections using selected folders. Update the toolkit backend.");
         catalogReplacements = plan.sources.map((source) => source.collections.length ? {
           replaceCatalogs: source.collections.map(({ libraryId, generation }) => ({ libraryId, generation })),
           backupPath: "",
@@ -1945,12 +1943,9 @@ export function App() {
           `Building "${source.name}" (${source.sourcePath}) will replace:\n` +
           source.collections.map((saved) => `  "${saved.name}" (${saved.sourcePath}): ${saved.albumCount} albums, ${saved.trackCount} tracks`).join("\n"))
           .join("\n\n") +
-          (expandedSources.length ? "\n\nINCLUDE ALL FOLDERS FOR THIS REPLACEMENT\n" +
-            expandedSources.map((source) => `"${source.name}" (${source.sourcePath})`).join("\n") +
-            "\nContinuing scans every folder in these collections, including folders currently unchecked. " +
-            "This applies only to this run; your saved folder selections are unchanged.\n" : "") +
           "\n\nAll saved data and history for those collections will be removed, including data outside the new collection's folder. " +
-          "The new collection will read every file, even with Quick selected. A verified database backup is required. " +
+          "Included folders and files directly in the collection root will be scanned; unchecked folders from the replaced collections will not be retained. " +
+          "Every included file will be read, even with Quick selected. A verified database backup is required. " +
           "If scanning or publication fails before commit, the previous saved catalogs remain unchanged. " +
           "Audio files, Settings and existing exports are never changed. Optional export failures after commit do not undo replacement.\n";
       }
@@ -2065,8 +2060,8 @@ export function App() {
       mode,
       parameters,
       ...(catalogReplacements ? { inputCatalogReplacements: catalogReplacements } : {}),
-      ...(usesConfiguredSources && operationFolderExclusions.some((folders) => folders.length > 0)
-        ? { inputFolderExclusions: operationFolderExclusions } : {}),
+      ...(usesConfiguredSources && inputFolderExclusions.some((folders) => folders.length > 0)
+        ? { inputFolderExclusions } : {}),
       ...(usesConfiguredSources
         ? selectedOperation === "catalog"
           ? { inputLibraryIds: selectedSourceIds }
@@ -3246,8 +3241,8 @@ export function App() {
                       {savedSourceConflicts.length > 0 && <p className="source-repeat-warning" role="status">
                         Building this selection requires replacing saved catalog data for {savedSourceConflicts.map((saved) =>
                           `"${saved.name}" (${saved.trackCount} tracks)`).join(", ")}.
-                        {" "}Confirmation and a database backup are required. Replacement scans all folders, including unchecked ones,
-                        {" "}only after you confirm; saved folder selections are kept. Deselecting a library does not remove its saved data.
+                        {" "}Confirmation and a database backup are required. Replacement scans only selected folders;
+                        {" "}all data for the replaced collections is removed. Deselecting a library does not remove its saved data.
                       </p>}
                     </fieldset>
                   ) : (

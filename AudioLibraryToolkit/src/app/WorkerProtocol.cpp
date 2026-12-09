@@ -428,11 +428,6 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         if (!readExcludedFolders(params["excludedFolders"], options.excludedFolders, error)) return false;
         options.conversion.excludedFolders = options.excludedFolders;
     }
-    if (operation == "catalog" && !options.replacementCatalogs.empty() &&
-        !options.excludedFolders.empty()) {
-        error = "Catalog replacement requires a full-root scan without folder exclusions.";
-        return false;
-    }
     if (params.HasMember("catalogExcludedFolders")) {
         const auto* ids = operation == "duplicates" ? &options.duplicateLibraryIds :
             operation == "trackDuplicates" ? &options.trackDuplicateLibraryIds :
@@ -847,6 +842,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("jobs.resume-mass-removal.v1");
         writer.String("catalog.rescan-summary.v1");
         writer.String("catalog.replace.v1");
+        writer.String("catalog.replace-scoped.v1");
         writer.String("operation.pause.v1");
         writer.EndArray();
     });

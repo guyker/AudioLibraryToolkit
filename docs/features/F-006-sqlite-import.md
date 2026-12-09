@@ -32,11 +32,13 @@ Worker clients advertising `catalog.replace.v1` may explicitly replace overlappi
 `backupPath`. Configured-only inventory rows expose their configured ID, generation `0`, and backend-resolved
 conflicts; saved inventory rows provide the generation for each conflicting saved ID. The backend checks that the
 approved set matches every overlapping saved root, including forgotten or disabled collections, both before scanning
-and inside the SQLite transaction. A mismatch or stale generation fails without mutation. Replacement requires a
-full-root scan without folder exclusions and rereads all files; it never reuses records by another library ID. The
+and inside the SQLite transaction. A mismatch or stale generation fails without mutation. Replacement honors folder
+exclusions and rereads every included file; it never reuses records by another library ID. Scoped replacement requires
+`catalog.replace-scoped.v1`. The
 validated backup is created before publication, and deletion of all replaced collections plus insertion of the new
 collection are one transaction. Parent roots may replace multiple saved children; selecting a nested root deletes the
-entire saved parent catalog. Settings entries and enabled flags are unchanged, and source files remain read-only.
+entire saved parent catalog, including records in excluded folders. Settings entries and enabled flags are unchanged,
+and source files remain read-only.
 Replacement is refused while another unfinished catalog job reserves a replaced ID. Optional JSON/archive export
 failure after SQLite commit remains committed under the existing export contract.
 
@@ -112,7 +114,7 @@ documented in the manifest. Unavailable optional groups are reported in preview 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Shared SQLite catalog; Output-directory anchoring; Files and schemas
   (SQLite catalog schema v3)
-- K-042 SQLite long-path VFS; K-115 stable library-relative file identity; K-127 scoped reconciliation;
+- K-042 SQLite long-path VFS; K-115 stable library-relative file identity; K-130 scoped reconciliation;
   K-050 complete album fragments;
   K-111 transactional publication and SQLite-managed sidecars;
   K-120 operation exports and shared catalog storage; K-121 mass-removal authorization;
@@ -155,7 +157,7 @@ documented in the manifest. Unavailable optional groups are reported in preview 
 - [ ] Publishing into a database inside the recorded source library is rejected before creating the database.
 - [ ] Worker overlap replacement requires the exact current saved conflict IDs and generations, creates a validated backup before publication, deletes all conflicting saved collections and publishes the new collection atomically.
 - [ ] Parent replacement removes multiple saved children; nested replacement removes the complete saved parent; stale/missing/extra approvals and publication failure leave all old rows unchanged.
-- [ ] Replacement rejects folder exclusions, rereads every file, blocks unfinished jobs for replaced IDs, and leaves source hashes and configuration entries unchanged.
+- [ ] Replacement honors folder exclusions, rereads included files, removes all approved old collections including excluded data, blocks unfinished jobs for replaced IDs, and leaves source hashes and configuration entries unchanged.
 - [ ] `listCatalogs` includes configured-only entries with their configured `libraryId`, generation `0`, and backend-resolved configured/saved overlap conflicts.
 - [ ] Catalog, conversion and duplicate workflows reject simultaneously selected overlapping roots with a clear error before starting work.
 - [ ] Re-cataloging in analysis profile updates the profile and both available SHA-256 projections.

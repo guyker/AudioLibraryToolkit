@@ -3,8 +3,9 @@ id: K-127
 kind: decision
 title: "Reconcile catalog absences only within the selected folders"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
 supersedes: [K-118]
+superseded_by: K-130
 created: 2026-12-08
 reviewed: 2026-12-08
 cites:

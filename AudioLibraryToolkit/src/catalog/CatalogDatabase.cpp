@@ -1226,10 +1226,8 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
 
         std::map<std::string, std::uint64_t> approvedReplacements;
         if (!library.replacementCatalogs.empty()) {
-            if (!library.excludedFolders.empty() || library.scope != "full" ||
-                library.replacementBackupPath.empty()) {
-                throw std::runtime_error(
-                    "Catalog replacement requires a full-root scan and a backup destination.");
+            if (library.replacementBackupPath.empty()) {
+                throw std::runtime_error("Catalog replacement requires a backup destination.");
             }
             for (const auto& approval : library.replacementCatalogs) {
                 if (approval.libraryUid.empty() || approval.libraryUid == library.libraryUid ||

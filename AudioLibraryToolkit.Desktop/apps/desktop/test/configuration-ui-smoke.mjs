@@ -85,6 +85,7 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     resolveSourcePaths: async (paths) => paths.map((path) => ({ path, resolvedPath: path })),
     planCatalogReplacement: async (ids) => ({
       supported: window.replacementSupported !== false,
+      scopedSupported: window.scopedReplacementSupported !== false,
       sources: ids.map((libraryId) => {
         const source = snapshot.configuration.Library.MediaDirectoryList.find((entry) => entry.LibraryId === libraryId);
         return { libraryId, name: source.mediaName, sourcePath: source.mediaPath,
@@ -769,6 +770,12 @@ async function exerciseCatalogReplacement() {
   await until(() => !button("Build catalog").disabled);
   const savedScopes = structuredClone(window.folderScopeStore);
   const scopeSaves = window.folderScopeSaveCount;
+  window.scopedReplacementSupported = false;
+  button("Build catalog").click();
+  await until(() => document.body.innerText.includes("cannot replace saved collections using selected folders") &&
+    !button("Build catalog").disabled);
+  const oldBackendBlocked = window.operations.length === 0;
+  window.scopedReplacementSupported = true;
   window.rejectRunPrompt = true;
   button("Build catalog").click();
   await until(() => window.runPrompts.length === 3 && !button("Build catalog").disabled);
@@ -807,7 +814,7 @@ async function exerciseCatalogReplacement() {
   };
   button("Build catalog").click();
   await until(() => window.operations.length === 3);
-  return { declined, canceledBackup, incompatibleBlocked, scopedDeclined, scopedBackupCanceled,
+  return { declined, canceledBackup, incompatibleBlocked, oldBackendBlocked, scopedDeclined, scopedBackupCanceled,
     scopedConfirmation, scopesPreserved, confirmation, request,
     ordinaryRequest, mixedRequest: structuredClone(window.operation), saved: window.saveCount };
 }
@@ -1190,14 +1197,13 @@ app.whenReady().then(async () => {
     webPreferences: { preload, partition: "catalog-replacement-smoke", backgroundThrottling: false } });
   await replacementWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
   const replacement = await replacementWindow.webContents.executeJavaScript(`(${exerciseCatalogReplacement})()`);
-  assert.ok(replacement.declined && replacement.canceledBackup && replacement.incompatibleBlocked &&
+  assert.ok(replacement.declined && replacement.canceledBackup && replacement.incompatibleBlocked && replacement.oldBackendBlocked &&
     replacement.scopedDeclined && replacement.scopedBackupCanceled && replacement.scopesPreserved);
-  assert.match(replacement.scopedConfirmation, /INCLUDE ALL FOLDERS FOR THIS REPLACEMENT/);
-  assert.match(replacement.scopedConfirmation, /including folders currently unchecked/);
-  assert.match(replacement.scopedConfirmation, /saved folder selections are unchanged/);
-  assert.equal(replacement.request.inputFolderExclusions, undefined);
+  assert.match(replacement.scopedConfirmation, /Included folders and files directly in the collection root/);
+  assert.match(replacement.scopedConfirmation, /unchecked folders from the replaced collections will not be retained/);
+  assert.deepEqual(replacement.request.inputFolderExclusions, [["Album"]]);
   assert.deepEqual(replacement.ordinaryRequest.inputFolderExclusions, [["Album"]]);
-  assert.deepEqual(replacement.mixedRequest.inputFolderExclusions, [[], ["Album"]]);
+  assert.deepEqual(replacement.mixedRequest.inputFolderExclusions, [["Album"], ["Album"]]);
   assert.equal(replacement.mixedRequest.inputCatalogReplacements[1], null);
   assert.match(replacement.confirmation, /Old parent.*C:\\fixture/);
   assert.match(replacement.confirmation, /4 albums, 20 tracks/);

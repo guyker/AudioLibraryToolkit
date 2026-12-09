@@ -63,8 +63,9 @@ files or external catalog exports. Worker clients can also inspect, check, back 
 database, list saved files missing from disk, relocate a moved collection and prune removed history
 (`database.maintenance.v1`; see `docs/api/worker-protocol-v1.md`).
 Workers advertising `catalog.replace.v1` can also replace overlapping saved collections only after receiving the
-exact saved library IDs and generations plus a validated-backup destination; the operation rereads the full selected
-root, publishes replacements transactionally, and never modifies source files or Settings.
+exact saved library IDs and generations plus a validated-backup destination; the operation rereads included folders,
+publishes replacements transactionally, and never modifies source files or Settings. Scoped replacement additionally
+requires `catalog.replace-scoped.v1`.
 Run `AudioLibraryToolkit` without arguments for the interactive menu. The conversion command requires an FFmpeg
 executable; lossy targets also require its `libmp3lame` (MP3) or `libopus` (Opus) encoder; AAC uses FFmpeg's native
 `aac` encoder.

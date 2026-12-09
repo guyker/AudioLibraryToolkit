@@ -122,11 +122,11 @@ Catalog building separately inspects current saved collections, including forgot
 saved root does not prevent selection: Build catalog offers explicit whole-collection replacement, listing affected
 names, roots, albums and tracks. It warns that all old data/history, including paths outside a nested new root, will
 be removed. Every replacing source requires a separate new backup destination and `catalog.replace.v1`; the worker
-receives exactly the confirmed IDs/generations and validates/creates the backup. Replacement requires all folders
-included and rereads files rather than transferring cached rows. If remembered folder exclusions exist, confirmation
-explicitly offers to include every folder for the replacing sources for this run only, including currently unchecked
-folders. Declining or canceling backup selection starts nothing. Saved exclusions and ordinary non-replacing sources'
-scopes stay unchanged. A saved collection cannot be replaced by two sources
+receives exactly the confirmed IDs/generations and validates/creates the backup. Replacement respects saved folder
+exclusions and rereads included files rather than transferring cached rows. The confirmation warns that all old data,
+including excluded folders, is removed; scoped replacement requires `catalog.replace-scoped.v1`. Declining or canceling
+backup selection starts nothing. Saved exclusions and ordinary non-replacing sources' scopes stay unchanged.
+A saved collection cannot be replaced by two sources
 in the same batch. Each source commits independently; cancellation/failure before its commit retains its previous
 catalogs, while optional export failures after commit do not undo replacement. Ordinary Quick/Deep rescans are
 unchanged. Deselecting sources never deletes data; conversion, repair and read-only catalog operations never transfer

@@ -33,8 +33,6 @@ export function sourceBatchPaths(request) {
           !catalog.libraryId.trim() || !Number.isSafeInteger(catalog.generation) || catalog.generation < 0))))) {
     throw new TypeError("Catalog replacement requires exact saved collection IDs, generations and a backup per source.");
   }
-  if (replacements && replacements.some((entry, index) => entry && exclusions?.[index]?.length))
-    throw new TypeError("Include all folders before replacing saved collections.");
   if (replacements && new Set(replacements.flatMap((entry) => entry?.replaceCatalogs.map((catalog) =>
     catalog.libraryId) ?? [])).size !== replacements.reduce((count, entry) =>
     count + (entry?.replaceCatalogs.length ?? 0), 0))

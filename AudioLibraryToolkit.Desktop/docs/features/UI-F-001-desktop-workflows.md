@@ -52,10 +52,10 @@ Unavailable folders cannot be selected, and batch preflight checks roots again b
 Catalog building distinguishes selected-source conflicts from saved-data conflicts: an overlapping saved catalog
 may be replaced only after explicit confirmation listing names, roots and row counts, followed by a backup save
 dialog. The warning states that the old collections' entire history/data, including paths outside the new root,
-will be removed. Replacement requires `catalog.replace.v1`, exact saved IDs/generations and all folders included;
-files are reread, not reassigned from the old collection's cache. When saved exclusions exist, confirmation explicitly
-includes currently unchecked folders for this replacement only, without changing saved selections or other sources'
-scopes. Canceling confirmation or backup selection starts nothing.
+will be removed, including records in excluded folders. Replacement requires `catalog.replace.v1`, exact saved
+IDs/generations and a backup; `catalog.replace-scoped.v1` is also required when folders are excluded. Included files
+are reread, not reassigned from the old collection's cache. Saved selections and other sources' scopes remain unchanged.
+Canceling confirmation or backup selection starts nothing.
 Failure before database commit leaves saved catalogs intact; a post-commit optional export failure does not
 undo the update. Each batch source commits separately. Ordinary Quick/Deep rescans retain their existing policy.
 There is no separate manual source input. Add new sources in Settings. Selected sources run sequentially with
@@ -329,9 +329,9 @@ rather than an invented cause.
 - [ ] Conversion/repair require preview then execute.
 - [x] Same-root and nested configured collections start unchecked with an explanation, conflicting checks are refused,
       and switching to the other collection never saves Settings. Equivalent Windows path spellings are compared.
-- [x] Catalog replacement lists affected collections/counts and warns about data outside the new root; declining
-      confirmation, canceling the backup dialog or an older worker starts no worker. Saved exclusions trigger
-      explicit confirmation of a full-root replacement for this run only and remain available for ordinary rescans.
+- [x] Catalog replacement lists affected collections/counts and warns about data outside the new root and excluded
+      folders; declining confirmation, canceling the backup dialog or an incompatible worker starts no worker.
+      Saved exclusions are passed to replacement and remain available for ordinary rescans.
 - [x] Batch routing passes replacement IDs/generations and backup only to the corresponding catalog source and refuses
       using one saved collection as a replacement target for multiple sources.
 - [x] Review copies send only explicitly selected album paths, require confirmation and never modify source albums.

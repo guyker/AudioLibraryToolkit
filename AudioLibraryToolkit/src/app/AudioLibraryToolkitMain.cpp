@@ -5165,10 +5165,6 @@ static int runCatalog(const CommandLineOptions& request,
 {
     const auto settings = AppSettingsJson::AppSetting();
     const bool replacingCatalogs = !request.replacementCatalogs.empty();
-    if (replacingCatalogs && !request.excludedFolders.empty()) {
-        spdlog::error("Catalog replacement requires a full-root scan without folder exclusions.");
-        return 1;
-    }
     const auto selectors = request.catalogLibraries.empty()
         ? std::vector<std::string>{request.inputPath} : request.catalogLibraries;
     const auto overlaps = [](const fs::path& a, const fs::path& b) {

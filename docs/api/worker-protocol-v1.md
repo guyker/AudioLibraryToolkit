@@ -75,10 +75,11 @@ selected root, not to merge their rows. Each array item is `{ "libraryId": "<sav
 check both the `catalog` capability and `catalog.replace.v1`. The list must exactly match every saved root that
 overlaps the selected root, including forgotten or disabled collections; a stale generation, omitted or additional
 conflict or overlapping selected roots fails closed. Generations are checked again inside the publication transaction.
-Replacement is full-root only: any non-empty `excludedFolders`
-is rejected, all audio files are reread (no cross-ID cache reuse), and the previous collections' complete database
-records are deleted only in the same transaction that publishes the new collection. A valid backup is required
-outside the live database and every configured or saved source root. The source roots and files are never modified.
+Scoped replacement requires the additional `catalog.replace-scoped.v1` feature; clients must check it before sending
+non-empty `excludedFolders` with replacement. All included audio files are reread (no cross-ID cache reuse), and the
+previous collections' complete database records, including those in excluded folders, are deleted only in the same
+transaction that publishes the new collection. A valid backup is required outside the live database and every
+configured or saved source root. The source roots and files are never modified.
 If publication fails, deletion and insertion both roll back; a failure of optional JSON/archive export after SQLite
 commit remains a committed catalog and is reported under the normal export outcome fields. The replacement approval
 set and backup path are part of the resumable job invocation, and the backend refuses replacement while another

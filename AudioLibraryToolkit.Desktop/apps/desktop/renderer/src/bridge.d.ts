@@ -84,6 +84,7 @@ interface AudioLibraryBridge {
   resolveSourcePaths(paths: string[]): Promise<{ path: string; resolvedPath?: string; error?: string }[]>;
   planCatalogReplacement(libraryIds: string[]): Promise<{
     supported: boolean;
+    scopedSupported: boolean;
     sources: { libraryId: string; name: string; sourcePath: string; collections: CatalogCollection[] }[];
   }>;
   pickCatalogReplacementBackup(name: string): Promise<string | null>;

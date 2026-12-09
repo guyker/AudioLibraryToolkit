@@ -429,10 +429,11 @@ def main():
         scoped_replacement = next(event for event in events
                                   if event.get("requestId") == "replace-scoped" and
                                   event["type"] == "completed")
-        assert scoped_replacement["status"] == "failed" and any(
-            "full-root scan without folder exclusions" in diagnostic["message"]
-            for diagnostic in scoped_replacement.get("diagnostics", [])), scoped_replacement
+        assert scoped_replacement["status"] == "failed", scoped_replacement
+        assert not any("full-root scan without folder exclusions" in diagnostic["message"]
+                       for diagnostic in scoped_replacement.get("diagnostics", [])), scoped_replacement
         assert "catalog.replace.v1" in events[0]["features"], events[0]
+        assert "catalog.replace-scoped.v1" in events[0]["features"], events[0]
         inventory_text = "".join(event.get("text", "") for event in events
                                  if event.get("requestId") == "configured-inventory" and
                                  event["type"] == "output")

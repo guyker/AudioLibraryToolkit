@@ -790,11 +790,12 @@ uses feature `catalog.replace.v1`. `listCatalogs` includes configured-only rows 
 generation `0`, and backend-resolved conflicts, so clients can identify saved overlap IDs and generations before
 asking for approval. `replaceCatalogs` must exactly name every overlapping saved collection and its current generation;
 the backend rechecks the full conflict set and generations in the publication transaction. It requires a validated
-pre-publication backup outside every source root and the live database, a full-root scan with no folder exclusions,
-and rereads every file rather than reusing records from replaced IDs. Approved saved collections are deleted in the
+pre-publication backup outside every source root and the live database. It respects folder exclusions and rereads
+every included file rather than reusing records from replaced IDs; clients require `catalog.replace-scoped.v1`
+when exclusions are present. Approved saved collections are deleted in the
 same transaction that publishes the new collection, so any publication failure restores all old rows. Their Settings
 entries and enabled flags are not changed. Parent scans can replace multiple child collections; a nested scan replaces
-the entire saved parent collection, including rows outside the new nested root. Selected roots still cannot overlap
+the entire saved parent collection, including rows outside the new nested root or in excluded folders. Selected roots still cannot overlap
 one another; replacing any overlapping saved collection still requires explicit approval. A
 replacement job persists its approval set and backup path; another unfinished catalog job for any replaced ID blocks
 the operation. Replaying a committed replacement requires its original validated backup containing every approved
@@ -1227,5 +1228,5 @@ rows above. Other CLI options use their owning command's options, not the conver
 
 ## Knowledge links
 
-Conversion safety: K-041, K-048, K-056, K-029, K-097, K-032, K-038. Format tuning: K-084. Manual menu: K-024. Catalog/DB: K-042, K-127, K-115, K-120, K-121, K-050, K-111. Platform/build: K-006, K-110, K-069, K-062, K-033.
+Conversion safety: K-041, K-048, K-056, K-029, K-097, K-032, K-038. Format tuning: K-084. Manual menu: K-024. Catalog/DB: K-042, K-130, K-129, K-115, K-120, K-121, K-050, K-111. Platform/build: K-006, K-110, K-069, K-062, K-033.
 Only live entries are listed; superseded history is in `docs/knowledge/index.md` under "Closed".

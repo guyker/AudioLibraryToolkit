@@ -279,6 +279,44 @@ async function runIntegration() {
     const databaseInfo = parseDatabaseRecords(info.stdout).find((record) => record.type === "databaseInfo");
     assert.equal(databaseInfo.activeCollections, 1);
     assert.equal(databaseInfo.currentFiles, 5);
+    const parentId = configuration.Library.MediaDirectoryList[0].LibraryId;
+    const parentPlan = await window.webContents.executeJavaScript(
+      `window.audioLibrary.planCatalogReplacement([${JSON.stringify(parentId)}])`);
+    assert.equal(parentPlan.scopedSupported, true);
+    const nestedSaved = parentPlan.sources[0].collections[0];
+    assert.equal(nestedSaved.libraryId, newLibraryId);
+    const scopedBackup = path.join(root, "before-scoped-replacement.sqlite");
+    const scopedRequest = {
+      requestId: "scoped-replacement-ipc", operation: "catalog", mode: "run", parameters: { profile: "standard" },
+      inputLibraryIds: [parentId], inputFolderExclusions: [["album-1", "album-2", "album-3"]],
+      inputCatalogReplacements: [{
+        replaceCatalogs: [{ libraryId: nestedSaved.libraryId, generation: nestedSaved.generation }],
+        backupPath: scopedBackup,
+      }],
+    };
+    const scopedResult = await window.webContents.executeJavaScript(`(async () => {
+      const request = ${JSON.stringify(scopedRequest)};
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { cleanup(); reject(Error("Scoped replacement IPC timed out")); }, 45000);
+        const offResult = window.audioLibrary.onOperationResult((result) => {
+          if (result.requestId === request.requestId) { cleanup(); resolve(result); }
+        });
+        const offError = window.audioLibrary.onOperationError((error) => {
+          if (error.requestId === request.requestId) { cleanup(); reject(Error(error.message)); }
+        });
+        function cleanup() { clearTimeout(timer); offResult(); offError(); }
+        window.audioLibrary.startOperation(request).catch((error) => { cleanup(); reject(error); });
+      });
+    })()`);
+    assert.equal(scopedResult.status, "succeeded", scopedResult.stderr);
+    assert.equal((await readFile(scopedBackup)).subarray(0, 15).toString(), "SQLite format 3");
+    const scopedInventory = await new WorkerClient(executable).run({ operation: "listCatalogs", parameters: { configPath } });
+    assert.equal(scopedInventory.status, "succeeded", scopedInventory.stderr);
+    const scopedSaved = parseCatalogInventory(scopedInventory.stdout).filter((entry) => entry.lifecycleState);
+    assert.equal(scopedSaved.length, 1);
+    assert.equal(scopedSaved[0].libraryId, parentId);
+    assert.equal(scopedSaved[0].albumCount, 1);
+    assert.equal(scopedSaved[0].trackCount, 5);
     for (let album = 0; album < 4; album++)
       for (let track = 0; track < 5; track++)
         assert.deepEqual(await readFile(path.join(inputPath, `album-${album}`, `${track}.flac`)), audio);

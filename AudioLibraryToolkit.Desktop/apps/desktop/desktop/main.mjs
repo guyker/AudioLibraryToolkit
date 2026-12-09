@@ -348,6 +348,7 @@ async function listCatalogCollections(event, requestId) {
   let maintenanceFeature = false;
   let databaseFeature = false;
   let replacementFeature = false;
+  let scopedReplacementFeature = false;
   const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters }, {
     onEvent: (workerEvent) => {
       if (workerEvent.type === "ready") {
@@ -355,6 +356,7 @@ async function listCatalogCollections(event, requestId) {
         maintenanceFeature = workerEvent.features?.includes("catalogs.maintenance.v1") ?? false;
         databaseFeature = workerEvent.features?.includes("database.maintenance.v1") ?? false;
         replacementFeature = workerEvent.features?.includes("catalog.replace.v1") ?? false;
+        scopedReplacementFeature = workerEvent.features?.includes("catalog.replace-scoped.v1") ?? false;
       }
       if (workerEvent.type === "progress" && workerEvent.progress &&
           workerEvent.progress.phase.startsWith("catalog.inventory") && !event.sender.isDestroyed()) {
@@ -375,7 +377,7 @@ async function listCatalogCollections(event, requestId) {
       "Update the AudioLibraryToolkit backend and reload collections.");
   }
   return { supported: true, maintenanceSupported: maintenanceFeature, databaseSupported: databaseFeature,
-    replacementSupported: replacementFeature,
+    replacementSupported: replacementFeature, scopedReplacementSupported: scopedReplacementFeature,
     collections: parseCatalogInventory(result.stdout) };
 }
 
@@ -399,6 +401,7 @@ async function planCatalogReplacement(event, libraryIds) {
   const inventory = await listCatalogCollections(event, randomUUID());
   if (!inventory.supported) throw new Error("Update the backend to inspect saved collections before cataloging.");
   return { supported: inventory.replacementSupported === true,
+    scopedSupported: inventory.scopedReplacementSupported === true,
     sources: catalogReplacementPlan(sources.map((source, index) => ({
       ...source, resolvedPath: resolved[index].resolvedPath,
     })), inventory.collections) };

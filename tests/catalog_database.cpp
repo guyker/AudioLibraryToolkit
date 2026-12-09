@@ -344,10 +344,16 @@ int main()
         replacement.replacementBackupPath = root / "database" / "replacement-before.sqlite";
         replacement.expectedGeneration = 0;
         replacement.publicationId = "replacement-parent-publication";
+        replacement.scope = "partial";
+        replacement.excludedFolders.push_back("child-b");
         const DirectoryContentEntryList replacementAlbums{
-            makeAlbum(replacementParent, "child-a/Album A", "Replaced A"),
-            makeAlbum(replacementParent, "child-b/Album B", "Replaced B")
+            makeAlbum(replacementParent, "child-a/Album A", "Replaced A")
         };
+        auto invalidScopedAlbums = replacementAlbums;
+        invalidScopedAlbums.push_back(makeAlbum(replacementParent, "child-b/Album B", "Excluded"));
+        require(!CatalogDatabase::Import(invalidScopedAlbums, replacement, replacementDatabase) &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 2,
+            "replacement must reject records from excluded folders without changing saved catalogs");
         require(!CatalogDatabase::Import(replacementAlbums,
                 options("unapproved-parent", "Unapproved Parent", replacementParent), replacementDatabase),
             "overlapping saved collections must remain protected without explicit replacement approval");
@@ -377,8 +383,11 @@ BEGIN SELECT RAISE(ABORT,'test replacement failure'); END;
         writeSql(replacementDatabase, "DROP TRIGGER reject_test_replacement;");
         require(CatalogDatabase::Import(replacementAlbums, replacement, replacementDatabase) &&
                 scalarInt(replacementDatabase, "SELECT COUNT(*) FROM libraries;") == 1 &&
-                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 2,
-            "a full-root replacement should publish the parent and remove both saved child collections");
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 1 &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_albums;") == 1 &&
+                scalarText(replacementDatabase, "SELECT library_uid FROM libraries;") == "replacement-parent" &&
+                scalarText(replacementDatabase, "SELECT scope_kind FROM catalog_runs;") == "partial",
+            "a scoped replacement must publish only included albums and remove both saved child collections");
         require(readBytes(replacementTrackA) == sourceBytesA && readBytes(replacementTrackB) == sourceBytesB,
             "replacement must leave every source file byte-for-byte unchanged");
         const auto savedReplacementBackup = root / "database" / "replacement-before-retained.sqlite";
@@ -402,8 +411,12 @@ BEGIN SELECT RAISE(ABORT,'test replacement failure'); END;
         require(replacementReplay.replayed,
             "replaying a committed replacement should report replay without mutation");
         require(scalarInt(replacementDatabase, "SELECT COUNT(*) FROM libraries;") == 1 &&
-                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 2,
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 1,
             "replaying a committed replacement must succeed after its approved collections have been deleted");
+        auto changedScopeReplay = replacement;
+        changedScopeReplay.excludedFolders.push_back("other");
+        require(!CatalogDatabase::Import(replacementAlbums, changedScopeReplay, replacementDatabase),
+            "a scoped replacement replay must reject changed folder exclusions");
         DirectoryContentEntryList backedUpChildren;
         require(CatalogDatabase::ReadAlbums(replacement.replacementBackupPath,
                     { "replacement-child-a", "replacement-child-b" }, backedUpChildren) &&

@@ -3,7 +3,8 @@ id: K-128
 kind: decision
 title: "Require exact full-collection approval for overlapping catalog replacement"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-129
 created: 2026-12-09
 reviewed: 2026-12-09
 cites:

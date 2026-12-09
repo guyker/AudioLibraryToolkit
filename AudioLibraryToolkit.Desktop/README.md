@@ -45,11 +45,11 @@ Overlapping groups start unchecked with an explanation; Settings is never change
 before selecting another overlapping one. Source checks resolve directory aliases and equivalent Windows spellings
 such as `R:\music` and `\\?\R:\music`; unavailable folders cannot be selected.
 If **Build catalog** overlaps already saved catalogs, it offers **Replace saved collections** after listing their
-names and counts. Replacement requires confirmation, a verified database backup and all folders included.
-If you have saved folder exclusions, the confirmation explicitly offers to include all folders for this replacement
-only; your saved selections remain unchanged for later ordinary rescans. Cancel to keep the current catalog.
+names and counts. Replacement requires confirmation and a verified database backup. Included folders and files directly
+in the collection root are scanned;
+scoped replacement requires an updated backend. Cancel to keep the current catalog.
 It removes the affected collections' entire saved data/history, even data outside the new root, and rereads files
-into the selected collection. Failure before database commit leaves old catalogs intact. Deselecting a collection
+into the selected collection; excluded data from replaced collections is removed. Failure before database commit leaves old catalogs intact. Deselecting a collection
 alone never changes saved data; normal Quick/Deep rescans are unchanged.
 Each selected source shows an approximate album-folder count, calculated in the background without reading audio.
 Conversion and repair show non-mutating

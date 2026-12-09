@@ -18,7 +18,8 @@ collection from matching while retaining its rows and root reservation. `deleteC
 validated backup of the shared SQLite database and a generation-checked transaction. Both operations preserve source
 files and external exports; clients negotiate `catalogs.maintenance.v1`.
 `catalog.replace.v1` allows a client to request whole-collection replacement only with the exact current saved
-overlap IDs and generations plus a validated-backup destination; it is full-root only and rereads all files.
+overlap IDs and generations plus a validated-backup destination; included files are reread. Scoped replacement
+requires `catalog.replace-scoped.v1`.
 `listCatalogs` includes configured-only rows with their configured IDs and resolved conflicts, enabling clients to
 build this approval set before scanning. Replacement approvals and backup paths persist in the resumable catalog job.
 Database operations (`databaseInfo`, `checkDatabase`, `backupDatabase`, `catalogStatistics`, `missingFiles`,
@@ -100,8 +101,8 @@ without deleting them (F-001, F-003).
       request-local estimates/counts and unchanged source bytes/timestamps.
 - [x] Generated-fixture worker coverage verifies saved/forgotten inventory, generation-checked forget/delete,
       validated backup before deletion, retained-root overlap diagnostics and source-file preservation.
-- [ ] Worker replacement requires capability negotiation, exact live overlap IDs/generations, full-root extraction,
-      rereads all files, backs up before atomic publication, rolls back failures, and preserves replaced source bytes.
+- [ ] Worker replacement requires capability negotiation, exact live overlap IDs/generations, honors folder exclusions,
+      rereads included files, backs up before atomic publication, rolls back failures, and preserves replaced source bytes.
 - [x] Generated-fixture worker coverage (`test_worker_database_maintenance_operations`) verifies database info,
       check, statistics, missing files, backup, optimize, relocation, prune preview/backup-gated run and restore,
       and that source files are unchanged.
