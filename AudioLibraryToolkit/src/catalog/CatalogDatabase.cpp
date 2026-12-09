@@ -1725,6 +1725,10 @@ WHERE l.library_uid=? AND l.lifecycle_state='active' AND r.status='committed' AN
         bindText(database.handle, query.handle, 1, library.libraryUid);
         bindText(database.handle, query.handle, 2, library.extractionFingerprint);
         std::map<std::string, MediaRecord> loaded;
+        const auto absoluteRoot = fs::absolute(library.currentRoot).lexically_normal();
+        RunLogging::PhaseProgress restoring("Reading previous catalog", std::nullopt,
+            "records", "", "scan.preparation");
+        std::optional<std::string> checkedRoot;
         for (;;) {
             const int step = sqlite3_step(query.handle);
             if (step == SQLITE_DONE) break;
@@ -1735,7 +1739,11 @@ WHERE l.library_uid=? AND l.lifecycle_state='active' AND r.status='committed' AN
                 return std::string_view(reinterpret_cast<const char*>(value),
                     static_cast<std::size_t>(sqlite3_column_bytes(query.handle, column)));
             };
-            if (!samePath(root, CommonUtils::path_from_utf8(std::string(text(0))))) return true;
+            const auto storedRoot = text(0);
+            if (!checkedRoot || *checkedRoot != storedRoot) {
+                if (!samePath(root, CommonUtils::path_from_utf8(std::string(storedRoot)))) return true;
+                checkedRoot = storedRoot;
+            }
             const auto relativePath = CommonUtils::path_from_utf8(std::string(text(1)));
             if (!isSafeRelative(relativePath)) {
                 throw std::runtime_error("Unsafe path in catalog extraction cache.");
@@ -1745,11 +1753,13 @@ WHERE l.library_uid=? AND l.lifecycle_state='active' AND r.status='committed' AN
             document.Parse(json.data(), json.size());
             auto record = document.HasParseError() ? std::nullopt : ParseMediaRecord(document);
             if (!record || !loaded.emplace(
-                    pathUtf8((fs::absolute(library.currentRoot) / relativePath).lexically_normal()),
+                    pathUtf8((absoluteRoot / relativePath).lexically_normal()),
                     std::move(*record)).second) {
                 throw std::runtime_error("Invalid or duplicate record in catalog extraction cache.");
             }
+            restoring.Advance();
         }
+        restoring.Finish();
         records = std::move(loaded);
         return true;
     }

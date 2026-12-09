@@ -261,11 +261,23 @@ bool installFile(const fs::path& temporary, const fs::path& target, bool overwri
     std::error_code ec;
 #ifdef _WIN32
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
-    if (MoveFileExW(PlatformUtils::WindowsLongPath(temporary).c_str(),
-        PlatformUtils::WindowsLongPath(target).c_str(), flags)) {
-        return true;
+    const auto sourcePath = PlatformUtils::WindowsLongPath(temporary);
+    const auto targetPath = PlatformUtils::WindowsLongPath(target);
+    for (unsigned attempt = 0; attempt < 6; ++attempt) {
+        if (MoveFileExW(sourcePath.c_str(), targetPath.c_str(), flags)) {
+            return true;
+        }
+        const auto error = GetLastError();
+        ec = std::error_code(static_cast<int>(error), std::system_category());
+        // Windows also reports ACCESS_DENIED when replacing a destination held without delete sharing.
+        if ((error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION &&
+                error != ERROR_ACCESS_DENIED) || attempt == 5) break;
+        if (attempt == 0) {
+            spdlog::debug("Output '{}' is temporarily locked; retrying installation.",
+                CommonUtils::path_to_utf8(target));
+        }
+        Sleep(50u << attempt);
     }
-    ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
 #else
     if (overwrite) {
         fs::rename(temporary, target, ec);

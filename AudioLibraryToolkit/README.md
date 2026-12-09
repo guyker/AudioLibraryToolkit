@@ -219,7 +219,9 @@ in-progress marker and are removed with it on completion.
 Scans register their job before folder discovery and keep completed track records and batch checkpoints in job state,
 including work from a partially processed album. Pause is checked during folder discovery, track collection and
 metadata/decode work, not only between discovery batches. A resumed scan repeats folder/track inventory but reuses
-valid saved records. Nothing replaces the previous catalog until the resumed scan finishes. Job-state write failures
+valid saved records. Restoring those records reports progress and avoids an extra serialized JSON copy per track;
+large or remote collections still need time for the fresh inventory and file checks.
+Nothing replaces the previous catalog until the resumed scan finishes. Job-state write failures
 are reported explicitly and stop new work.
 Resume refuses to continue if an installed output was changed or the in-progress marker is missing.
 

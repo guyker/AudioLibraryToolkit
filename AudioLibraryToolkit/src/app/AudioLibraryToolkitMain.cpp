@@ -1419,6 +1419,9 @@ std::size_t loadScanCheckpoint(const std::string& jobId, const fs::path& library
         batches[name.substr(0, part)].push_back(it->path());
     }
     const auto normalizedRoot = fs::absolute(libraryRoot).lexically_normal();
+    RunLogging::PhaseProgress restoring("Restoring saved scan records", std::nullopt,
+        "records", "", "scan.preparation");
+    restoring.SetDetail("Reading saved batches");
     std::size_t records = 0;
     for (auto& [batch, files] : batches) {
         std::sort(files.begin(), files.end());
@@ -1426,27 +1429,28 @@ std::size_t loadScanCheckpoint(const std::string& jobId, const fs::path& library
         auto albums = std::make_shared<DirectoryContentEntryList>();
         bool usable = true;
         for (const auto& file : files) {
-            const auto loaded = collection.LoadAlbumsFromJSON(file);
+            auto loaded = collection.LoadAlbumsFromJSON(file);
             if (!loaded) {
                 usable = false;
                 break;
             }
-            albums->insert(albums->end(), loaded->begin(), loaded->end());
+            albums->insert(albums->end(),
+                std::make_move_iterator(loaded->begin()), std::make_move_iterator(loaded->end()));
         }
         if (!usable || !collection.ReassembleAlbums(albums)) {
             spdlog::warn("Ignoring unreadable scan checkpoint batch '{}'.", batch);
             continue;
         }
         std::vector<std::pair<std::string, MediaRecord>> batchRecords;
-        for (const auto& album : *albums) {
-            for (const auto& track : album.trackList) {
+        for (auto& album : *albums) {
+            for (auto& track : album.trackList) {
                 if (!track.catalogRecord || !track.libraryRoot ||
                     fs::absolute(*track.libraryRoot).lexically_normal() != normalizedRoot) {
                     usable = false;
                     break;
                 }
                 batchRecords.emplace_back(pathToUtf8(fs::absolute(album.path.path() / track.trackPath)
-                    .lexically_normal()), *track.catalogRecord);
+                    .lexically_normal()), std::move(*track.catalogRecord));
             }
         }
         if (!usable) {
@@ -1456,21 +1460,29 @@ std::size_t loadScanCheckpoint(const std::string& jobId, const fs::path& library
         for (auto& [key, record] : batchRecords) {
             cache.insert_or_assign(std::move(key), std::move(record));
             ++records;
+            restoring.Advance();
         }
     }
-    for (const auto& [relative, json] : Jobs::LoadJournal(jobId, true).scanned) {
+    restoring.SetDetail("Reading completed tracks from the job journal");
+    std::set<std::string> journalTracks;
+    Jobs::LoadJournal(jobId, false, [&](const std::string& relative, const rapidjson::Value& document) {
         const auto source = pathFromUtf8(relative);
         if (source.empty() || source.has_root_path() ||
-            std::ranges::any_of(source, [](const auto& component) { return component == ".."; })) continue;
-        rapidjson::Document document;
-        document.Parse(json.c_str(), json.size());
-        if (document.HasParseError()) continue;
+            std::ranges::any_of(source, [](const auto& component) { return component == ".."; })) return;
         if (auto record = ParseMediaRecord(document)) {
             cache.insert_or_assign(pathToUtf8((normalizedRoot / source).lexically_normal()), std::move(*record));
-            ++records;
+            journalTracks.insert(relative);
+            restoring.Advance();
         }
-    }
-    return records;
+        else {
+            // A newer unusable entry must not expose an older version of the same track.
+            cache.erase(pathToUtf8((normalizedRoot / source).lexically_normal()));
+            journalTracks.erase(relative);
+            spdlog::warn("Ignoring invalid saved scan record '{}'; the track will be read again.", relative);
+        }
+    });
+    restoring.Finish();
+    return records + journalTracks.size();
 }
 
 // Copies the staged JSON parts of one completed batch into the job checkpoint (temporary + rename).
@@ -3480,6 +3492,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             spdlog::info("Resuming scan job {}: reusing {} checkpointed track record(s).",
                 job.id, checkpointRecords);
         }
+        cacheProgress.Advance(cachedRecords.size());
         cacheProgress.Finish();
         const auto* metadataCache = useIncrementalCache || checkpointRecords != 0 ? &cachedRecords : nullptr;
         Jobs::JobRun jobRun;

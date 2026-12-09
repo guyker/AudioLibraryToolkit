@@ -12,6 +12,7 @@
 #include <limits>
 #include <random>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -62,7 +63,7 @@ std::function<void(const JobRecord&, bool)> g_jobStarted;
 
 std::string utf8(const fs::path& path) { return CommonUtils::path_to_utf8(path); }
 
-std::uint32_t crc32(const std::string& text)
+std::uint32_t crc32(std::string_view text)
 {
     static const auto table = [] {
         std::array<std::uint32_t, 256> values{};
@@ -840,7 +841,8 @@ std::string ItemKey(const fs::path& root, const fs::path& path)
     return std::string(key.begin(), key.end());
 }
 
-JournalState LoadJournal(const std::string& id, bool includeScanRecords)
+JournalState LoadJournal(const std::string& id, bool includeScanRecords,
+    const std::function<void(const std::string&, const rapidjson::Value&)>& scanVisitor)
 {
     JournalState state;
     if (!validId(id)) return state;
@@ -853,7 +855,8 @@ JournalState LoadJournal(const std::string& id, bool includeScanRecords)
     const auto processLine = [&](std::string line, bool last) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         rapidjson::Document event;
-        if (line.size() < 10 || line[8] != ' ' || line.substr(0, 8) != hex32(crc32(line.substr(9))) ||
+        if (line.size() < 10 || line[8] != ' ' ||
+            line.compare(0, 8, hex32(crc32(std::string_view(line).substr(9)))) != 0 ||
             event.Parse(line.c_str() + 9).HasParseError() || !event.IsObject()) {
             // A torn final line is the expected result of a crash mid-append; earlier damage is skipped.
             if (last) state.tornTail = true;
@@ -883,6 +886,7 @@ JournalState LoadJournal(const std::string& id, bool includeScanRecords)
             session.done.insert(source);
         }
         else if (type == "scanned" && event.HasMember("record") && event["record"].IsObject()) {
+            if (scanVisitor) scanVisitor(source, event["record"]);
             if (includeScanRecords) {
                 rapidjson::StringBuffer buffer;
                 rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
@@ -902,12 +906,15 @@ JournalState LoadJournal(const std::string& id, bool includeScanRecords)
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (input == INVALID_HANDLE_VALUE) return state;
+    struct CloseInput {
+        HANDLE handle;
+        ~CloseInput() { CloseHandle(handle); }
+    } closeInput{ input };
     std::string partial;
     std::array<char, 65536> buffer{};
     for (;;) {
         DWORD read = 0;
         if (!ReadFile(input, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr)) {
-            CloseHandle(input);
             return {};
         }
         if (read == 0) break;
@@ -925,7 +932,6 @@ JournalState LoadJournal(const std::string& id, bool includeScanRecords)
             partial.clear();
         }
     }
-    CloseHandle(input);
     if (!partial.empty()) {
         if (lastLine) processLine(std::move(*lastLine), false);
         processLine(std::move(partial), true);

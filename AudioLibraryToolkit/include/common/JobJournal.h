@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <rapidjson/fwd.h>
 
 // Persistent pause/resume support for long library operations (F-014). Source trees are never written.
 // Per-user registry (discovery index), outside source and output trees:
@@ -153,7 +154,9 @@ struct JournalState
 };
 
 // Suspect detection for repeated abnormal stops needs session evidence, not serialized scan records.
-JournalState LoadJournal(const std::string& id, bool includeScanRecords = false);
+// A scan visitor consumes validated records in journal order without retaining serialized copies.
+JournalState LoadJournal(const std::string& id, bool includeScanRecords = false,
+    const std::function<void(const std::string&, const rapidjson::Value&)>& scanVisitor = {});
 // Journal item key of path: relative to root, generic separators, UTF-8.
 std::string ItemKey(const std::filesystem::path& root, const std::filesystem::path& path);
 std::int64_t FileTimeValue(const std::filesystem::file_time_type& time);

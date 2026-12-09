@@ -27,7 +27,10 @@ an extraction group.
 Per-record non-fatal diagnostics are included with their records; a run-scoped
 `catalog-reports/library-<identity-digest>/<run-id>/scan-report.json` records run status, counts, timing, and path-linked diagnostics for both
 successful and failed scans using `docs/schemas/scan-report-v3.schema.json`. The report distinguishes accepted audio
-from skipped regular files by lowercase extension within the traversed directories. A failed extraction does not
+from skipped regular files by lowercase extension within the traversed directories. On Windows, output installation
+uses bounded retries for sharing, lock and access-denied errors; a persistent failure still fails publication rather
+than hiding the error or deleting the previous report. A report failure after SQLite commits does not undo that commit.
+A failed extraction does not
 publish partial SQLite rows or install staged JSON, preserving the prior catalog and generated JSON set; the report is
 written separately when the output directory is available. Report counts distinguish discovered albums/tracks,
 successfully serialized albums/tracks, staged
@@ -140,6 +143,8 @@ the SQLite commit, and a per-run report identifies whether SQLite was committed 
 - [ ] Session logs retain contextual TagLib/FFmpeg diagnostics without assigning unscoped errors to a track; redirected output has no terminal control sequences (F-010).
 - [ ] Output directory overlapping the source library is rejected.
 - [ ] On Windows, catalog reports, JSON exports and run-scoped archives work under near-limit and longer output paths.
+- [ ] Windows publication survives a short-lived source or destination file lock; persistent locks preserve the
+      previous report and staging, and no-overwrite still rejects an existing destination (`scoped-current-directory`).
 - [ ] With the byte target disabled, batch count = ceil(albums / `AlbumsSplitThreshold`).
 - [ ] With a byte limit, all batches fit, large albums reassemble correctly, and an oversized track fails safely.
 - [ ] Archive export defaults to off; menu choice and CLI flags override the configured default without changing catalog tags.

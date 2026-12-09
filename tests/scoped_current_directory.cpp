@@ -1,5 +1,6 @@
 #include "PlatformUtils.h"
 #include "FolderConvert.h"
+#include "MediaConversionTask.h"
 #include "TestAppSettings.h"
 
 #include <chrono>
@@ -10,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
@@ -93,6 +95,63 @@ void checkMarkerCreatedAfterPlanning(const fs::path& source, const fs::path& out
 }
 
 #ifdef _WIN32
+void checkPublicationLocks(const fs::path& output, const fs::path& source)
+{
+    const auto target = cleanupPath(output / "scan-report.json");
+    const auto temporary = cleanupPath(output / "install.tmp");
+    const auto read = [](const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    const auto write = [&](const fs::path& path, const char* text) {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file << text;
+        file.close();
+        require(static_cast<bool>(file), "Could not write publication fixture");
+    };
+    const auto lockFile = [](const fs::path& path) {
+        const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        require(handle != INVALID_HANDLE_VALUE, "Could not lock publication fixture");
+        return handle;
+    };
+    write(target, "previous report");
+    write(temporary, "new report");
+    {
+        const auto handle = lockFile(target);
+        std::jthread release([handle] {
+            Sleep(250);
+            CloseHandle(handle);
+        });
+        require(MediaConversionTask::InstallOutputFile(temporary, target, true),
+            "A transient destination lock prevented publication");
+    }
+    require(read(target) == "new report" && !fs::exists(temporary),
+        "Transient-lock publication did not install the staged content");
+    write(temporary, "next report");
+    {
+        const auto handle = lockFile(temporary);
+        std::jthread release([handle] {
+            Sleep(250);
+            CloseHandle(handle);
+        });
+        require(MediaConversionTask::InstallOutputFile(temporary, target, true),
+            "A transient staging-file lock prevented publication");
+    }
+    write(temporary, "must not install");
+    const auto handle = lockFile(target);
+    const bool installed = MediaConversionTask::InstallOutputFile(temporary, target, true);
+    CloseHandle(handle);
+    require(!installed && read(target) == "next report" && read(temporary) == "must not install",
+        "A persistent lock did not preserve both the previous report and staging");
+    require(!MediaConversionTask::InstallOutputFile(temporary, target, false) &&
+        read(target) == "next report" && fs::exists(temporary),
+        "Publication retries bypassed the no-overwrite policy");
+    require(read(source / "sentinel.txt") == "source remains unchanged" &&
+        std::distance(fs::directory_iterator(source), fs::directory_iterator{}) == 1,
+        "Publication changed the source fixture");
+}
+
 int runMappedDriveFixture()
 {
     const DWORD drives = GetLogicalDrives();
@@ -235,6 +294,9 @@ int runFixture([[maybe_unused]] bool longPath, [[maybe_unused]] bool extendedPat
         require(!ec, "Output directory remained locked after restore");
         fs::rename(movedOutputAfterRestore, outputAfterRestore, ec);
         require(!ec, "Could not restore the output directory after lock verification");
+#endif
+#ifdef _WIN32
+        checkPublicationLocks(output, source);
 #endif
         if (!longPath && !extendedPath) checkMarkerCreatedAfterPlanning(source, output);
         cleanupFixture(root, output);

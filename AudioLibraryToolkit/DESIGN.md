@@ -749,8 +749,17 @@ complete in-memory records through `CatalogDatabase::Import` before installing o
 SQLite only. `catalog-json/library-<identity-digest>` contains optional JSON batches; per-run FLAC archives and
 reports use `catalog-archives/library-<identity-digest>/<run-id>` and `catalog-reports/library-<identity-digest>/<run-id>`.
 An export error does not roll back SQLite; reports distinguish this case with `sqliteCommitted: true` and `status: failed`.
+Report staging closes its writer before installation. Windows output installation retries sharing/lock violations
+and access-denied errors (also returned when replacing a file opened without delete sharing), with six attempts
+and five exponential waits totalling 1.55 seconds. A persistent failure remains an error; retries never delete the
+destination or relax the overwrite policy.
 Each library uses a `catalog` job with its own checkpoint journal. Resuming it runs extraction through SQLite publication
 and rejects a changed job fingerprint. Other selected libraries that did not start are not part of that job.
+Recovery streams CRC-validated scan journal objects directly into the metadata cache in append order, so the latest
+usable entry replaces earlier sessions without retaining and reparsing a second serialized-record map. Invalid newer
+records evict older cached versions and are reread. Legacy batch checkpoints are still read and validated first,
+with their records moved instead of copied. SQLite-cache and job-record restoration report record counts during
+`scan.preparation`; the fresh source inventory and per-track reuse checks are unchanged.
 A catalog job reserves its physical source and the canonical database/library ID pair through running, paused and
 interrupted states in the local job registry. A second run must first resume or dismiss the holder.
 

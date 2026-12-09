@@ -29,6 +29,8 @@ written to source libraries. Job state has two parts:
   inventory walk, metadata reads and decode claims. Pausing during discovery publishes nothing; resume repeats
   the inventory walk, then reuses valid checkpointed track records. Resume progress uses the original
   operation's stage weights.
+  Restoring saved records reports progress before discovery. Journal records are restored in one pass without
+  constructing and reparsing another JSON copy of every track; older batch checkpoints remain compatible.
 - **Automatic pause.** Before claiming each item the run pauses when the output folder is unreachable (drive removed)
   or its drive has less than 1 GiB free (`output-unavailable` / `low-disk-space`).
   Job-state write failures also stop new work and log the cause (`job-state-write-failed`); initial persistence
@@ -100,6 +102,8 @@ written to source libraries. Job state has two parts:
       repaired output.
 - [ ] A gracefully paused job with a large track journal can be listed and dismissed without replaying that
       journal; two consecutive abnormal stops still report suspect files.
+- [ ] Streaming scan-journal restoration keeps the latest track version, rejects bad-CRC/torn entries, and
+      preserves session/interruption evidence without retaining serialized scan records (`job-journal` CTest).
 
 ## Known limitations
 - Catalog extraction is resumable; duplicate detection is not a job and must be rerun after completion.

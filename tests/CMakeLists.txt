@@ -51,8 +51,10 @@ add_executable(app_settings_config_test app_settings_config.cpp)
 target_link_libraries(app_settings_config_test PRIVATE AudioLibraryToolkitCore)
 add_executable(catalog_database_test catalog_database.cpp)
 target_link_libraries(catalog_database_test PRIVATE AudioLibraryToolkitCore)
+add_executable(job_journal_test job_journal.cpp)
+target_link_libraries(job_journal_test PRIVATE AudioLibraryToolkitCore)
 
-foreach(_target IN ITEMS preservation_audit_test warning_regressions_test media_metadata_json_test media_record_json_test taglib_smoke_test decode_analyzer_test flac_frame_scanner_test bounded_task_runner_test scoped_current_directory_test scan_report_schema_test duplicate_review_test duplicate_matcher_test duplicate_comparison_test run_logging_test app_settings_config_test catalog_database_test)
+foreach(_target IN ITEMS preservation_audit_test warning_regressions_test media_metadata_json_test media_record_json_test taglib_smoke_test decode_analyzer_test flac_frame_scanner_test bounded_task_runner_test scoped_current_directory_test scan_report_schema_test duplicate_review_test duplicate_matcher_test duplicate_comparison_test run_logging_test app_settings_config_test catalog_database_test job_journal_test)
     target_compile_options(${_target} PRIVATE
         "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/W3;/utf-8;/permissive->"
         "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-Wall;-Wextra;-Wpedantic>")
@@ -106,6 +108,7 @@ add_test(NAME app-settings-config
     COMMAND "$<TARGET_FILE:app_settings_config_test>"
         "${PROJECT_SOURCE_DIR}/AudioLibraryToolkit/config.default.json")
 add_test(NAME catalog-database COMMAND "$<TARGET_FILE:catalog_database_test>")
+add_test(NAME job-journal COMMAND "$<TARGET_FILE:job_journal_test>")
 add_test(NAME catalog-mass-removal
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/catalog_mass_removal.py"
         "$<TARGET_FILE:AudioLibraryToolkit>"
