@@ -34,6 +34,8 @@ export function massRemovalRetryRequest(submitted, result) {
       mode: "run",
       parameters: { ...submitted.parameters, allowMassRemoval: true },
       inputLibraryIds: [libraryId],
+      ...(submitted.inputCatalogReplacements?.[index]
+        ? { inputCatalogReplacements: [submitted.inputCatalogReplacements[index]] } : {}),
       ...(exclusions.length > 0 ? { inputFolderExclusions: [exclusions] } : {}),
     },
   };

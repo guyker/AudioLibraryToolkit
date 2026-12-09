@@ -44,6 +44,9 @@ function installBridge(report, profiles) {
   window.audioLibrary = {
     getSettings: async () => settings,
     getFolderScopes: async () => ({ version: 1, scopes: {} }),
+    resolveSourcePaths: async (paths) => paths.map((path) => ({ path, resolvedPath: path })),
+    planCatalogReplacement: async (ids) => ({ supported: true,
+      sources: ids.map((libraryId) => ({ libraryId, collections: [] })) }),
     saveFolderScope: async () => ({ version: 1, scopes: {} }),
     saveSettings: async (value) => Object.assign(settings, value),
     discoverBackend: async () => "backend-b",
@@ -120,7 +123,7 @@ async function exercise() {
     generation: 4, lifecycleState: "active", configuredState: "enabled",
     lastFullRunUtc: "2026-01-02T03:04:05Z", conflicts: [] };
   const readyB = { ...ready, name: "Second collection", libraryId: "catalog-B", contentKey: "content-B",
-    sourcePath: "R:\\tmp\\24\\flac" };
+    sourcePath: "R:\\tmp\\25\\flac" };
   const unavailable = { ...ready, name: "Incomplete collection", libraryId: "catalog-incomplete",
     status: "not-scanned", reason: "No committed run" };
   const inventory = { supported: true, collections: [ready, readyB, unavailable] };
@@ -207,15 +210,8 @@ async function exercise() {
   checks()[0].click();
   checks()[0].click();
   await idle();
-  const selectedCatalogWarning = document.querySelector(".source-repeat-warning")?.textContent ?? "";
-  check(selectedCatalogWarning.includes("Selected catalog collections overlap") &&
-    selectedCatalogWarning.includes("\\\\?\\R:\\tmp\\24") &&
-    selectedCatalogWarning.includes("R:\\tmp\\24\\flac"),
-    "Selected saved collections warn when their Windows source roots overlap");
-  checks()[0].click();
-  await until(() => !document.querySelector(".source-repeat-warning"), "clear catalog overlap warning");
-  checks()[0].click();
-  await until(() => document.querySelector(".source-repeat-warning"), "restore catalog overlap warning");
+  check(!document.querySelector(".source-repeat-warning"),
+    "Separate saved roots do not show overlap warnings");
   check(!find().disabled && window.findRequests.length === 0 && window.reportRequests.length === 0,
     "Selection warnings update without searching or loading reports");
   filter("Not ready").click();
@@ -439,9 +435,15 @@ async function exercise() {
   const operationRequestOffset = window.operationRequests.length;
   button("Find track duplicates").click();
   await until(() => window.inventoryRequests.length === 11, "track-duplicate inventory");
-  window.inventoryRequests[10].resolve({ supported: true, collections: [ready] });
-  await until(() => checks().length === 1 && !checks()[0].disabled, "track-duplicate collection");
+  window.inventoryRequests[10].resolve({ supported: true,
+    collections: [ready, { ...readyB, sourcePath: "R:\\tmp\\24\\flac" }] });
+  await until(() => checks().length === 2 && !checks()[0].disabled, "track-duplicate collection");
   checks()[0].click();
+  await settle();
+  checks()[1].click();
+  await until(() => alerts().includes("overlaps another selected collection"), "saved overlap refusal");
+  check(checks()[0].checked && !checks()[1].checked,
+    "Overlapping saved collections cannot be selected together");
   await settle();
   document.querySelector(".page-action-bar .primary-button").click();
   await until(() => window.operationRequests.length === operationRequestOffset + 1, "track-duplicate request");

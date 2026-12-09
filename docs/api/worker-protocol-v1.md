@@ -19,7 +19,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | Operation | Required parameters | Optional parameters |
 |---|---|---|
 | `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `unverifiedOutputPolicy` (`rebuild` or `keep`, update only), `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `metadataSidecar` (`none`, `binary`, `json` or `both`; run-only, overrides `MetadataSidecars` except that `none` is rejected under `required`; not combinable with `noMetadataSidecar: true`), `tagIssueResolutions`, `outputDirectory`, `configPath` |
-| `catalog` | `inputPath` (configured library ID or directory) | `fullRescan`, `profile` (`standard`, `verify`, `analyze`), `groupOverrides` (optional extraction-group booleans), `exportJson`, `archiveFlacMetadata`, `allowMassRemoval`, `outputDirectory`, `configPath` |
+| `catalog` | `inputPath` (configured library ID or directory) | `fullRescan`, `profile` (`standard`, `verify`, `analyze`), `groupOverrides` (optional extraction-group booleans), `exportJson`, `archiveFlacMetadata`, `allowMassRemoval`, `replaceCatalogs` (feature `catalog.replace.v1`), `backupPath` (required with `replaceCatalogs`), `outputDirectory`, `configPath` |
 | `duplicates` | `libraryIds` (non-empty array of committed library IDs) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
 | `trackDuplicates` | `libraryIds` (non-empty array of committed library IDs), `reportPath` | `configPath` |
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
@@ -69,6 +69,20 @@ scan as removed (subject to `allowMassRemoval`). Workers advertising `catalog.re
 `{libraryId, mode: "quick"|"deep", reusedTracks, readTracks, removedFiles}`. On a resumed run, tracks restored from the
 job checkpoint count as reused. The field is omitted when no snapshot was committed and may appear on a failed
 completion when a later step failed after commit.
+`replaceCatalogs` is an explicit, generation-bound approval to replace whole saved collections that overlap the
+selected root, not to merge their rows. Each array item is `{ "libraryId": "<saved ID>", "generation": <integer> }`;
+`backupPath` is a new local file destination for a validated SQLite snapshot made before publication. Clients must
+check both the `catalog` capability and `catalog.replace.v1`. The list must exactly match every saved root that
+overlaps the selected root, including forgotten or disabled collections; a stale generation, omitted or additional
+conflict or overlapping selected roots fails closed. Generations are checked again inside the publication transaction.
+Replacement is full-root only: any non-empty `excludedFolders`
+is rejected, all audio files are reread (no cross-ID cache reuse), and the previous collections' complete database
+records are deleted only in the same transaction that publishes the new collection. A valid backup is required
+outside the live database and every configured or saved source root. The source roots and files are never modified.
+If publication fails, deletion and insertion both roll back; a failure of optional JSON/archive export after SQLite
+commit remains a committed catalog and is reported under the normal export outcome fields. The replacement approval
+set and backup path are part of the resumable job invocation, and the backend refuses replacement while another
+unfinished catalog job reserves any replaced ID.
 `groupOverrides` may contain `rawTags`, `findings`, `integrity`, or `signal` boolean members; omitted members use
 the selected profile's defaults. G1 identity, G2 technical properties, G3 normalized tags and G5 structure are
 always extracted. These optional groups correspond to G4 raw tags, G6 findings, G7 integrity and G8 signal; signal
@@ -196,9 +210,11 @@ Inventory records include `libraryId`, `name`, `sourcePath`, `catalogPath`, `sta
 `active`, `albumCount`, `trackCount`, `generation`, `lifecycleState`, `configuredState`, `lastFullRunUtc` and
 `conflicts`. `ready` identifies an active committed full snapshot with an available source and no configured root
 mismatch. Other rows have `invalid`, `not-scanned`, `source-missing`, or `forgotten` status and are not selectable
-for matching. Saved libraries remain in inventory when disabled or removed from Settings; configured-only entries
-without a database row do not have a `libraryId` inventory record. `conflicts` lists overlapping saved/configured roots
-with their IDs, names, paths and whether the configured entry is enabled.
+for matching. Saved libraries remain in inventory when disabled or removed from Settings. Configured-only entries
+are also emitted with their configured `libraryId` and generation `0`; their `conflicts` list exposes overlapping
+configured and saved roots. Conflict paths are resolved by the backend, including filesystem aliases when the
+platform can canonicalize them. For an approved saved conflict, use the matching saved inventory record's
+`generation`; a conflict item itself does not carry a generation.
 
 Feature `catalogs.maintenance.v1` advertises `forgetCatalog` and `deleteCatalog`; clients must check it before sending
 either operation. Both require the current inventory generation, and fail if it changed or an unfinished catalog job

@@ -12,6 +12,12 @@
 #include <string_view>
 #include <vector>
 
+struct CatalogReplacementApproval
+{
+    std::string libraryUid;
+    std::uint64_t generation{ 0 };
+};
+
 struct CatalogLibraryOptions
 {
     std::string libraryUid;
@@ -24,6 +30,8 @@ struct CatalogLibraryOptions
     std::optional<std::uint64_t> expectedGeneration; // Zero means not yet registered.
     std::string publicationId;
     SourceFolderScope::Folders excludedFolders;
+    std::vector<CatalogReplacementApproval> replacementCatalogs;
+    std::filesystem::path replacementBackupPath;
 };
 
 struct CatalogLibraryInfo

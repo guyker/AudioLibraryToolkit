@@ -13,7 +13,7 @@ import type {
   WorkerOperationParameters,
   WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
-import type { BackendConfigurationSnapshot, DuplicateSelectionProfiles } from "./bridge";
+import type { BackendConfigurationSnapshot, CatalogReplacement, DuplicateSelectionProfiles } from "./bridge";
 import { LogViewer } from "./LogViewer";
 import {
   CollectionDatabaseActions, DatabaseMaintenance, DatabaseOverview, databaseTabs, type DatabaseTab,
@@ -421,6 +421,13 @@ export function App() {
   const [settingsMessage, setSettingsMessage] = useState("");
   const [audioInputPath, setAudioInputPath] = useState("");
   const [sourceOverrides, setSourceOverrides] = useState<Record<string, boolean>>({});
+  const [sourceResolution, setSourceResolution] = useState<{
+    context: string; entries: { path: string; resolvedPath?: string; error?: string }[];
+  }>({ context: "", entries: [] });
+  const [sourceSelectionMessage, setSourceSelectionMessage] = useState("");
+  const [sourceCheckVersion, setSourceCheckVersion] = useState(0);
+  const [preparingOperation, setPreparingOperation] = useState(false);
+  const preparingOperationRef = useRef(false);
   const [folderScopes, setFolderScopes] = useState<Record<string, string[]>>({});
   const [folderScopesReady, setFolderScopesReady] = useState(false);
   const [folderScopeSaving, setFolderScopeSaving] = useState(false);
@@ -739,12 +746,18 @@ export function App() {
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
   const sourceRows = configuredLibraryRows(sourceLibraries);
+  const sourceResolutionKey = JSON.stringify([settings.configPath,
+    sourceCheckVersion,
+    [...new Set(sourceRows.flatMap(({ library }) => library.mediaPath?.trim() ? [library.mediaPath] : []))]]);
+  const sourceSelectionReady = sourceResolution.context === sourceResolutionKey;
+  const resolvedSources = new Map(sourceResolution.entries.map((entry) => [entry.path, entry]));
   sourceLibrariesRef.current = sourceLibraries;
   const presets = conversionPresets(configurationValue(configurationSnapshot?.configuration ?? {}, "Presets"));
   const flacOverrideResult = useMemo(
     () => buildFlacOverrides(configurationSnapshot?.configuration ?? {}, flacSession, flacSessionJson),
     [configurationSnapshot, flacSession, flacSessionJson]);
   const selectedRows = sourceRows.filter(({ key, library }) => library.mediaPath?.trim() &&
+    sourceSelectionReady && !resolvedSources.get(library.mediaPath)?.error &&
     (sourceOverrides[key] ?? library.isActive !== false));
   const selectedSources = selectedRows.map(({ library }) => library.mediaPath!);
   const selectedSourceIds = selectedRows
@@ -756,21 +769,20 @@ export function App() {
     return folderScopes[folderScopeKey(selectedOperation ?? "", identity, library.mediaPath!)] ?? [];
   });
   const selectedSourcesKey = JSON.stringify([selectedRows.map(({ key }) => key), inputFolderExclusions]);
-  const sourcePathConflicts = findSourcePathConflicts(selectedRows.map(({ library }) => ({
+  const sourcePathConflicts = findSourcePathConflicts(selectedRows.map(({ key, library }) => ({
+    key,
     name: library.mediaName || library.mediaPath || "Unnamed library",
     path: library.mediaPath ?? "",
+    resolvedPath: resolvedSources.get(library.mediaPath ?? "")?.resolvedPath,
   })));
-  const repeatedPaths = [...new Set(sourcePathConflicts.flatMap((conflict) =>
-    conflict.kind === "same-path" ? [conflict.first.path] : []))];
-  const repeatedSourceWarnings = repeatedPaths.length
-    ? [`Multiple selected entries use the same path: ${repeatedPaths.join(", ")}. ` +
-      "Each entry will run separately, which may repeat work or encounter existing outputs."]
+  const savedSourceConflicts = selectedOperation === "catalog" && inventoryCurrent
+    ? catalogInventory.filter((saved) => saved.lifecycleState && selectedRows.some(({ library }) =>
+      library.LibraryId !== saved.libraryId && (
+        saved.conflicts?.some((conflict) => conflict.libraryId === library.LibraryId) ||
+        findSourcePathConflicts([{ path: library.mediaPath ?? "",
+          resolvedPath: resolvedSources.get(library.mediaPath ?? "")?.resolvedPath },
+        { path: saved.sourcePath }]).length > 0)))
     : [];
-  repeatedSourceWarnings.push(...sourcePathConflicts
-    .filter((conflict) => conflict.kind === "nested")
-    .map(({ parent, child }) => `Selected source folders overlap: "${parent.path}" contains "${child.path}". ` +
-      "The nested selection may repeat work; Catalog library rejects overlapping source roots."));
-  const repeatedSourceWarning = repeatedSourceWarnings.join("\n");
   const estimatePathsKey = JSON.stringify([...new Set([
     ...sourceLibraries,
     ...configuredLibraries(configurationDraft.MediaDirectoryList),
@@ -1050,6 +1062,16 @@ export function App() {
   }
 
   function setCatalogSelected(catalogPath: string, checked: boolean) {
+    if (checked) {
+      const candidates = catalogInventory.filter((collection) =>
+        collection.libraryId === catalogPath || selectedCatalogPaths.includes(collection.libraryId));
+      if (findSourcePathConflicts(candidates.map((collection) => ({
+        path: collection.sourcePath, name: collection.name,
+      }))).length) {
+        setErrorMessage("Cannot select this collection because its source folder overlaps another selected collection. Deselect the other collection first.");
+        return;
+      }
+    }
     const paths = checked
       ? [...selectedCatalogPaths.filter((path) => path !== catalogPath), catalogPath]
       : selectedCatalogPaths.filter((path) => path !== catalogPath);
@@ -1063,6 +1085,51 @@ export function App() {
   useEffect(() => {
     if (usesConfiguredSources && operationSourcePath) setAudioInputPath(operationSourcePath);
   }, [usesConfiguredSources, operationSourcePath]);
+
+  useEffect(() => {
+    let active = true;
+    const [, , paths]: [string, number, string[]] = JSON.parse(sourceResolutionKey);
+    setSourceSelectionMessage("");
+    void window.audioLibrary.resolveSourcePaths(paths).then((entries) => {
+      if (!active) return;
+      const resolved = new Map(entries.map((entry) => [entry.path, entry]));
+      const conflicts = findSourcePathConflicts(sourceRows.map(({ key, library }) => ({
+        key, name: library.mediaName || library.mediaPath || "Unnamed library", path: library.mediaPath ?? "",
+        resolvedPath: resolved.get(library.mediaPath ?? "")?.resolvedPath,
+      })));
+      const unchecked = conflicts.flatMap((conflict) => conflict.kind === "same-path"
+        ? [conflict.first, conflict.second] : [conflict.parent, conflict.child]);
+      setSourceOverrides((current) => ({ ...current, ...Object.fromEntries(unchecked.map((entry) => [entry.key, false])) }));
+      setSourceResolution({ context: sourceResolutionKey, entries });
+      setSourceSelectionMessage([
+        ...(unchecked.length ? [`Overlapping collections were left unchecked: ${[...new Set(unchecked.map((entry) =>
+          entry.name))].join(", ")}. Select collections whose source folders do not overlap. Settings were not changed.`] : []),
+        ...entries.flatMap((entry) => entry.error ? [entry.error] : []),
+      ].join("\n"));
+    }).catch((error: unknown) => {
+      if (active) setSourceSelectionMessage(`Could not check source folders: ${error instanceof Error ? error.message : String(error)}. Use Recheck source folders to retry.`);
+    });
+    return () => { active = false; };
+  }, [sourceResolutionKey]);
+
+  function setSourceSelected(key: string, checked: boolean) {
+    if (checked) {
+      const rows = sourceRows.filter((row) => row.key === key || selectedRows.some((selected) => selected.key === row.key));
+      const conflicts = findSourcePathConflicts(rows.map(({ library }) => ({
+        name: library.mediaName || library.mediaPath || "Unnamed library", path: library.mediaPath ?? "",
+        resolvedPath: resolvedSources.get(library.mediaPath ?? "")?.resolvedPath,
+      })));
+      if (conflicts.length) {
+        const conflict = conflicts[0];
+        const first = conflict.kind === "same-path" ? conflict.first : conflict.parent;
+        const second = conflict.kind === "same-path" ? conflict.second : conflict.child;
+        setSourceSelectionMessage(`Cannot select "${first.name}" and "${second.name}" together because both include "${conflict.kind === "same-path" ? first.path : second.path}". Deselect the other collection first. Settings were not changed.`);
+        return;
+      }
+    }
+    setSourceSelectionMessage("");
+    setSourceOverrides((current) => ({ ...current, [key]: checked }));
+  }
 
   useEffect(() => {
     let active = true;
@@ -1103,7 +1170,8 @@ export function App() {
 
   useEffect(() => {
     if (selectedOperation !== "duplicates" && selectedOperation !== "trackDuplicates" &&
-        selectedOperation !== "exportCatalogCsv" && selectedOperation !== "repair") return;
+        selectedOperation !== "exportCatalogCsv" && selectedOperation !== "repair" &&
+        selectedOperation !== "catalog") return;
     void refreshCatalogInventoryRef.current();
   }, [selectedOperation, catalogContextKey]);
 
@@ -1375,7 +1443,7 @@ export function App() {
     clearDuplicateResults();
   }, [settings.backendPath, settings.configPath]);
 
-  const isRunning = runState === "running" && activeRequest.length > 0;
+  const isRunning = preparingOperation || runState === "running" && activeRequest.length > 0;
   const duplicateSearchBusy = isRunning || !!duplicatePreparation;
   const duplicateSearchState = duplicateReportFreshness?.state ?? (duplicateSearchBusy ? "searching" : "none");
   const duplicateSearchDisabled = duplicateSearchBusy || duplicateInputsPending ||
@@ -1741,6 +1809,29 @@ export function App() {
   }
 
   async function startOperation() {
+    if (preparingOperationRef.current || activeRequestRef.current) return;
+    preparingOperationRef.current = true;
+    setPreparingOperation(true);
+    try {
+      await prepareAndStartOperation();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      preparingOperationRef.current = false;
+      setPreparingOperation(false);
+    }
+  }
+
+  async function prepareAndStartOperation() {
+    const selectionVersion = previewVersionRef.current;
+    if (usesConfiguredSources && (!sourceSelectionReady || sourcePathConflicts.length)) {
+      setErrorMessage("Wait for source checks, then select collections with non-overlapping source folders.");
+      return;
+    }
+    if (usesCatalogInput && selectedCatalogPathConflicts.length) {
+      setErrorMessage("Select collections with non-overlapping source folders.");
+      return;
+    }
     if (!folderScopesReady || folderScopeSaving || folderScopeError) {
       setErrorMessage(folderScopeError || (folderScopeSaving
         ? "Wait for folder selections to finish saving before starting an operation."
@@ -1826,6 +1917,37 @@ export function App() {
     const previewable = selectedOperation === "convert" || selectedOperation === "repair" ||
       selectedOperation === "exportCatalogCsv";
     const mode: "preview" | "run" = previewable && !previewReady ? "preview" : "run";
+    let catalogReplacements: (CatalogReplacement | null)[] | undefined;
+    let replacementMessage = "";
+    if (selectedOperation === "catalog") {
+      const plan = await window.audioLibrary.planCatalogReplacement(selectedSourceIds);
+      if (plan.sources.some((source, index) => source.libraryId !== selectedSourceIds[index]) ||
+          plan.sources.length !== selectedSourceIds.length)
+        throw new Error("The catalog selection changed. Reload Settings and try again.");
+      const replacing = plan.sources.filter((source) => source.collections.length > 0);
+      if (replacing.length && !plan.supported)
+        throw new Error("This backend cannot replace saved collections. Update the toolkit backend.");
+      if (replacing.some((source) => inputFolderExclusions[selectedSourceIds.indexOf(source.libraryId)]?.length))
+        throw new Error("Include all folders in the new collection before replacing saved collections. Partial replacement is not supported.");
+      const ids = replacing.flatMap((source) => source.collections.map((saved) => saved.libraryId));
+      if (new Set(ids).size !== ids.length)
+        throw new Error("Multiple selected collections would replace the same saved collection. Build one new collection at a time.");
+      if (replacing.length) {
+        catalogReplacements = plan.sources.map((source) => source.collections.length ? {
+          replaceCatalogs: source.collections.map(({ libraryId, generation }) => ({ libraryId, generation })),
+          backupPath: "",
+        } : null);
+        replacementMessage = "\nREPLACE SAVED COLLECTIONS\n" + replacing.map((source) =>
+          `Building "${source.name}" (${source.sourcePath}) will replace:\n` +
+          source.collections.map((saved) => `  "${saved.name}" (${saved.sourcePath}): ${saved.albumCount} albums, ${saved.trackCount} tracks`).join("\n"))
+          .join("\n\n") + "\n\nAll saved data and history for those collections will be removed, including data outside the new collection's folder. " +
+          "The new collection will read every file, even with Quick selected. A verified database backup is required. " +
+          "If scanning or publication fails before commit, the previous saved catalogs remain unchanged. " +
+          "Audio files, Settings and existing exports are never changed. Optional export failures after commit do not undo replacement.\n";
+      }
+    }
+    if (selectionVersion !== previewVersionRef.current)
+      throw new Error("The selection or options changed while preparing. Review them and start again.");
     if (mode === "run" && isMutating(selectedOperation, parameters)) {
       const target = outputDirectory.trim() || "the configured output directory";
       const selectedCatalogNames = selectedCatalogs.map(({ name }) => name).join("\n");
@@ -1848,7 +1970,6 @@ export function App() {
         : `${metadata?.title}\n\n${usesConfiguredSources
           ? `Selected sources (${selectedSources.length}), processed one at a time:\n${selectedSources.join("\n")}`
           : `Input: ${operationInput}`}\nOutput folder: ${target}\n\n` +
-          (usesConfiguredSources && repeatedSourceWarning ? `${repeatedSourceWarning}\n\n` : "") +
           (selectedOperation === "convert"
             ? `Existing output files: ${options.existingOutput === "update" ? "update (keep current, convert new and changed)" : options.existingOutput === "replace" ? "replace all" : "stop before writing"}\n` +
               `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n` +
@@ -1866,11 +1987,22 @@ export function App() {
             ? `Rescan: ${options.fullRescan === true ? "deep (re-read every file)" : "quick (reuse unchanged files)"}\n` +
               "Catalog database: updated (always saved)\n" +
               `Catalog JSON files: ${options.exportJson === true ? "written" : "not written"}\n` +
-              `${describeArchive(configurationSnapshot?.configuration ?? null, String(options.archiveFlacMetadata ?? ""))}\n\n`
+              `${describeArchive(configurationSnapshot?.configuration ?? null, String(options.archiveFlacMetadata ?? ""))}\n${replacementMessage}\n`
             : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?";
       if (!window.confirm(confirmationMessage)) return;
     }
+    if (catalogReplacements) {
+      for (const [index, replacement] of catalogReplacements.entries()) {
+        if (!replacement) continue;
+        const backupPath = await window.audioLibrary.pickCatalogReplacementBackup(
+          selectedRows[index].library.mediaName || selectedSources[index]);
+        if (!backupPath) return;
+        replacement.backupPath = backupPath;
+      }
+    }
+    if (selectionVersion !== previewVersionRef.current)
+      throw new Error("The selection or options changed while preparing. Review them and start again.");
     setErrorMessage("");
     if (mode === "preview") {
       setPreviewReady(false);
@@ -1923,6 +2055,7 @@ export function App() {
       operation: selectedOperation,
       mode,
       parameters,
+      ...(catalogReplacements ? { inputCatalogReplacements: catalogReplacements } : {}),
       ...(usesConfiguredSources && inputFolderExclusions.some((folders) => folders.length > 0)
         ? { inputFolderExclusions } : {}),
       ...(usesConfiguredSources
@@ -3056,10 +3189,11 @@ export function App() {
                   {usesConfiguredSources ? (
                     <fieldset className="run-source-list" aria-describedby="run-source-help" disabled={isRunning}>
                       <legend>Libraries to process <HelpTip id="sources-help" label="libraries to process"
-                        text="Choose which saved libraries to process now. Initial checks follow Settings, but changes here are session-only. Multiple libraries run in order; a failure normally stops the remaining batch, with completed outputs kept. Add or permanently enable libraries in Settings > Library & paths." /></legend>
+                        text="Choose libraries whose source folders do not overlap. Overlapping collections start unchecked. Changes here are session-only. Multiple libraries run in order; a failure normally stops the remaining batch, with completed outputs kept. Cataloging may replace overlapping saved catalogs only after confirmation and backup." /></legend>
                       <p id="run-source-help" className="visually-hidden">Selected libraries run one at a time. Checkboxes apply only to this session and never change Settings.</p>
                       {sourceRows.map(({ library, key }) => {
-                        const unavailable = !library.mediaPath?.trim();
+                        const sourceError = resolvedSources.get(library.mediaPath ?? "")?.error;
+                        const unavailable = !library.mediaPath?.trim() || !!sourceError || !sourceSelectionReady;
                         const checked = !unavailable && (sourceOverrides[key] ?? library.isActive !== false);
                         const estimate = albumEstimates[library.mediaPath ?? ""];
                         const name = library.mediaName || library.mediaPath?.split(/[\\/]/).filter(Boolean).at(-1) || "Unnamed library";
@@ -3071,7 +3205,7 @@ export function App() {
                               disabled={unavailable}
                               onChange={(event) => {
                                 const { checked } = event.target;
-                                setSourceOverrides((current) => ({ ...current, [key]: checked }));
+                                setSourceSelected(key, checked);
                               }} />
                             <span className="run-source-details">
                               <strong title={name}>{name}</strong>
@@ -3082,7 +3216,9 @@ export function App() {
                               {estimate?.error ? "Estimate unavailable" : estimate?.count !== undefined
                                 ? `~${estimate.count.toLocaleString()} albums` : "Estimating..."}
                             </span>}
-                            {unavailable && <span className="run-source-unavailable">Folder required</span>}
+                            {unavailable && <span className="run-source-unavailable" title={sourceError}>
+                              {!sourceSelectionReady ? "Checking folder..." : sourceError ? "Folder unavailable" : "Folder required"}
+                            </span>}
                           </label>
                           {checked && folderPicker(
                             typeof library.LibraryId === "string" && library.LibraryId.trim()
@@ -3091,8 +3227,17 @@ export function App() {
                           </div>
                         );
                       })}
-                      {repeatedSourceWarning && <p className="source-repeat-warning" role="status" aria-live="polite">
-                        {repeatedSourceWarning}
+                      {sourceSelectionMessage && <p className="source-repeat-warning" role="alert">
+                        {sourceSelectionMessage}
+                      </p>}
+                      {sourceSelectionMessage && <button type="button" className="quiet-button compact-button"
+                        onClick={() => setSourceCheckVersion((version) => version + 1)}>
+                        Recheck source folders
+                      </button>}
+                      {savedSourceConflicts.length > 0 && <p className="source-repeat-warning" role="status">
+                        Building this selection requires replacing saved catalog data for {savedSourceConflicts.map((saved) =>
+                          `"${saved.name}" (${saved.trackCount} tracks)`).join(", ")}.
+                        {" "}Confirmation and a database backup are required. Deselecting a library does not remove its saved data.
                       </p>}
                     </fieldset>
                   ) : (

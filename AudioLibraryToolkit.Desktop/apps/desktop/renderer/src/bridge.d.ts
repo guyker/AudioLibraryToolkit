@@ -24,6 +24,11 @@ export interface FolderScopeStore {
   scopes: Record<string, string[]>;
 }
 
+export interface CatalogReplacement {
+  replaceCatalogs: { libraryId: string; generation: number }[];
+  backupPath: string;
+}
+
 interface DesktopSettings {
   backendPath: string;
   configPath: string;
@@ -76,6 +81,12 @@ interface AudioLibraryBridge {
     Promise<{ supported: boolean; maintenanceSupported?: boolean; databaseSupported?: boolean;
       collections: CatalogCollection[] }>;
   listSourceFolders(source: { inputPath: string } | { libraryId: string }, parent: string): Promise<string[]>;
+  resolveSourcePaths(paths: string[]): Promise<{ path: string; resolvedPath?: string; error?: string }[]>;
+  planCatalogReplacement(libraryIds: string[]): Promise<{
+    supported: boolean;
+    sources: { libraryId: string; name: string; sourcePath: string; collections: CatalogCollection[] }[];
+  }>;
+  pickCatalogReplacementBackup(name: string): Promise<string | null>;
   forgetCatalogCollection(libraryId: string, generation: string): Promise<string>;
   deleteCatalogCollection(libraryId: string, generation: string, name: string): Promise<string | null>;
   /** Dialogs for backup, restore and relocate targets run in the main process. */
@@ -124,6 +135,7 @@ interface AudioLibraryBridge {
     inputPaths?: string[];
     inputLibraryIds?: string[];
     inputFolderExclusions?: string[][];
+    inputCatalogReplacements?: (CatalogReplacement | null)[];
   }): Promise<string>;
   cancelOperation(requestId: string): Promise<boolean>;
   /** Uses the saved Library work pause policy; false means there is no pausable operation. */

@@ -38,6 +38,29 @@ test("catalog batches submit each stable library ID as the worker input selector
   assert.equal(result.sourceBatch.completed, libraryIds.length);
 });
 
+test("catalog replacement approvals and backups apply only to their corresponding source", async () => {
+  const replacement = { replaceCatalogs: [{ libraryId: "old", generation: 4 }],
+    backupPath: path.resolve("replacement-backup.sqlite") };
+  const batch = { operation: "catalog", inputLibraryIds: ["new", "other"],
+    inputCatalogReplacements: [replacement, null], parameters: { profile: "standard" } };
+  const calls = [];
+  await runSourceBatch(batch, sourceBatchPaths(batch), async ({ parameters }) => {
+    calls.push(parameters);
+    return success;
+  }, options());
+  assert.deepEqual(calls[0].replaceCatalogs, replacement.replaceCatalogs);
+  assert.equal(calls[0].backupPath, replacement.backupPath);
+  assert.equal(calls[1].replaceCatalogs, undefined);
+  assert.equal(calls[1].backupPath, undefined);
+  assert.throws(() => sourceBatchPaths({ ...batch, inputCatalogReplacements: [replacement] }), /per source/);
+  assert.throws(() => sourceBatchPaths({ ...batch, inputFolderExclusions: [["flac"], []] }), /Include all folders/);
+  assert.throws(() => sourceBatchPaths({ ...batch, inputCatalogReplacements: [replacement, replacement] }),
+    /multiple sources/);
+  assert.throws(() => sourceBatchPaths({ ...batch, inputCatalogReplacements: [replacement, {
+    ...replacement, replaceCatalogs: [{ libraryId: "another-old", generation: 1 }],
+  }] }), /separate backup file/);
+});
+
 test("folder exclusions follow source entries, including entries sharing a path", async () => {
   const batch = { ...request, inputPaths: [paths[0], paths[0]],
     inputFolderExclusions: [["first/outtakes"], ["second"]] };

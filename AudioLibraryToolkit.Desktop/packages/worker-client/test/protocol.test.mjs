@@ -317,6 +317,9 @@ test("does not send catalog group overrides without the advertised worker featur
 
 test("does not send feature-dependent requests to older workers", async () => {
   for (const { operation, parameters, feature, mode } of [
+    { operation: "catalog", parameters: { inputPath: "new-library",
+      replaceCatalogs: [{ libraryId: "old-library", generation: 1 }], backupPath: "backup.sqlite" },
+      feature: "catalog.replace.v1" },
     { operation: "trackDuplicates", parameters: { libraryIds: ["library"], reportPath: "tracks.json" },
       feature: "duplicates.tracks.v1" },
     { operation: "exportCatalogCsv", parameters: { libraryIds: ["library"] },

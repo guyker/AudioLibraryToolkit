@@ -113,6 +113,8 @@ check (F-003).
 - [ ] Console output stays concise while the session log retains detailed per-file and preservation diagnostics (F-010).
 - [ ] Multi-library conversion has one overall total; a failed track does not advance installed-file counts or
       produce a successful progress completion.
+- [ ] Menu conversion rejects simultaneously selected overlapping source roots before preparing or executing any
+      library; the error identifies the conflicting roots.
 - [ ] A written folder retains unsupported audio, extensionless files and audio-free/empty subfolders byte-for-byte.
 - [ ] A folder with audio but no conversions is absent from output and listed once (topmost) with its counts.
 - [ ] The preview shows skipped-folder counts without individual paths; those paths remain available in the

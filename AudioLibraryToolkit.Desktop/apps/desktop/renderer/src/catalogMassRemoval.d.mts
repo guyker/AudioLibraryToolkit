@@ -1,3 +1,5 @@
+import type { CatalogReplacement } from "./bridge";
+
 export declare const massRemovalDiagnosticCode: "catalog-mass-removal-required";
 
 export interface MassRemovalRefusal {
@@ -11,6 +13,7 @@ export interface MassRemovalSubmittedRequest {
   parameters: object;
   inputLibraryIds?: string[];
   inputFolderExclusions?: string[][];
+  inputCatalogReplacements?: (CatalogReplacement | null)[];
 }
 
 export interface MassRemovalRetry extends MassRemovalRefusal {
@@ -25,6 +28,7 @@ export interface MassRemovalRetry extends MassRemovalRefusal {
     parameters: Record<string, unknown>;
     inputLibraryIds?: string[];
     inputFolderExclusions?: string[][];
+    inputCatalogReplacements?: (CatalogReplacement | null)[];
   };
 }
 

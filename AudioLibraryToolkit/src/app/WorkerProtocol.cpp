@@ -428,6 +428,11 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         if (!readExcludedFolders(params["excludedFolders"], options.excludedFolders, error)) return false;
         options.conversion.excludedFolders = options.excludedFolders;
     }
+    if (operation == "catalog" && !options.replacementCatalogs.empty() &&
+        !options.excludedFolders.empty()) {
+        error = "Catalog replacement requires a full-root scan without folder exclusions.";
+        return false;
+    }
     if (params.HasMember("catalogExcludedFolders")) {
         const auto* ids = operation == "duplicates" ? &options.duplicateLibraryIds :
             operation == "trackDuplicates" ? &options.trackDuplicateLibraryIds :
@@ -664,6 +669,38 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         if (!getBool(params, "fullRescan", options.fullRescan, error)) return false;
         if (!getBool(params, "exportJson", options.exportCatalogJson, error) ||
             !getBool(params, "allowMassRemoval", options.allowMassRemoval, error)) return false;
+        if (params.HasMember("replaceCatalogs")) {
+            const auto& replacements = params["replaceCatalogs"];
+            if (!replacements.IsArray() || replacements.Empty()) {
+                error = "replaceCatalogs must be a non-empty array of approved saved catalog generations.";
+                return false;
+            }
+            std::set<std::string> seen;
+            for (const auto& replacement : replacements.GetArray()) {
+                if (!replacement.IsObject() || !replacement.HasMember("libraryId") ||
+                    !replacement["libraryId"].IsString() ||
+                    replacement["libraryId"].GetStringLength() == 0 ||
+                    !replacement.HasMember("generation") ||
+                    !replacement["generation"].IsUint64()) {
+                    error = "Each replaceCatalogs entry requires a non-empty libraryId and integer generation.";
+                    return false;
+                }
+                CatalogReplacementApproval approval{
+                    std::string(replacement["libraryId"].GetString(),
+                        replacement["libraryId"].GetStringLength()),
+                    replacement["generation"].GetUint64()
+                };
+                if (!seen.insert(approval.libraryUid).second) {
+                    error = "replaceCatalogs cannot contain duplicate libraryId values.";
+                    return false;
+                }
+                options.replacementCatalogs.push_back(std::move(approval));
+            }
+            if (!getString(params, "backupPath", options.catalogReplacementBackupPath, true, error)) return false;
+        } else if (params.HasMember("backupPath")) {
+            error = "backupPath is supported only with replaceCatalogs.";
+            return false;
+        }
         if (params.HasMember("profile")) {
             std::string profile;
             if (!getString(params, "profile", profile, true, error)) return false;
@@ -809,6 +846,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("jobs.resume.v1");
         writer.String("jobs.resume-mass-removal.v1");
         writer.String("catalog.rescan-summary.v1");
+        writer.String("catalog.replace.v1");
         writer.String("operation.pause.v1");
         writer.EndArray();
     });

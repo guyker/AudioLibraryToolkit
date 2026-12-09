@@ -1,10 +1,13 @@
 export type SourcePathSelection = {
   name: string;
   path: string;
+  resolvedPath?: string;
 };
 
-export type SourcePathConflict =
-  | { kind: "same-path"; first: SourcePathSelection; second: SourcePathSelection }
-  | { kind: "nested"; parent: SourcePathSelection; child: SourcePathSelection };
+export type SourcePathConflict<T> =
+  | { kind: "same-path"; first: T; second: T }
+  | { kind: "nested"; parent: T; child: T };
 
-export function findSourcePathConflicts(entries: SourcePathSelection[]): SourcePathConflict[];
+export function findSourcePathConflicts<T extends { path: string; resolvedPath?: string }>(
+  entries: T[],
+): SourcePathConflict<T>[];

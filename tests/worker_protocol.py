@@ -270,6 +270,19 @@ def main():
         json_dir.mkdir()
         config = root / "config.json"
         config.write_text(json.dumps({"OutDirectory": str(root / "output")}), encoding="utf-8")
+        inventory_parent = root / "inventory-parent"
+        inventory_nested = inventory_parent / "nested"
+        inventory_nested.mkdir(parents=True)
+        inventory_config = root / "inventory-config.json"
+        inventory_config.write_text(json.dumps({
+            "OutDirectory": str(root / "inventory-output"),
+            "MediaDirectoryList": [
+                {"LibraryId": "c0a80123-4567-489a-bcde-123456789abc",
+                 "mediaPath": str(inventory_parent), "isActive": False},
+                {"LibraryId": "c0a80123-4567-489a-bcde-123456789abd",
+                 "mediaPath": str(inventory_nested), "isActive": True},
+            ],
+        }), encoding="utf-8")
 
         requests = [
             {"protocolVersion": 2, "requestId": "bad-version", "type": "run",
@@ -348,6 +361,24 @@ def main():
              "operation": "optimizeDatabase", "parameters": {}},
             {"protocolVersion": 1, "requestId": "statistics-bad-ids", "type": "run",
              "operation": "catalogStatistics", "parameters": {"libraryIds": "id"}},
+            {"protocolVersion": 1, "requestId": "replace-empty", "type": "run",
+             "operation": "catalog", "parameters": {"inputPath": str(input_dir), "replaceCatalogs": []}},
+            {"protocolVersion": 1, "requestId": "replace-missing-backup", "type": "run",
+             "operation": "catalog",
+             "parameters": {"inputPath": str(input_dir),
+                            "replaceCatalogs": [{"libraryId": "saved-id", "generation": 2}]}},
+            {"protocolVersion": 1, "requestId": "replace-invalid-generation", "type": "run",
+             "operation": "catalog",
+             "parameters": {"inputPath": str(input_dir), "backupPath": str(root / "backup.sqlite"),
+                            "replaceCatalogs": [{"libraryId": "saved-id", "generation": "2"}]}},
+            {"protocolVersion": 1, "requestId": "replace-scoped", "type": "run",
+             "operation": "catalog",
+             "parameters": {"inputPath": str(input_dir), "backupPath": str(root / "backup.sqlite"),
+                            "replaceCatalogs": [{"libraryId": "saved-id", "generation": 2}],
+                            "excludedFolders": ["partial"],
+                            "configPath": str(root / "first-run" / "config.json")}},
+            {"protocolVersion": 1, "requestId": "configured-inventory", "type": "run",
+             "operation": "listCatalogs", "parameters": {"configPath": str(inventory_config)}},
         ]
         env = os.environ.copy()
         env["LOCALAPPDATA"] = str(root / "local-app-data")
@@ -392,6 +423,28 @@ def main():
         assert "backupPath is required" in errors["prune-run-no-backup"]["message"], errors
         assert "Preview is supported only" in errors["optimize-preview"]["message"], errors
         assert "libraryIds must be an array" in errors["statistics-bad-ids"]["message"], errors
+        assert "replaceCatalogs must be a non-empty array" in errors["replace-empty"]["message"], errors
+        assert "backupPath" in errors["replace-missing-backup"]["message"], errors
+        assert "integer generation" in errors["replace-invalid-generation"]["message"], errors
+        scoped_replacement = next(event for event in events
+                                  if event.get("requestId") == "replace-scoped" and
+                                  event["type"] == "completed")
+        assert scoped_replacement["status"] == "failed" and any(
+            "full-root scan without folder exclusions" in diagnostic["message"]
+            for diagnostic in scoped_replacement.get("diagnostics", [])), scoped_replacement
+        assert "catalog.replace.v1" in events[0]["features"], events[0]
+        inventory_text = "".join(event.get("text", "") for event in events
+                                 if event.get("requestId") == "configured-inventory" and
+                                 event["type"] == "output")
+        inventory_rows = [json.loads(line) for line in inventory_text.splitlines() if line.strip()]
+        inventory_by_id = {row["libraryId"]: row for row in inventory_rows}
+        configured_parent_id = "c0a80123-4567-489a-bcde-123456789abc"
+        configured_nested_id = "c0a80123-4567-489a-bcde-123456789abd"
+        assert inventory_by_id[configured_parent_id]["generation"] == 0, inventory_rows
+        assert not inventory_by_id[configured_parent_id]["active"], inventory_rows
+        assert {conflict["libraryId"] for conflict in inventory_by_id[configured_parent_id]["conflicts"]} == {
+            configured_nested_id}, inventory_rows
+        assert not inventory_by_id[configured_nested_id]["conflicts"][0]["enabled"], inventory_rows
         initialized = next(event for event in events
                            if event["type"] == "completed" and event["requestId"] == "initialize-config")
         assert initialized["status"] == "succeeded", (initialized, result.stderr)

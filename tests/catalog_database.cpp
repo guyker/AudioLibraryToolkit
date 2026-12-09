@@ -159,6 +159,13 @@ int main()
     const auto missingLibrary = root / "sources" / "missing-library";
     const auto database = root / "database" / "catalog.sqlite";
     const auto safetyDatabase = root / "database" / "safety.sqlite";
+    const auto replacementDatabase = root / "database" / "replacement.sqlite";
+    const auto replacementParent = root / "sources" / "replacement-parent";
+    const auto replacementChildA = replacementParent / "child-a";
+    const auto replacementChildB = replacementParent / "child-b";
+    const auto nestedReplacementParent = root / "sources" / "nested-parent";
+    const auto nestedReplacementRoot = nestedReplacementParent / "new-root";
+    const auto nestedReplacementDatabase = root / "database" / "nested-replacement.sqlite";
     const auto v2Database = root / "database" / "prototype-v2.sqlite";
     try {
         createAlbumDirectory(libraryA, "Album A");
@@ -306,6 +313,144 @@ int main()
                 scalarInt(safetyDatabase, "SELECT COUNT(*) FROM files WHERE excluded_by_config=1 AND removed_run IS NULL;") == 2,
             "files omitted but still present should be retained outside current duplicate scope");
         import(safetyDatabase, options("stable-safety-library", "Safety Library", safetyLibrary), massRemoval);
+
+        createAlbumDirectory(replacementChildA, "Album A");
+        createAlbumDirectory(replacementChildB, "Album B");
+        const auto replacementTrackA = replacementChildA / "Album A" / "01 - track.flac";
+        const auto replacementTrackB = replacementChildB / "Album B" / "01 - track.flac";
+        std::ofstream(replacementTrackA, std::ios::binary).put('a');
+        std::ofstream(replacementTrackB, std::ios::binary).put('b');
+        import(replacementDatabase, options("replacement-child-a", "Child A", replacementChildA),
+            { makeAlbum(replacementChildA, "Album A", "Track A") });
+        import(replacementDatabase, options("replacement-child-b", "Child B", replacementChildB),
+            { makeAlbum(replacementChildB, "Album B", "Track B") });
+        const auto sourceBytesA = readBytes(replacementTrackA);
+        const auto sourceBytesB = readBytes(replacementTrackB);
+        std::vector<CatalogLibraryInfo> replacementInventory;
+        require(CatalogDatabase::ListLibraries(replacementDatabase, replacementInventory) &&
+                replacementInventory.size() == 2,
+            "replacement fixture should contain two independently saved child collections");
+        const auto approvedA = std::ranges::find(replacementInventory, "replacement-child-a",
+            &CatalogLibraryInfo::libraryUid);
+        const auto approvedB = std::ranges::find(replacementInventory, "replacement-child-b",
+            &CatalogLibraryInfo::libraryUid);
+        require(approvedA != replacementInventory.end() && approvedB != replacementInventory.end(),
+            "replacement fixture should expose both saved collection generations");
+        auto replacement = options("replacement-parent", "Replacement Parent", replacementParent);
+        replacement.replacementCatalogs = {
+            { approvedA->libraryUid, approvedA->generation },
+            { approvedB->libraryUid, approvedB->generation }
+        };
+        replacement.replacementBackupPath = root / "database" / "replacement-before.sqlite";
+        replacement.expectedGeneration = 0;
+        replacement.publicationId = "replacement-parent-publication";
+        const DirectoryContentEntryList replacementAlbums{
+            makeAlbum(replacementParent, "child-a/Album A", "Replaced A"),
+            makeAlbum(replacementParent, "child-b/Album B", "Replaced B")
+        };
+        require(!CatalogDatabase::Import(replacementAlbums,
+                options("unapproved-parent", "Unapproved Parent", replacementParent), replacementDatabase),
+            "overlapping saved collections must remain protected without explicit replacement approval");
+        auto staleReplacement = replacement;
+        ++staleReplacement.replacementCatalogs.front().generation;
+        require(!CatalogDatabase::Import(replacementAlbums, staleReplacement, replacementDatabase) &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM libraries;") == 2,
+            "a stale approved generation must refuse replacement without changing saved collections");
+        auto incompleteApproval = replacement;
+        incompleteApproval.replacementCatalogs.pop_back();
+        require(!CatalogDatabase::Import(replacementAlbums, incompleteApproval, replacementDatabase) &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM libraries;") == 2,
+            "an approval omitting one overlapping collection must refuse the entire replacement");
+
+        writeSql(replacementDatabase, R"sql(
+CREATE TRIGGER reject_test_replacement BEFORE INSERT ON libraries
+WHEN NEW.library_uid='replacement-parent'
+BEGIN SELECT RAISE(ABORT,'test replacement failure'); END;
+)sql");
+        require(!CatalogDatabase::Import(replacementAlbums, replacement, replacementDatabase) &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM libraries;") == 2 &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 2,
+            "a failure after deleting approved collections must roll the entire replacement back");
+        require(fs::exists(replacement.replacementBackupPath) &&
+                CatalogDatabase::Validate(replacement.replacementBackupPath, "auto"),
+            "the safety backup must be created and validated before replacement publication");
+        writeSql(replacementDatabase, "DROP TRIGGER reject_test_replacement;");
+        require(CatalogDatabase::Import(replacementAlbums, replacement, replacementDatabase) &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM libraries;") == 1 &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 2,
+            "a full-root replacement should publish the parent and remove both saved child collections");
+        require(readBytes(replacementTrackA) == sourceBytesA && readBytes(replacementTrackB) == sourceBytesB,
+            "replacement must leave every source file byte-for-byte unchanged");
+        CatalogImportResult replacementReplay;
+        require(CatalogDatabase::Import(
+                replacementAlbums, replacement, replacementDatabase, false, &replacementReplay),
+            "replaying a committed replacement should succeed");
+        require(replacementReplay.replayed,
+            "replaying a committed replacement should report replay without mutation");
+        require(scalarInt(replacementDatabase, "SELECT COUNT(*) FROM libraries;") == 1 &&
+                scalarInt(replacementDatabase, "SELECT COUNT(*) FROM current_files;") == 2,
+            "replaying a committed replacement must succeed after its approved collections have been deleted");
+        DirectoryContentEntryList backedUpChildren;
+        require(CatalogDatabase::ReadAlbums(replacement.replacementBackupPath,
+                    { "replacement-child-a", "replacement-child-b" }, backedUpChildren) &&
+                backedUpChildren.size() == 2,
+            "the validated backup must preserve the replaced collections");
+        import(replacementDatabase, options("replacement-parent", "Replacement Parent", replacementParent),
+            { makeAlbum(replacementParent, "child-a/Album A", "Normal rescan") });
+        require(scalarInt(replacementDatabase, "SELECT generation FROM libraries;") == 2,
+            "ordinary catalog rescans must continue to work after replacement");
+
+        createAlbumDirectory(nestedReplacementParent, "old-album");
+        createAlbumDirectory(nestedReplacementRoot, "new-album");
+        const auto nestedOldTrack = nestedReplacementParent / "old-album" / "01 - track.flac";
+        const auto nestedNewTrack = nestedReplacementRoot / "new-album" / "01 - track.flac";
+        std::ofstream(nestedOldTrack, std::ios::binary).put('o');
+        std::ofstream(nestedNewTrack, std::ios::binary).put('n');
+        import(nestedReplacementDatabase, options("nested-old-parent", "Old Parent", nestedReplacementParent),
+            { makeAlbum(nestedReplacementParent, "old-album", "Old") });
+        auto scopedParent = options("nested-old-parent", "Old Parent", nestedReplacementParent);
+        scopedParent.scope = "partial";
+        scopedParent.excludedFolders.push_back("new-root");
+        import(nestedReplacementDatabase, scopedParent,
+            { makeAlbum(nestedReplacementParent, "old-album", "Old") });
+        require(scalarInt(nestedReplacementDatabase, "PRAGMA user_version;") == 4 &&
+                CatalogDatabase::Validate(nestedReplacementDatabase, "auto"),
+            "a catalog upgraded by a scoped scan must pass full validation");
+        const auto nestedOldBytes = readBytes(nestedOldTrack);
+        std::vector<CatalogLibraryInfo> nestedInventory;
+        require(CatalogDatabase::ListLibraries(nestedReplacementDatabase, nestedInventory) &&
+                nestedInventory.size() == 1,
+            "nested replacement fixture should contain the saved parent collection");
+        auto nestedReplacement = options("nested-new-root", "Nested Root", nestedReplacementRoot);
+        nestedReplacement.replacementCatalogs = {
+            { nestedInventory.front().libraryUid, nestedInventory.front().generation }
+        };
+        nestedReplacement.replacementBackupPath = root / "database" / "nested-before.sqlite";
+        writeSql(nestedReplacementDatabase, R"sql(
+CREATE TRIGGER reject_nested_replacement BEFORE INSERT ON libraries
+WHEN NEW.library_uid='nested-new-root'
+BEGIN SELECT RAISE(ABORT,'test nested replacement failure'); END;
+)sql");
+        require(!CatalogDatabase::Import(
+                { makeAlbum(nestedReplacementRoot, "new-album", "New") },
+                nestedReplacement, nestedReplacementDatabase) &&
+                CatalogDatabase::Validate(nestedReplacement.replacementBackupPath, "auto") &&
+                scalarInt(nestedReplacementDatabase, "SELECT COUNT(*) FROM current_files;") == 1,
+            "a failed nested replacement must leave a valid v4 backup and retain the old catalog");
+        writeSql(nestedReplacementDatabase, "DROP TRIGGER reject_nested_replacement;");
+        require(CatalogDatabase::Import(
+                { makeAlbum(nestedReplacementRoot, "new-album", "New") },
+                nestedReplacement, nestedReplacementDatabase) &&
+                scalarInt(nestedReplacementDatabase, "SELECT COUNT(*) FROM libraries;") == 1 &&
+                scalarInt(nestedReplacementDatabase, "SELECT COUNT(*) FROM current_files;") == 1,
+            "retrying a nested replacement must reuse its valid backup and publish the nested root");
+        require(readBytes(nestedOldTrack) == nestedOldBytes &&
+                readBytes(nestedNewTrack) == std::vector<char>{ 'n' },
+            "nested replacement must not modify the old or new source files");
+        require(CatalogDatabase::Validate(nestedReplacement.replacementBackupPath, "auto") &&
+                scalarInt(nestedReplacement.replacementBackupPath, "PRAGMA user_version;") == 4 &&
+                scalarInt(nestedReplacement.replacementBackupPath, "SELECT COUNT(*) FROM current_files;") == 1,
+            "nested replacement must retain a valid v4 backup of the old catalog");
 
         CatalogLibraryOptions missingRootOptions{
             "stable-safety-library", "Safety Library", missingLibrary, "standard", "full"

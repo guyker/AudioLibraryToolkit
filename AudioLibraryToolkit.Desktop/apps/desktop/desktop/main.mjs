@@ -11,6 +11,7 @@ import { createAlbumFolderGate, openReportedAlbumFolder } from "./album-folders.
 import { createDuplicateReportReader } from "./duplicate-report-reader.mjs";
 import { getOperationPaths } from "./operation-paths.mjs";
 import { sourceBatchPaths, runSourceBatch } from "./source-batch.mjs";
+import { resolveSourcePaths, requireSeparateSourcePaths, catalogReplacementPlan } from "./source-selection.mjs";
 import { estimateSourceAlbums } from "./album-estimates.mjs";
 import {
   createOperationShutdown,
@@ -346,12 +347,14 @@ async function listCatalogCollections(event, requestId) {
   let libraryIdFeature = false;
   let maintenanceFeature = false;
   let databaseFeature = false;
+  let replacementFeature = false;
   const result = await new WorkerClient(settings.backendPath).run({ operation: "listCatalogs", parameters }, {
     onEvent: (workerEvent) => {
       if (workerEvent.type === "ready") {
         libraryIdFeature = workerEvent.features?.includes("duplicates.libraryIds.v1") ?? false;
         maintenanceFeature = workerEvent.features?.includes("catalogs.maintenance.v1") ?? false;
         databaseFeature = workerEvent.features?.includes("database.maintenance.v1") ?? false;
+        replacementFeature = workerEvent.features?.includes("catalog.replace.v1") ?? false;
       }
       if (workerEvent.type === "progress" && workerEvent.progress &&
           workerEvent.progress.phase.startsWith("catalog.inventory") && !event.sender.isDestroyed()) {
@@ -372,7 +375,33 @@ async function listCatalogCollections(event, requestId) {
       "Update the AudioLibraryToolkit backend and reload collections.");
   }
   return { supported: true, maintenanceSupported: maintenanceFeature, databaseSupported: databaseFeature,
+    replacementSupported: replacementFeature,
     collections: parseCatalogInventory(result.stdout) };
+}
+
+async function selectedConfiguredSources(libraryIds) {
+  if (!Array.isArray(libraryIds) || !libraryIds.length ||
+      libraryIds.some((id) => typeof id !== "string" || !id.trim()))
+    throw new TypeError("Select configured collection IDs.");
+  const snapshot = await runConfigurationOperation("readConfiguration");
+  const libraries = snapshot.configuration.Library?.MediaDirectoryList ??
+    snapshot.configuration.MediaDirectoryList ?? [];
+  return libraryIds.map((id) => {
+    const library = libraries.find((entry) => entry.LibraryId === id);
+    if (!library?.mediaPath) throw new Error("A selected collection is no longer configured. Reload Settings.");
+    return { libraryId: id, name: library.mediaName || library.mediaPath, sourcePath: library.mediaPath };
+  });
+}
+
+async function planCatalogReplacement(event, libraryIds) {
+  const sources = await selectedConfiguredSources(libraryIds);
+  const resolved = await requireSeparateSourcePaths(sources.map((source) => source.sourcePath));
+  const inventory = await listCatalogCollections(event, randomUUID());
+  if (!inventory.supported) throw new Error("Update the backend to inspect saved collections before cataloging.");
+  return { supported: inventory.replacementSupported === true,
+    sources: catalogReplacementPlan(sources.map((source, index) => ({
+      ...source, resolvedPath: resolved[index].resolvedPath,
+    })), inventory.collections) };
 }
 
 async function runCatalogMaintenance(operation, libraryId, generation, backupPath = "") {
@@ -598,6 +627,14 @@ ipcMain.handle("folder-scopes:save", (_event, key, excludedFolders) =>
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("catalogs:list", listCatalogCollections);
+ipcMain.handle("sources:resolve", (_event, paths) => resolveSourcePaths(paths));
+ipcMain.handle("catalogs:replacement-plan", planCatalogReplacement);
+ipcMain.handle("catalogs:replacement-backup", (_event, name) => {
+  if (typeof name !== "string" || !name.trim()) throw new TypeError("Choose a collection to catalog.");
+  const safeName = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "-").trim().slice(0, 60);
+  return chooseDatabaseBackup(`Back up database before cataloging "${name}"`,
+    `${safeName}-before-replacement-${randomUUID().slice(0, 8)}`);
+});
 ipcMain.handle("sources:folders", async (_event, source, parent) => {
   const settings = await getSettings();
   if (!settings.backendPath) throw new Error("Select a backend before browsing library folders.");
@@ -704,6 +741,11 @@ ipcMain.handle("operation:start", async (event, request) => {
       const message = "Choose the AudioLibraryToolkit backend executable in Settings.";
       publishLog(message);
       throw new Error(message);
+    }
+    if (inputPaths) {
+      const sourcePaths = request.inputLibraryIds
+        ? (await selectedConfiguredSources(inputPaths)).map((source) => source.sourcePath) : inputPaths;
+      await requireSeparateSourcePaths(sourcePaths);
     }
     if (windowClosePending || quitSafetyPending) {
       throw new Error("The desktop is closing. Reopen it before starting another operation.");

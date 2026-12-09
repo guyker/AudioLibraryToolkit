@@ -35,3 +35,12 @@ test("normalizes extended UNC roots and keeps POSIX path comparison case-sensiti
   assert.equal(conflicts[0].parent.name, "UNC root");
   assert.equal(conflicts[0].child.name, "UNC child");
 });
+
+test("compares resolved aliases while keeping the user's paths for explanations", () => {
+  const conflicts = findSourcePathConflicts([
+    { path: "M:\\music", resolvedPath: "\\\\server\\media\\music" },
+    { path: "\\\\server\\media\\music\\flac" },
+  ]);
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].parent.path, "M:\\music");
+});

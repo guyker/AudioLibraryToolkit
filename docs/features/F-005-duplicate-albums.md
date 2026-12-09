@@ -62,6 +62,8 @@ The report must be outside every source library.
 Interactive menu option 3 reads selected libraries from the shared SQLite catalog. A library is selectable only when
 its stable configured ID exists, its current configured root matches the committed catalog root, and its latest full
 run committed successfully. JSON exports are not required for menu duplicate matching.
+CLI, worker, and menu duplicate operations reject simultaneously selected saved library roots that overlap before
+reading or comparing their catalog rows; no overlapping source is silently dropped.
 
 CLI and worker duplicate operations take one or more stable library IDs from the shared SQLite catalog.
 Optional JSON exports are not duplicate-matching inputs. Worker `listCatalogs` returns the shared SQLite inventory.
@@ -117,7 +119,8 @@ The obsolete worker `duplicateSelectionAction` parameter is rejected; there is n
 
 ## Acceptance checks
 - [ ] Two copies of the same album in different folders are reported once; three copies form one group of three pairs.
-- [ ] An album folder loaded twice through overlapping libraries is not reported as its own duplicate.
+- [ ] CLI, worker and menu duplicate selection rejects overlapping library roots with a clear error before reading
+      snapshots; it does not silently discard or deduplicate selected source records.
 - [ ] Accent/case differences and reordered tracks still match; pairing maximizes matched tracks when duration
       tolerances overlap; unequal track counts match only with partial matching.
 - [ ] Same album name with different artists is not reported unless MusicBrainz or FLAC MD5 agree.

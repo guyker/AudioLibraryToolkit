@@ -72,9 +72,19 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
       return !window.rejectRestore;
     }
     window.runPrompts.push(message);
-    return true;
+    return !window.rejectRunPrompt;
   };
   window.audioLibrary = {
+    resolveSourcePaths: async (paths) => paths.map((path) => ({ path, resolvedPath: path })),
+    planCatalogReplacement: async (ids) => ({
+      supported: window.replacementSupported !== false,
+      sources: ids.map((libraryId) => {
+        const source = snapshot.configuration.Library.MediaDirectoryList.find((entry) => entry.LibraryId === libraryId);
+        return { libraryId, name: source.mediaName, sourcePath: source.mediaPath,
+          collections: window.replacementCollections ?? [] };
+      }),
+    }),
+    pickCatalogReplacementBackup: async () => window.cancelReplacementBackup ? null : "C:\\backup\\before-replacement.sqlite",
     getSettings: async () => structuredClone(window.desktopSettings),
     getFolderScopes: async () => structuredClone(window.folderScopeStore),
     saveFolderScope: async (key, excludedFolders) => {
@@ -658,58 +668,30 @@ async function exerciseRepeatedSources() {
   };
   const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
   const inputs = () => [...document.querySelectorAll('.run-source-list input[name="operation-source"]')];
-  await until(() => inputs().length === 2);
+  await until(() => inputs().length === 2 && !inputs()[0].disabled);
   const initialChecks = inputs().map((input) => input.checked);
-  inputs()[0].click();
-  await until(() => inputs().every((input) => !input.checked));
+  const startupNotice = document.querySelector(".source-repeat-warning")?.textContent;
   inputs()[1].click();
   await until(() => !inputs()[0].checked && inputs()[1].checked);
-  const secondOnly = !document.querySelector(".source-repeat-warning");
   inputs()[0].click();
-  await until(() => inputs().every((input) => input.checked) && document.querySelector(".source-repeat-warning"));
+  await until(() => document.querySelector(".source-repeat-warning"));
   const warning = document.querySelector(".source-repeat-warning").textContent;
-  const pickers = [...document.querySelectorAll(".folder-scope-picker")];
-  await until(() => pickers.every((picker) => !picker.querySelector(".folder-scope-trigger").disabled));
-  pickers[0].querySelector("button").click();
-  await until(() => pickers[0].querySelector('[aria-label="Expand Album"]'));
-  pickers[0].querySelector('[aria-label="Expand Album"]').click();
-  await until(() => pickers[0].querySelectorAll(".folder-scope-list input").length === 3);
-  const firstFolders = pickers[0].querySelectorAll(".folder-scope-list input");
-  firstFolders[1].click();
-  await until(() => firstFolders[0].indeterminate);
-  pickers[0].querySelector("button").click();
-  pickers[1].querySelector("button").click();
-  await until(() => pickers[1].querySelectorAll(".folder-scope-list input").length === 2);
-  pickers[1].querySelectorAll(".folder-scope-list input")[1].click();
-  pickers[1].querySelector("button").click();
+  const refused = !inputs()[0].checked && inputs()[1].checked;
   await until(() => !button("Preview plan").disabled);
-  window.holdOperation = true;
   button("Preview plan").click();
   await until(() => window.operations.length === 1);
   const preview = structuredClone(window.operation);
-  window.emitSourceProgress(1, 50, 0.8);
-  await until(() => document.querySelector(".progress-estimate")?.textContent.includes("40%"));
-  window.emitSourceProgress(2, 1, 0.2);
-  await until(() => document.querySelector(".progress-estimate")?.textContent.includes("60%") &&
-    document.querySelector(".progress-operation")?.textContent.includes("(2/2)"));
-  window.completeOperation();
-  window.holdOperation = false;
   await until(() => button("Start conversion"));
-  button("Start conversion").click();
-  await until(() => window.operations.length === 2 && button("Start conversion"));
-  const execution = structuredClone(window.operation);
   button("Catalog library").click();
   await until(() => button("Build catalog"));
-  window.holdOperation = true;
   button("Build catalog").click();
-  await until(() => window.operations.length === 3 && document.querySelector(".run-source-list").disabled);
+  await until(() => window.operations.length === 2);
   const scan = structuredClone(window.operation);
-  window.completeOperation();
   await until(() => !document.querySelector(".run-source-list").disabled);
   inputs()[1].click();
-  await until(() => inputs()[0].checked && !inputs()[1].checked && !document.querySelector(".source-repeat-warning"));
-  return { initialChecks, secondOnly, warning, preview, execution, scan,
-    saved: window.saveCount, confirmations: window.runPrompts };
+  inputs()[0].click();
+  await until(() => inputs()[0].checked && !inputs()[1].checked);
+  return { initialChecks, startupNotice, refused, warning, preview, scan, saved: window.saveCount };
 }
 
 async function exerciseOverlappingSources() {
@@ -722,21 +704,78 @@ async function exerciseOverlappingSources() {
     return probe();
   };
   const inputs = () => [...document.querySelectorAll('.run-source-list input[name="operation-source"]')];
-  await until(() => inputs().length === 2);
+  await until(() => inputs().length === 2 && !inputs()[0].disabled);
   const initialChecks = inputs().map((input) => input.checked);
+  inputs()[0].click();
+  await until(() => inputs()[0].checked);
   inputs()[1].click();
   const warning = await until(() => document.querySelector(".source-repeat-warning")?.textContent);
-  const warningNamesBothRoots = warning.includes("C:\\fixture\\First") &&
-    warning.includes("C:\\fixture\\First\\Nested") && warning.includes("rejects overlapping source roots");
-  inputs()[1].click();
+  const warningNamesBothRoots = warning.includes("First") &&
+    warning.includes("C:\\fixture\\First\\Nested") && warning.includes("Deselect");
+  const refused = inputs()[0].checked && !inputs()[1].checked;
+  inputs()[0].click();
   await until(() => !document.querySelector(".source-repeat-warning"));
   const warningClearsWhenResolved = !document.querySelector(".source-repeat-warning");
   inputs()[1].click();
-  await until(() => document.querySelector(".source-repeat-warning"));
-  return { initialChecks, warningNamesBothRoots, warningClearsWhenResolved };
+  await until(() => inputs()[1].checked);
+  return { initialChecks, warningNamesBothRoots, warningClearsWhenResolved, refused };
 }
 
-const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 45000);
+async function exerciseCatalogReplacement() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Replacement UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
+  await until(() => document.querySelector('.run-source-list input:checked'));
+  button("Catalog library").click();
+  await until(() => button("Build catalog") && !button("Build catalog").disabled);
+  window.replacementCollections = [{
+    libraryId: "old-library", generation: 7, name: "Old parent", sourcePath: "C:\\fixture",
+    albumCount: 4, trackCount: 20,
+  }];
+  window.rejectRunPrompt = true;
+  button("Build catalog").click();
+  await until(() => window.runPrompts.length === 1 && !button("Build catalog").disabled);
+  const declined = window.operations.length === 0;
+  const confirmation = window.runPrompts[0];
+  window.rejectRunPrompt = false;
+  window.cancelReplacementBackup = true;
+  button("Build catalog").click();
+  await until(() => window.runPrompts.length === 2 && !button("Build catalog").disabled);
+  const canceledBackup = window.operations.length === 0;
+  window.cancelReplacementBackup = false;
+  window.replacementSupported = false;
+  button("Build catalog").click();
+  await until(() => document.body.innerText.includes("This backend cannot replace") && !button("Build catalog").disabled);
+  const incompatibleBlocked = window.operations.length === 0;
+  window.replacementSupported = true;
+  const picker = document.querySelector(".folder-scope-picker");
+  picker.querySelector("button").click();
+  await until(() => picker.querySelectorAll(".folder-scope-list input").length === 2);
+  picker.querySelector(".folder-scope-list input").click();
+  picker.querySelector("button").click();
+  await until(() => !button("Build catalog").disabled);
+  button("Build catalog").click();
+  await until(() => document.body.innerText.includes("Partial replacement is not supported") && !button("Build catalog").disabled);
+  const scopedBlocked = window.operations.length === 0;
+  picker.querySelector("button").click();
+  await until(() => button("Include all"));
+  button("Include all").click();
+  await until(() => picker.querySelector(".folder-scope-trigger").textContent.includes("All folders") &&
+    !button("Build catalog").disabled);
+  if (picker.querySelector(".folder-scope-list")) picker.querySelector("button").click();
+  button("Build catalog").click();
+  await until(() => window.operations.length === 1);
+  return { declined, canceledBackup, incompatibleBlocked, scopedBlocked, confirmation,
+    request: structuredClone(window.operation), saved: window.saveCount };
+}
+
+const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 60000);
 
 async function exerciseFlacSession() {
   const until = async (probe) => {
@@ -1034,17 +1073,13 @@ app.whenReady().then(async () => {
     webPreferences: { preload, partition: "repeated-source-smoke", backgroundThrottling: false } });
   await repeatedWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
   const repeated = await repeatedWindow.webContents.executeJavaScript(`(${exerciseRepeatedSources})()`);
-  assert.deepEqual(repeated.initialChecks, [true, false]);
-  assert.ok(repeated.secondOnly && repeated.warning.includes("may repeat work"));
-  for (const request of [repeated.preview, repeated.execution]) {
-    assert.deepEqual(request.inputPaths, ["C:\\fixture\\First", "C:\\fixture\\First"]);
-    assert.deepEqual(request.inputFolderExclusions, [["Album/Bonus"], ["Other"]]);
-  }
-  assert.equal(repeated.scan.inputLibraryIds.length, 2);
+  assert.deepEqual(repeated.initialChecks, [false, false]);
+  assert.ok(repeated.startupNotice.includes("left unchecked") && repeated.refused && repeated.warning.includes("Deselect"));
+  assert.deepEqual(repeated.preview.inputPaths, ["C:\\fixture\\First"]);
+  assert.deepEqual(repeated.scan.inputLibraryIds, ["d0d5f688-4e8d-4c54-9ab8-0ad4a51e0841"]);
   assert.equal(repeated.scan.inputFolderExclusions, undefined);
   assert.equal(repeated.scan.parameters.archiveFlacMetadata, "binary");
   assert.equal(repeated.saved, 0);
-  assert.ok(repeated.confirmations.some((prompt) => prompt.includes("Each entry will run separately")));
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
     func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false, false, true])}
   });`);
@@ -1052,8 +1087,8 @@ app.whenReady().then(async () => {
     webPreferences: { preload, partition: "overlapping-source-smoke", backgroundThrottling: false } });
   await overlappingWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
   const overlapping = await overlappingWindow.webContents.executeJavaScript(`(${exerciseOverlappingSources})()`);
-  assert.deepEqual(overlapping.initialChecks, [true, false]);
-  assert.ok(overlapping.warningNamesBothRoots && overlapping.warningClearsWhenResolved);
+  assert.deepEqual(overlapping.initialChecks, [false, false]);
+  assert.ok(overlapping.warningNamesBothRoots && overlapping.warningClearsWhenResolved && overlapping.refused);
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
     func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
   });`);
@@ -1081,6 +1116,20 @@ app.whenReady().then(async () => {
   assert.deepEqual(flacSession.restoredValues, { compression: "-1", cue: "keep", engine: "swr" });
   assert.equal(flacSession.restoredParameters.flac, undefined);
   assert.equal(flacSession.saves, 0);
+  const replacementWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "catalog-replacement-smoke", backgroundThrottling: false } });
+  await replacementWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const replacement = await replacementWindow.webContents.executeJavaScript(`(${exerciseCatalogReplacement})()`);
+  assert.ok(replacement.declined && replacement.canceledBackup && replacement.incompatibleBlocked &&
+    replacement.scopedBlocked);
+  assert.match(replacement.confirmation, /Old parent.*C:\\fixture/);
+  assert.match(replacement.confirmation, /4 albums, 20 tracks/);
+  assert.match(replacement.confirmation, /including data outside/);
+  assert.deepEqual(replacement.request.inputCatalogReplacements, [{
+    replaceCatalogs: [{ libraryId: "old-library", generation: 7 }],
+    backupPath: "C:\\backup\\before-replacement.sqlite",
+  }]);
+  assert.equal(replacement.saved, 0);
   const pauseWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "pause-settings-smoke", backgroundThrottling: false } });
   await pauseWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));

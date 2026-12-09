@@ -44,11 +44,18 @@ Unknown entry members survive edits, and removing an entry never removes its sou
 Build a catalog show **Libraries to process** checkboxes with each name followed by its path on one line.
 Checks initially match saved enabled states, but session-only choices can temporarily include disabled libraries
 without changing Settings. Pathless entries cannot be selected; no checked sources disables preview/start.
-Entries sharing or overlapping a source root stay independently selectable. Selecting the same root shows a
-repeated-work/output-conflict warning; selecting parent and child roots warns that files may be processed twice
-(catalog publication rejects this overlap). Windows path comparison accounts for case, separator, trailing-separator
-and extended-path-prefix variants. Warnings update immediately and do not silently change selection; they do not
-disable the UI operation, but backend validation still rejects overlapping roots for catalog publication.
+Entries sharing or overlapping a source root cannot be checked together, even when folder exclusions differ.
+All members of conflicting groups start unchecked with a notification; source selection never writes Settings.
+New conflicting checks are refused with collection names and the shared folder. Main-process filesystem resolution
+checks aliases and links; Windows comparison also normalizes case, separator and extended-path-prefix variants.
+Unavailable folders cannot be selected, and batch preflight checks roots again before any worker starts.
+Catalog building distinguishes selected-source conflicts from saved-data conflicts: an overlapping saved catalog
+may be replaced only after explicit confirmation listing names, roots and row counts, followed by a backup save
+dialog. The warning states that the old collections' entire history/data, including paths outside the new root,
+will be removed. Replacement requires `catalog.replace.v1`, exact saved IDs/generations and all folders included;
+files are reread, not reassigned from the old collection's cache. Canceling confirmation or backup selection starts
+nothing. Failure before database commit leaves saved catalogs intact; a post-commit optional export failure does not
+undo the update. Each batch source commits separately. Ordinary Quick/Deep rescans retain their existing policy.
 There is no separate manual source input. Add new sources in Settings. Selected sources run sequentially with
 common options; conversion previews them all before confirmation, and changed choices invalidate that preview.
 Failure/cancellation stops the batch without starting remaining sources or rolling back completed outputs.
@@ -84,8 +91,8 @@ The form states that extracted records go to the required catalog database and o
 FLAC metadata archives are separate. The worker client checks `catalog.group-overrides.v1` before sending non-empty
 group overrides.
 **Find track duplicates** and the Database panel's **Export** tab reuse the ready-catalog inventory and stable
-library-ID picker. Selected catalog roots that are identical or nested show an inline warning; changing the
-selection updates the warning without starting work. The **Database** panel groups all database actions in Overview (info, statistics, needs attention,
+library-ID picker. Selecting catalog roots that are identical or nested together is refused with an explanation,
+without starting work. The **Database** panel groups all database actions in Overview (info, statistics, needs attention,
 integrity check, backup), Collections, Export and Maintenance (optimize, restore with a safety backup) tabs. Its
 **Collections** tab shows every database collection, including forgotten or unconfigured entries, with its
 saved root, configured state, row counts, generation, last complete scan and overlapping roots. Removing a source from
@@ -319,6 +326,12 @@ rather than an invented cause.
 - [x] Duplicate/import catalog inputs default to the selected source's scan output; duplicate reports get unique
       output-root filenames without creating files. Refreshing defaults does not replace manually edited paths.
 - [ ] Conversion/repair require preview then execute.
+- [x] Same-root and nested configured collections start unchecked with an explanation, conflicting checks are refused,
+      and switching to the other collection never saves Settings. Equivalent Windows path spellings are compared.
+- [x] Catalog replacement lists affected collections/counts and warns about data outside the new root; declining
+      confirmation, canceling the backup dialog, an older worker or folder exclusions starts no worker.
+- [x] Batch routing passes replacement IDs/generations and backup only to the corresponding catalog source and refuses
+      using one saved collection as a replacement target for multiple sources.
 - [x] Review copies send only explicitly selected album paths, require confirmation and never modify source albums.
 - [x] The action-bar search (**Find duplicates**, **Search again**, **Update results**) sends no quarantine paths and its confirmation says no album is copied, moved or deleted;
       the report stays visible after a run and after a review copy.

@@ -44,6 +44,7 @@ function installBridge(reports, profiles, scoped = false) {
   window.audioLibrary = {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
     getFolderScopes: async () => ({ version: 1, scopes }),
+    resolveSourcePaths: async (paths) => paths.map((path) => ({ path, resolvedPath: path })),
     saveFolderScope: async (key, folders) => {
       if (folders.length) scopes[key] = folders;
       else delete scopes[key];

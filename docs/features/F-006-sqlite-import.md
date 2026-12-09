@@ -25,7 +25,20 @@ requests `REMOVE` after `RUN`; CLI `catalog` uses `--allow-mass-removal`, and wo
 The publication transaction recomputes the removal count and rolls back when mass removal
 is not authorized; a refused worker run reports diagnostic code `catalog-mass-removal-required`.
 Menu and `catalog` runs reject publication if another operation changed the library generation during the
-current extraction attempt. A different library ID cannot register an overlapping source root.
+current extraction attempt. Different library IDs cannot register overlapping roots by default.
+
+Worker clients advertising `catalog.replace.v1` may explicitly replace overlapping saved collections by supplying
+`replaceCatalogs` as the exact set of `{libraryId, generation}` values returned by `listCatalogs`, plus a new
+`backupPath`. Configured-only inventory rows expose their configured ID, generation `0`, and backend-resolved
+conflicts; saved inventory rows provide the generation for each conflicting saved ID. The backend checks that the
+approved set matches every overlapping saved root, including forgotten or disabled collections, both before scanning
+and inside the SQLite transaction. A mismatch or stale generation fails without mutation. Replacement requires a
+full-root scan without folder exclusions and rereads all files; it never reuses records by another library ID. The
+validated backup is created before publication, and deletion of all replaced collections plus insertion of the new
+collection are one transaction. Parent roots may replace multiple saved children; selecting a nested root deletes the
+entire saved parent catalog. Settings entries and enabled flags are unchanged, and source files remain read-only.
+Replacement is refused while another unfinished catalog job reserves a replaced ID. Optional JSON/archive export
+failure after SQLite commit remains committed under the existing export contract.
 
 Rescan modes: a **quick** rescan (default; incremental cataloging enabled) reuses a committed record when the file's
 relative path, size and UTC modification time are unchanged and the record covers the requested profile, extraction
@@ -107,8 +120,8 @@ documented in the manifest. Unavailable optional groups are reported in preview 
 
 ## Acceptance checks
 - [ ] Configured libraries have stable GUID identity; files use `(library_id, relative_path)` and repeated cataloging does not duplicate rows.
-- [ ] A changed configured root cannot publish until explicitly relinked; mismatched file evidence, overlapping
-  roots, and stale selections leave current rows and root history unchanged.
+- [ ] A changed configured root cannot publish until explicitly relinked; mismatched file evidence, unapproved
+  overlaps with saved collections, and stale selections leave current rows and root history unchanged.
 - [ ] An older extraction or removal preview cannot overwrite a newer generation, even with removal authorization.
 - [ ] Menu cataloging publishes captured records into the shared schema-v3 database with no JSON unless selected.
 - [ ] Catalog preview distinguishes estimated cache reuse and metadata rereads; Verify/Analyze estimate decode
@@ -140,6 +153,11 @@ documented in the manifest. Unavailable optional groups are reported in preview 
 - [ ] An incompatible catalog database is refused without modification.
 - [ ] Available embedded picture payload hashes round-trip through JSON into the SQLite `pictures` table.
 - [ ] Publishing into a database inside the recorded source library is rejected before creating the database.
+- [ ] Worker overlap replacement requires the exact current saved conflict IDs and generations, creates a validated backup before publication, deletes all conflicting saved collections and publishes the new collection atomically.
+- [ ] Parent replacement removes multiple saved children; nested replacement removes the complete saved parent; stale/missing/extra approvals and publication failure leave all old rows unchanged.
+- [ ] Replacement rejects folder exclusions, rereads every file, blocks unfinished jobs for replaced IDs, and leaves source hashes and configuration entries unchanged.
+- [ ] `listCatalogs` includes configured-only entries with their configured `libraryId`, generation `0`, and backend-resolved configured/saved overlap conflicts.
+- [ ] Catalog, conversion and duplicate workflows reject simultaneously selected overlapping roots with a clear error before starting work.
 - [ ] Re-cataloging in analysis profile updates the profile and both available SHA-256 projections.
 - [ ] An incomplete album record set is rejected without changing the existing database.
 - [ ] Catalog publication and mass-removal authorization are independent of whether JSON/archive exports are selected.
@@ -149,5 +167,6 @@ documented in the manifest. Unavailable optional groups are reported in preview 
 
 ## Known limitations
 - JSON directory import and JSON-directory duplicate matching are not supported; SQLite is the sole duplicate source.
-- Overlapping saved roots remain rejected until the old saved entry is explicitly deleted; forgetting or removing it
-  from Settings deliberately does not release the reservation.
+- Overlapping saved roots remain rejected by default. A worker client may explicitly confirm whole-collection
+  replacement with the exact current generations and a validated backup; forgetting or removing a collection from
+  Settings alone does not release its root reservation.

@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
   listSourceFolders: (source, parent) => ipcRenderer.invoke("sources:folders", source, parent),
+  resolveSourcePaths: (paths) => ipcRenderer.invoke("sources:resolve", paths),
+  planCatalogReplacement: (libraryIds) => ipcRenderer.invoke("catalogs:replacement-plan", libraryIds),
+  pickCatalogReplacementBackup: (name) => ipcRenderer.invoke("catalogs:replacement-backup", name),
   listCatalogCollections: (requestId, onProgress) => {
     const listener = (_event, payload) => {
       if (payload.requestId === requestId) onProgress(payload.progress);

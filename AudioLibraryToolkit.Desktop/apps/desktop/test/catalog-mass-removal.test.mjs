@@ -43,6 +43,18 @@ test("log wording without the structured code never offers authorization", () =>
   { filesToRemove: null, presentFiles: null });
 });
 
+test("a confirmed retry retains only the refused source's replacement approval", () => {
+  const replacement = { replaceCatalogs: [{ libraryId: "old", generation: 4 }], backupPath: "backup.sqlite" };
+  const retry = massRemovalRetryRequest({
+    ...submitted, inputFolderExclusions: [[], [], []],
+    inputCatalogReplacements: [null, replacement, null],
+  }, {
+    status: "failed", sourceBatch: { completed: 1 },
+    diagnostics: [{ code: "catalog-mass-removal-required", message: refusalText }],
+  });
+  assert.deepEqual(retry.request.inputCatalogReplacements, [replacement]);
+});
+
 test("resumes the refused catalog job with one-off authorization", () => {
   const refused = { status: "failed",
     diagnostics: [{ code: "catalog-mass-removal-required", message: refusalText, actions: [] }] };

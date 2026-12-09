@@ -1224,6 +1224,94 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
             throw std::runtime_error(storageError);
         }
 
+        std::map<std::string, std::uint64_t> approvedReplacements;
+        if (!library.replacementCatalogs.empty()) {
+            if (!library.excludedFolders.empty() || library.scope != "full" ||
+                library.replacementBackupPath.empty()) {
+                throw std::runtime_error(
+                    "Catalog replacement requires a full-root scan and a backup destination.");
+            }
+            for (const auto& approval : library.replacementCatalogs) {
+                if (approval.libraryUid.empty() || approval.libraryUid == library.libraryUid ||
+                    !approvedReplacements.emplace(approval.libraryUid, approval.generation).second) {
+                    throw std::runtime_error("Catalog replacement approvals contain an invalid or duplicate library ID.");
+                }
+            }
+            const bool committedReplacementReplay = !library.publicationId.empty() &&
+                CatalogDatabase::VerifyCommittedRun(
+                    absoluteDatabase, library.libraryUid, library.publicationId, library.storageKind);
+            std::vector<CatalogLibraryInfo> inventory;
+            if (!ListLibraries(absoluteDatabase, inventory, library.storageKind)) {
+                throw std::runtime_error("Cannot verify saved catalog roots before replacement.");
+            }
+            std::map<std::string, std::uint64_t> conflicts;
+            for (const auto& saved : inventory) {
+                if (saved.libraryUid == library.libraryUid) continue;
+                const auto savedRoot = fs::weakly_canonical(saved.currentRoot);
+                if (isSameOrChildPath(savedRoot, canonicalLibraryRoot) ||
+                    isSameOrChildPath(canonicalLibraryRoot, savedRoot)) {
+                    conflicts.emplace(saved.libraryUid, saved.generation);
+                }
+            }
+            if (!committedReplacementReplay && conflicts != approvedReplacements) {
+                throw std::runtime_error(
+                    "The saved catalog overlap set or generation changed after approval. Refresh inventory and confirm again.");
+            }
+
+            std::error_code backupError;
+            const auto absoluteBackup = fs::absolute(library.replacementBackupPath, backupError).lexically_normal();
+            if (backupError || absoluteBackup.filename().empty()) {
+                throw std::runtime_error("Cannot resolve catalog replacement backup destination.");
+            }
+            const auto canonicalBackup = fs::weakly_canonical(absoluteBackup, backupError);
+            if (backupError || isSameOrChildPath(canonicalBackup, canonicalDatabase) ||
+                isSameOrChildPath(canonicalDatabase, canonicalBackup) ||
+                isSameOrChildPath(canonicalBackup, canonicalLibraryRoot) ||
+                isSameOrChildPath(canonicalLibraryRoot, canonicalBackup)) {
+                throw std::runtime_error(
+                    "Catalog replacement backup must be outside the live database and source library.");
+            }
+            for (const auto& saved : inventory) {
+                const auto savedRoot = fs::weakly_canonical(saved.currentRoot);
+                if (isSameOrChildPath(canonicalBackup, savedRoot) ||
+                    isSameOrChildPath(savedRoot, canonicalBackup)) {
+                    throw std::runtime_error(
+                        "Catalog replacement backup must be outside every saved source library.");
+                }
+            }
+
+            const auto backupStatus = fs::symlink_status(absoluteBackup, backupError);
+            const bool backupMissing = backupError == std::errc::no_such_file_or_directory ||
+                (!backupError && backupStatus.type() == fs::file_type::not_found);
+            if (backupMissing) {
+                backupError.clear();
+                if (!Backup(absoluteDatabase, absoluteBackup, library.storageKind)) {
+                    throw std::runtime_error("Could not create and validate the catalog replacement backup.");
+                }
+            } else {
+                if (backupError || !fs::is_regular_file(backupStatus) ||
+                    PlatformUtils::IsLinkOrReparsePoint(absoluteBackup) ||
+                    !Validate(absoluteBackup, "auto")) {
+                    throw std::runtime_error(
+                        "The existing catalog replacement backup is unsafe or invalid.");
+                }
+                std::vector<CatalogLibraryInfo> backupInventory;
+                if (!ListLibraries(absoluteBackup, backupInventory, "auto")) {
+                    throw std::runtime_error("Cannot inspect the existing catalog replacement backup.");
+                }
+                for (const auto& [libraryUid, generation] : approvedReplacements) {
+                    const auto saved = std::ranges::find(backupInventory, libraryUid,
+                        &CatalogLibraryInfo::libraryUid);
+                    if (saved == backupInventory.end() || saved->generation != generation) {
+                        throw std::runtime_error(
+                            "The existing backup does not contain the approved saved catalog generations.");
+                    }
+                }
+            }
+        } else if (!library.replacementBackupPath.empty()) {
+            throw std::runtime_error("A catalog replacement backup path requires explicit replacement approvals.");
+        }
+
         const auto databaseParent = absoluteDatabase.parent_path();
         PlatformUtils::ScopedCurrentDirectory outputDirectory;
         if (!outputDirectory.EnterValidatedDirectory(databaseParent, canonicalLibraryRoot, true)) {
@@ -1318,6 +1406,47 @@ FROM catalog_runs r JOIN libraries l ON l.id=r.library_id WHERE r.run_id=?;
                     return true;
                 }
                 if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Checking catalog publication ID");
+            }
+
+            if (!approvedReplacements.empty()) {
+                std::map<std::string, std::uint64_t> liveConflicts;
+                auto roots = prepare(database.handle,
+                    "SELECT library_uid,current_root,generation FROM libraries;");
+                for (int step; (step = sqlite3_step(roots.handle)) != SQLITE_DONE;) {
+                    if (step != SQLITE_ROW) checkSqlite(step, database.handle, "Checking replacement catalog roots");
+                    const auto* uidText = reinterpret_cast<const char*>(sqlite3_column_text(roots.handle, 0));
+                    const auto* rootText = reinterpret_cast<const char*>(sqlite3_column_text(roots.handle, 1));
+                    if (!uidText || !rootText) throw std::runtime_error("A saved catalog has invalid root identity.");
+                    const std::string uid(uidText);
+                    if (uid == library.libraryUid) continue;
+                    const auto savedRoot = fs::weakly_canonical(CommonUtils::path_from_utf8(rootText));
+                    if (isSameOrChildPath(savedRoot, canonicalLibraryRoot) ||
+                        isSameOrChildPath(canonicalLibraryRoot, savedRoot)) {
+                        liveConflicts.emplace(uid, static_cast<std::uint64_t>(
+                            sqlite3_column_int64(roots.handle, 2)));
+                    }
+                }
+                if (liveConflicts != approvedReplacements) {
+                    throw std::runtime_error(
+                        "The saved catalog overlap set or generation changed before publication; no catalogs were changed.");
+                }
+                auto remove = prepare(database.handle,
+                    "DELETE FROM libraries WHERE library_uid=? AND generation=?;");
+                for (const auto& [libraryUid, generation] : approvedReplacements) {
+                    bindText(database.handle, remove.handle, 1, libraryUid);
+                    checkSqlite(sqlite3_bind_int64(remove.handle, 2,
+                        static_cast<sqlite3_int64>(generation)), database.handle,
+                        "Binding approved replacement generation");
+                    stepDone(database.handle, remove.handle, "Replacing approved saved catalog");
+                    if (sqlite3_changes(database.handle) != 1) {
+                        throw std::runtime_error(
+                            "A saved catalog changed before replacement; no catalogs were changed.");
+                    }
+                    checkSqlite(sqlite3_reset(remove.handle), database.handle,
+                        "Resetting replacement catalog deletion");
+                    checkSqlite(sqlite3_clear_bindings(remove.handle), database.handle,
+                        "Clearing replacement catalog deletion");
+                }
             }
             const auto libraryId = getLibraryId(database.handle, library, libraryRootUtf8, startedUtc);
             const auto reconciliation = measureRemovals(database.handle, libraryId, inputFilePaths,
@@ -1661,6 +1790,9 @@ void validateCatalogContract(sqlite3* db)
     Database expected;
     checkSqlite(sqlite3_open(":memory:", &expected.handle), expected.handle, "Opening reference catalog");
     createSchema(expected.handle);
+    if (pragmaInteger(db, "PRAGMA user_version;") == 4) {
+        upgradeScopedRuns(expected.handle);
+    }
     const auto rows = [](sqlite3* handle, const char* sql) {
         auto query = prepare(handle, sql);
         std::set<std::vector<std::string>> result;

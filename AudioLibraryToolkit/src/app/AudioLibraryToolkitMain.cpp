@@ -2515,6 +2515,17 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
         conversions.push_back({ source, target, canonicalSource, canonicalTarget });
     }
     for (std::size_t i = 0; i < conversions.size(); ++i) {
+        for (std::size_t j = i + 1; j < conversions.size(); ++j) {
+            if (isSameOrChildPath(conversions[i].canonicalSource, conversions[j].canonicalSource) ||
+                isSameOrChildPath(conversions[j].canonicalSource, conversions[i].canonicalSource)) {
+                spdlog::error("Selected conversion source libraries overlap: '{}' and '{}'. "
+                    "Select non-overlapping roots; no conversion was started.",
+                    pathToUtf8(conversions[i].source), pathToUtf8(conversions[j].source));
+                return 1;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < conversions.size(); ++i) {
         for (std::size_t j = 0; j < conversions.size(); ++j) {
             if (isSameOrChildPath(conversions[i].canonicalTarget, conversions[j].canonicalSource) ||
                 isSameOrChildPath(conversions[j].canonicalSource, conversions[i].canonicalTarget) ||
@@ -5153,6 +5164,11 @@ static int runCatalog(const CommandLineOptions& request,
     ManualOperationSummary* summary = nullptr)
 {
     const auto settings = AppSettingsJson::AppSetting();
+    const bool replacingCatalogs = !request.replacementCatalogs.empty();
+    if (replacingCatalogs && !request.excludedFolders.empty()) {
+        spdlog::error("Catalog replacement requires a full-root scan without folder exclusions.");
+        return 1;
+    }
     const auto selectors = request.catalogLibraries.empty()
         ? std::vector<std::string>{request.inputPath} : request.catalogLibraries;
     const auto overlaps = [](const fs::path& a, const fs::path& b) {
@@ -5272,6 +5288,20 @@ static int runCatalog(const CommandLineOptions& request,
     }
     std::vector<CatalogLibraryInfo> committed;
     if (!CatalogDatabase::ListLibraries(db, committed, settings->CatalogStorageKind)) return 1;
+    std::map<std::string, std::uint64_t> approvedReplacements;
+    for (const auto& approval : request.replacementCatalogs) {
+        if (approval.libraryUid.empty() || !approvedReplacements.emplace(
+                approval.libraryUid, approval.generation).second) {
+            spdlog::error("Catalog replacement approvals contain an empty or duplicate library ID.");
+            return 1;
+        }
+    }
+    const bool committedReplacementReplay = replacingCatalogs && !plans.empty() &&
+        std::ranges::all_of(plans, [&](const auto& plan) {
+            return CatalogDatabase::VerifyCommittedRun(
+                db, plan.library.libraryId, plan.job.id, settings->CatalogStorageKind);
+        });
+    std::map<std::string, std::uint64_t> observedConflicts;
     for (const auto& entry : committed) {
         const auto plan = std::ranges::find_if(plans, [&](const auto& candidate) {
             return candidate.library.libraryId == entry.libraryUid;
@@ -5289,6 +5319,8 @@ static int runCatalog(const CommandLineOptions& request,
                 overlaps(candidate.sourceKey, entry.currentRoot);
         });
         if (conflictingPlan != plans.end()) {
+            observedConflicts.emplace(entry.libraryUid, entry.generation);
+            if (replacingCatalogs) continue;
             const auto configured = std::ranges::find(settings->MediaDirectoryList, entry.libraryUid,
                 &MediaDirectoryElement::libraryId);
             const auto configurationState = configured == settings->MediaDirectoryList.end()
@@ -5313,8 +5345,78 @@ static int runCatalog(const CommandLineOptions& request,
             return 1;
         }
     }
+    if (!committedReplacementReplay && observedConflicts != approvedReplacements) {
+        spdlog::error(replacingCatalogs
+            ? "The saved catalog overlap set or generation differs from the explicit approval. Refresh inventory and confirm again."
+            : "The selected source overlaps a saved catalog; explicit replacement approval is required.");
+        return 1;
+    }
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+        for (std::size_t j = i + 1; j < plans.size(); ++j) {
+            if (overlaps(plans[i].sourceKey, plans[j].sourceKey)) {
+                spdlog::error("Selected catalog roots overlap: '{}' and '{}'. "
+                    "Select non-overlapping sources before scanning.",
+                    pathToUtf8(plans[i].source), pathToUtf8(plans[j].source));
+                return 1;
+            }
+        }
+    }
+    const auto hasUnfinishedReplacementJob = [&](const std::string& libraryUid) {
+        const auto reservation = sha256Text(normalizedCatalogPath(dbKey) + '\n' + libraryUid);
+        if (!reservation) return true;
+        const auto jobs = Jobs::ListRecords();
+        return std::ranges::any_of(jobs, [&](const Jobs::JobRecord& job) {
+            return job.catalogReservation == *reservation &&
+                (job.status == "running" || job.status == "paused" || job.status == "interrupted" ||
+                    job.status == "failed" || job.status == "failed-items" || job.status == "stale");
+        });
+    };
+    if (replacingCatalogs) {
+        for (const auto& [libraryUid, generation] : approvedReplacements) {
+            (void)generation;
+            if (hasUnfinishedReplacementJob(libraryUid)) {
+                spdlog::error("Cannot replace saved catalog '{}': another catalog job is unfinished. "
+                    "Resume or dismiss that job first.", libraryUid);
+                return 1;
+            }
+        }
+
+        const auto backup = absoluteDisplayPath(pathFromUtf8(request.catalogReplacementBackupPath));
+        if (request.catalogReplacementBackupPath.empty()) {
+            spdlog::error("Catalog replacement requires backupPath.");
+            return 1;
+        }
+        const auto backupKey = fs::weakly_canonical(backup);
+        const auto overlapsDatabase = overlaps(backupKey, dbKey);
+        const auto overlapsAnySource = [&](const fs::path& root) { return overlaps(backupKey, root); };
+        if (overlapsDatabase || std::ranges::any_of(plans, [&](const Plan& plan) {
+                return overlapsAnySource(plan.sourceKey);
+            }) || std::ranges::any_of(committed, [&](const CatalogLibraryInfo& entry) {
+                return overlapsAnySource(fs::weakly_canonical(entry.currentRoot));
+            }) || std::ranges::any_of(settings->MediaDirectoryList, [&](const auto& entry) {
+                return !entry.mediaPath.empty() &&
+                    overlapsAnySource(fs::weakly_canonical(pathFromUtf8(entry.mediaPath)));
+            })) {
+            spdlog::error("Catalog replacement backup must be outside the live database and all source roots.");
+            return 1;
+        }
+        std::error_code backupError;
+        const auto backupStatus = fs::symlink_status(backup, backupError);
+        const bool backupExists = !backupError && backupStatus.type() != fs::file_type::not_found;
+        if ((backupError && backupError != std::errc::no_such_file_or_directory) ||
+            (backupExists && (!request.catalogJob.resume ||
+                !fs::is_regular_file(backupStatus) || PlatformUtils::IsLinkOrReparsePoint(backup)))) {
+            spdlog::error("Catalog replacement backup must be a new file (or the validated backup of this resumed job).");
+            return 1;
+        }
+    }
     auto single = request;
     single.catalogLibraries.clear();
+    single.fullRescan = request.fullRescan || replacingCatalogs;
+    if (replacingCatalogs) {
+        single.catalogReplacementBackupPath = pathToUtf8(
+            absoluteDisplayPath(pathFromUtf8(request.catalogReplacementBackupPath)));
+    }
     single.scanTier = request.scanTierSpecified ? request.scanTier : "catalog";
     single.scanTierSpecified = true;
     CatalogExtractionSelection extractionSelection;
@@ -5347,7 +5449,7 @@ static int runCatalog(const CommandLineOptions& request,
                 return discoveryFailure(plan.source, error.what());
             }
             std::map<std::string, MediaRecord> cachedRecords;
-            const bool incrementalPreview = settings->Incremental && !request.fullRescan;
+            const bool incrementalPreview = !replacingCatalogs && settings->Incremental && !request.fullRescan;
             if (incrementalPreview && !CatalogDatabase::ReadExtractionCache(db,
                     { plan.library.libraryId, plan.displayName, plan.source, extractionSelection.Profile(),
                         "full", settings->CatalogStorageKind, catalogExtractionFingerprint(*settings),
@@ -5464,12 +5566,17 @@ static int runCatalog(const CommandLineOptions& request,
         const auto& library = plan.library;
         const auto key = pathFromUtf8(*library.mediaName);
         const auto archives = out / "catalog-archives" / key;
-        const CatalogLibraryOptions catalog{
+        CatalogLibraryOptions catalog{
             library.libraryId, plan.displayName, plan.source, extractionSelection.Profile(),
             request.excludedFolders.empty() ? "full" : "partial",
             settings->CatalogStorageKind, catalogExtractionFingerprint(*settings),
             request.catalogBaseGeneration.value_or(plan.generation), plan.job.id, request.excludedFolders
         };
+        catalog.replacementCatalogs = request.replacementCatalogs;
+        if (replacingCatalogs) {
+            catalog.replacementBackupPath =
+                absoluteDisplayPath(pathFromUtf8(request.catalogReplacementBackupPath));
+        }
         CatalogScanPublication publication;
         publication.reportRoot = out / "catalog-reports" / key;
         publication.excludedFolders = request.excludedFolders;
@@ -5485,6 +5592,15 @@ static int runCatalog(const CommandLineOptions& request,
         auto approval = MenuConfirmation::Run;
         publication.canceled = [&] { return approval != MenuConfirmation::Run; };
         publication.commit = [&](const auto& albums) {
+            if (replacingCatalogs) {
+                for (const auto& approval : request.replacementCatalogs) {
+                    if (hasUnfinishedReplacementJob(approval.libraryUid)) {
+                        spdlog::error("Cannot replace saved catalog '{}': another catalog job became unfinished.",
+                            approval.libraryUid);
+                        return false;
+                    }
+                }
+            }
             bool allowMassRemoval = request.allowMassRemoval;
             if (summary || request.interactiveCatalogResume) {
                 CatalogRemovalPreview preview;
@@ -5508,7 +5624,7 @@ static int runCatalog(const CommandLineOptions& request,
                     spdlog::info("SQLite catalog committed for '{}' at '{}'.", plan.displayName, pathToUtf8(db));
                     if (!imported.replayed) {
                         RunLogging::CatalogRescanSummary counts{ plan.library.libraryId,
-                            request.fullRescan ? "deep" : "quick" };
+                            single.fullRescan ? "deep" : "quick" };
                         for (const auto& album : albums) {
                             for (const auto& track : album.trackList) {
                                 ++(track.catalogRecordReused ? counts.reusedTracks : counts.readTracks);
@@ -5516,7 +5632,7 @@ static int runCatalog(const CommandLineOptions& request,
                         }
                         counts.removedFiles = imported.filesRemoved;
                         spdlog::info("{} rescan of '{}': {} unchanged file(s) reused, {} file(s) read, "
-                            "{} missing file(s) marked removed.", request.fullRescan ? "Deep" : "Quick",
+                            "{} missing file(s) marked removed.", single.fullRescan ? "Deep" : "Quick",
                             plan.displayName, counts.reusedTracks, counts.readTracks, counts.removedFiles);
                         RunLogging::EmitCatalogSummary(std::move(counts));
                     }
@@ -5538,7 +5654,7 @@ static int runCatalog(const CommandLineOptions& request,
             };
         }
         std::vector<DirectoryContentEntryList> albums(1);
-        const auto status = ScanFolderAndCreateJSON({library}, true, out, MetadataSidecarFormat::None, false, nullptr, request.fullRescan,
+        const auto status = ScanFolderAndCreateJSON({library}, true, out, MetadataSidecarFormat::None, false, nullptr, single.fullRescan,
             [&](const auto&) { return plan.job; }, &albums, &publication, summary ? &plan.discovery : nullptr);
         if (summary) {
             if (published) {
@@ -5707,7 +5823,7 @@ int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
             const auto otherPath = pathFromUtf8(other.mediaPath);
             if (!pathsOverlap(library.currentRoot, otherPath)) continue;
             entry.conflicts.push_back({ other.libraryId, other.outputName(),
-                absoluteDisplayPath(otherPath), other.isActive });
+                fs::weakly_canonical(otherPath), other.isActive });
         }
         for (const auto& other : libraries) {
             if (other.libraryUid == library.libraryUid ||
@@ -5730,8 +5846,18 @@ int ApplicationServiceOperations::ListSharedCatalogs(std::ostream& output)
         entry.status = "not-scanned";
         entry.reason = "No complete catalog run has been committed.";
         entry.configuredState = library.isActive ? "enabled" : "disabled";
+        for (const auto& other : settings->MediaDirectoryList) {
+            if (other.libraryId == library.libraryId || other.mediaPath.empty()) continue;
+            const auto otherPath = pathFromUtf8(other.mediaPath);
+            if (!pathsOverlap(entry.sourcePath, otherPath)) continue;
+            entry.conflicts.push_back({ other.libraryId, other.outputName(),
+                fs::weakly_canonical(otherPath), other.isActive });
+        }
         for (const auto& other : libraries) {
-            if (!pathsOverlap(entry.sourcePath, other.currentRoot)) continue;
+            if (other.libraryUid == library.libraryId ||
+                std::ranges::any_of(entry.conflicts, [&](const auto& conflict) {
+                    return conflict.libraryUid == other.libraryUid;
+                }) || !pathsOverlap(entry.sourcePath, other.currentRoot)) continue;
             entry.conflicts.push_back({ other.libraryUid, other.name, other.currentRoot, false });
         }
         writeCatalogInventoryRecord(output, entry);
@@ -6815,7 +6941,10 @@ int ApplicationServiceOperations::FindCatalogDuplicates(const CommandLineOptions
     DuplicateReview::Options review{outputRoot, {}};
     std::set<std::string> seen;
     for (const auto& uid : options.duplicateLibraryIds) {
-        if (!seen.insert(uid).second) continue;
+        if (!seen.insert(uid).second) {
+            spdlog::error("Catalog library ID '{}' was selected more than once.", uid);
+            return 1;
+        }
         const auto entry = std::ranges::find(inventory, uid, &CatalogLibraryInfo::libraryUid);
         if (entry == inventory.end() || entry->lifecycleState != "active" ||
             entry->latestRunId.empty()) {
@@ -6835,6 +6964,19 @@ int ApplicationServiceOperations::FindCatalogDuplicates(const CommandLineOptions
         }
         review.libraryRoots.push_back(entry->currentRoot);
         selected.push_back(*entry);
+    }
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        for (std::size_t j = i + 1; j < selected.size(); ++j) {
+            std::error_code leftError, rightError;
+            const auto left = fs::weakly_canonical(selected[i].currentRoot, leftError);
+            const auto right = fs::weakly_canonical(selected[j].currentRoot, rightError);
+            if (leftError || rightError ||
+                isSameOrChildPath(left, right) || isSameOrChildPath(right, left)) {
+                spdlog::error("Selected catalog roots overlap or cannot be resolved: '{}' and '{}'. "
+                    "Select non-overlapping collections.", selected[i].libraryUid, selected[j].libraryUid);
+                return 1;
+            }
+        }
     }
     const auto report = options.reportPath.empty() ? fs::path{} : absoluteDisplayPath(pathFromUtf8(options.reportPath));
     const auto quarantine = options.duplicateQuarantinePaths.empty() ? fs::path{} :
@@ -6888,6 +7030,19 @@ int ApplicationServiceOperations::FindCatalogTrackDuplicates(const CommandLineOp
             return 1;
         }
         selected.push_back(*library);
+    }
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        for (std::size_t j = i + 1; j < selected.size(); ++j) {
+            std::error_code leftError, rightError;
+            const auto left = fs::weakly_canonical(selected[i].currentRoot, leftError);
+            const auto right = fs::weakly_canonical(selected[j].currentRoot, rightError);
+            if (leftError || rightError ||
+                isSameOrChildPath(left, right) || isSameOrChildPath(right, left)) {
+                spdlog::error("Selected catalog roots overlap or cannot be resolved: '{}' and '{}'. "
+                    "Select non-overlapping collections.", selected[i].libraryUid, selected[j].libraryUid);
+                return 1;
+            }
+        }
     }
 
     std::error_code ec;
@@ -7848,22 +8003,24 @@ int RunLegacyMenu()
                 }
                 selectedSnapshots.push_back(*snapshot);
             }
+            for (std::size_t i = 0; i < selectedSnapshots.size(); ++i) {
+                for (std::size_t j = i + 1; j < selectedSnapshots.size(); ++j) {
+                    std::error_code leftError, rightError;
+                    const auto left = fs::weakly_canonical(selectedSnapshots[i].currentRoot, leftError);
+                    const auto right = fs::weakly_canonical(selectedSnapshots[j].currentRoot, rightError);
+                    if (leftError || rightError ||
+                        isSameOrChildPath(left, right) || isSameOrChildPath(right, left)) {
+                        spdlog::error("Selected catalog roots overlap or cannot be resolved: '{}' and '{}'. "
+                            "Select non-overlapping collections.",
+                            selectedSnapshots[i].libraryUid, selectedSnapshots[j].libraryUid);
+                        return 1;
+                    }
+                }
+            }
             DirectoryContentEntryList catalogAlbums;
             if (!CatalogDatabase::ReadAlbums(databasePath, libraryUids, catalogAlbums,
                     appSettingPtr->CatalogStorageKind, selectedSnapshots)) {
                 return 1;
-            }
-            for (std::size_t i = 0; i < review.libraryRoots.size(); ++i) {
-                for (std::size_t j = i + 1; j < review.libraryRoots.size(); ++j) {
-                    std::error_code ec1, ec2;
-                    const auto left = fs::weakly_canonical(review.libraryRoots[i], ec1);
-                    const auto right = fs::weakly_canonical(review.libraryRoots[j], ec2);
-                    if (!ec1 && !ec2 && (DuplicateReview::IsSameOrChildPath(left, right) ||
-                            DuplicateReview::IsSameOrChildPath(right, left))) {
-                        spdlog::warn("Selected libraries overlap: '{}' and '{}'; albums loaded twice are compared once.",
-                            pathToUtf8(review.libraryRoots[i]), pathToUtf8(review.libraryRoots[j]));
-                    }
-                }
             }
             std::cout << "\nOperation preview: find duplicate albums\n  Selected collections: ";
             for (std::size_t i = 0; i < selected.size(); ++i) {

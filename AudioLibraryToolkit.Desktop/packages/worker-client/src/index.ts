@@ -45,6 +45,7 @@ export const CATALOG_EXPORT_OPTIONS_FEATURE = "catalog.export-options.v1";
 export const REPAIR_CATALOG_FINDINGS_FEATURE = "repair.catalog-findings.v1";
 export const RESUME_MASS_REMOVAL_FEATURE = "jobs.resume-mass-removal.v1";
 export const CATALOG_RESCAN_SUMMARY_FEATURE = "catalog.rescan-summary.v1";
+export const CATALOG_REPLACE_FEATURE = "catalog.replace.v1";
 /** Workers advertising this feature support the unfinished-work operations. */
 export const JOBS_FEATURE = "jobs.resume.v1";
 /** Workers advertising this feature support the database inspection and maintenance operations. */
@@ -350,6 +351,8 @@ export interface WorkerOperationParameters {
   libraryId?: string;
   generation?: string;
   backupPath?: string;
+  /** catalog only: replace exactly these overlapping saved collections after backup. */
+  replaceCatalogs?: { libraryId: string; generation: number }[];
   /** relocateCatalog: the collection's new source folder. */
   newRoot?: string;
   /** restoreDatabase: the backup file to restore; `backupPath` receives a safety copy first. */
@@ -786,6 +789,11 @@ export class WorkerClient {
               );
             }
             const groupOverrides = request.operation === "catalog" ? request.parameters.groupOverrides : undefined;
+            if (request.parameters.replaceCatalogs !== undefined &&
+                !(event.features ?? []).includes(CATALOG_REPLACE_FEATURE)) {
+              throw new WorkerClientError(
+                `Backend does not advertise support for feature "${CATALOG_REPLACE_FEATURE}".`, stderr);
+            }
             if ((request.parameters.excludedFolders?.length ||
                 Object.keys(request.parameters.catalogExcludedFolders ?? {}).length) &&
                 !(event.features ?? []).includes("source.folder-scope.v1")) {

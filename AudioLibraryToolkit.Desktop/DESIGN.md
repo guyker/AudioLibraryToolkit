@@ -111,12 +111,23 @@ Convert audio and Build a catalog show configured libraries as **Libraries to pr
 by path on one line (long paths ellipsize with full text on hover). Initial checks follow saved enabled states.
 Checkbox changes are private to the session, survive navigation and do not write configuration; even a library
 disabled in Settings can be checked temporarily. Missing paths cannot be selected, and removed paths never run.
-Repeated and overlapping paths have independent per-entry choices. Selecting multiple entries with the same source
-root warns about repeated work/existing-output conflicts; selecting parent/child roots warns that their files may be
-processed twice and that catalog publication refuses overlapping roots. Windows root comparison normalizes case,
-separator, trailing-separator and extended-path-prefix variants. Warnings update with the session-only selection,
-appear inline and in execution confirmation, and do not block, uncheck or deduplicate entries. Background album
-estimates can still be shared for the same path.
+Source roots are resolved in the main process before selection is enabled. Same-root and parent/child collections
+cannot be selected together, regardless of folder exclusions. On initial load or a changed source list, every member
+of each overlapping group starts unchecked with an explanation; Settings is unchanged. Subsequent conflicting
+checks are refused with both collection names and the shared folder. Windows root comparison normalizes case,
+separator, trailing-separator and extended-path-prefix variants; filesystem resolution also accounts for directory
+links and aliases supported by the host. Unavailable sources cannot be selected. Main-process batch preflight
+resolves and checks all submitted roots again before any worker starts.
+Catalog building separately inspects current saved collections, including forgotten or disabled ones. A conflicting
+saved root does not prevent selection: Build catalog offers explicit whole-collection replacement, listing affected
+names, roots, albums and tracks. It warns that all old data/history, including paths outside a nested new root, will
+be removed. Every replacing source requires a separate new backup destination and `catalog.replace.v1`; the worker
+receives exactly the confirmed IDs/generations and validates/creates the backup. Replacement requires all folders
+included and rereads files rather than transferring cached rows. A saved collection cannot be replaced by two sources
+in the same batch. Each source commits independently; cancellation/failure before its commit retains its previous
+catalogs, while optional export failures after commit do not undo replacement. Ordinary Quick/Deep rescans are
+unchanged. Deselecting sources never deletes data; conversion, repair and read-only catalog operations never transfer
+database ownership. Saved-catalog pickers also refuse overlapping selected roots.
 Folder exclusions persist in a separate versioned `folder-scopes.json` file under Electron's user-data directory,
 never in backend configuration. The store is loaded before operation actions are enabled and is exposed only through
 narrow preload methods. Each scope is keyed by backend-config path, operation, stable library/collection identity and

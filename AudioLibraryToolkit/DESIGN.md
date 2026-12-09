@@ -268,8 +268,9 @@ and actionable preservation warnings and errors remain visible.
    Progress is reported per library: `Conversion discovery` (entries visited and convertible audio found; total
    unknown, with a coarse layout estimate and ETA when available) and `Conversion planning` (destinations checked
    out of the known total, with ETA); an early planning failure logs the phase as `[stopped]`.
-2. **Preview** (menu only) – `ConvertConfiguredLibraries` plans *all* active libraries, checks cross-library overlap,
-   prints `ShowConversionPreview`, and requires `RUN` (`ConfirmPreview`). Duplicate destinations or existing targets
+2. **Preview** (menu only) – `ConvertConfiguredLibraries` plans *all* active libraries, rejects selected source roots
+   that overlap, checks cross-library source/output and output/output overlap, prints `ShowConversionPreview`, and
+   requires `RUN` (`ConfirmPreview`). Duplicate destinations or existing targets
    without overwrite block the whole run; `FolderConvert::ReportDestinationConflicts` provides the same
    concise diagnostics for the menu and CLI without starting conversion or changing existing outputs.
 3. **Execute** – for a plan with audio conversions, `FolderConvert::ExecuteConversion` resolves and preflights the
@@ -647,7 +648,9 @@ Worker `duplicates` accepts one or more committed `libraryIds`; optional JSON ex
 Inventory does not delete export folders.
 
 `ProcessCatalogDuplicateAlbums`: consume records read from one consistent SQLite snapshot, reassemble fragments,
-then call `DuplicateMatcher::FindDuplicates` (pure in-memory; no I/O or settings lookup). Per-album track
+then call `DuplicateMatcher::FindDuplicates` (pure in-memory; no I/O or settings lookup). CLI, worker and menu
+preflight rejects any selected overlapping library roots before reading the snapshots; it never silently drops
+records from an overlap. The in-memory matcher retains alias handling for direct callers. Per-album track
 pairing uses a deterministic augmenting-path bipartite matcher: it maximizes matched-track cardinality before
 searching alternatives in preference order (MD5, unique track number, unique title, closer compatible durations).
 Albums whose
@@ -714,7 +717,8 @@ without extra signal analysis; its `scan` is null. It is comparison-only, not ad
 or source-write authorization. Consumers may align nested tracks by relative path only when labelled as such, never as
 matcher evidence. Console-only runs do not perform this extra recursive inspection.
 Stopped/failed reports may contain details only for albums already probed. Older reports omit the optional field.
-Menu option 3 warns about overlapping active libraries, opens only the current group's folders and calls
+Menu option 3 rejects overlapping selected libraries before reading their catalog rows, then opens only the current
+group's folders and calls
 `DuplicateReview::ReviewGroup` after the group's pairs: Enter/`CONTINUE` advances, `STOP` or EOF ends review, and an
 album number selects that whole album folder for quarantine while more than one album remains. The group displays
 its direct-match edges; a proposed selection is rejected if the remaining induced graph would disconnect. The preview
@@ -781,7 +785,21 @@ A normal publication cannot change the root of a registered ID. After changing t
 confirm `RELINK` in Manage catalogs. Relink rejects overlapping roots and verifies current relative paths, sizes,
 full-precision modification times, and available file SHA-256 values. It updates the root, root history, album paths
 and generation in one transaction without rewriting file identities or touching audio.
-Publication also rejects registering an overlapping root under another ID. Menu and `catalog` publication compare
+Publication rejects registering an overlapping root under another ID unless the worker `catalog` request explicitly
+uses feature `catalog.replace.v1`. `listCatalogs` includes configured-only rows with their configured `libraryId`,
+generation `0`, and backend-resolved conflicts, so clients can identify saved overlap IDs and generations before
+asking for approval. `replaceCatalogs` must exactly name every overlapping saved collection and its current generation;
+the backend rechecks the full conflict set and generations in the publication transaction. It requires a validated
+pre-publication backup outside every source root and the live database, a full-root scan with no folder exclusions,
+and rereads every file rather than reusing records from replaced IDs. Approved saved collections are deleted in the
+same transaction that publishes the new collection, so any publication failure restores all old rows. Their Settings
+entries and enabled flags are not changed. Parent scans can replace multiple child collections; a nested scan replaces
+the entire saved parent collection, including rows outside the new nested root. Selected roots still cannot overlap
+one another; replacing any overlapping saved collection still requires explicit approval. A
+replacement job persists its approval set and backup path; another unfinished catalog job for any replaced ID blocks
+the operation. Optional JSON/archive exports still run after SQLite publication, so their failure does not undo a
+committed replacement.
+Menu and `catalog` publication compare
 the generation observed before extraction with the live generation inside the write transaction; a changed catalog
 requires a new run. A `catalog` job persists its original baseline and uses its job ID as the SQLite run ID:
 replaying the same committed run does not republish rows or increment the generation. A newer generation

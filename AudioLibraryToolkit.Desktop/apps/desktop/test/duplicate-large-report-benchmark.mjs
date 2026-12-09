@@ -38,6 +38,7 @@ function installBridge(profiles) {
   window.audioLibrary = {
     getSettings: async () => ({ backendPath: "", configPath: "", libraryPath: "", outputDirectory: "out" }),
     getFolderScopes: async () => ({ version: 1, scopes: {} }),
+    resolveSourcePaths: async (paths) => paths.map((path) => ({ path, resolvedPath: path })),
     saveFolderScope: async () => ({ version: 1, scopes: {} }),
     getDuplicateSelectionProfiles: async () => profiles,
     getOperationPaths: async () => ({ catalogDirectory: "catalog", reportPath: "out/report.json" }),

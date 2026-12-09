@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "catalog/CatalogDatabase.h"
 #include "ConversionOptions.h"
 #include "RepairCategoryOptions.h"
 
@@ -55,6 +56,7 @@ struct CommandLineOptions
     std::string catalogMaintenanceLibraryId;
     std::string catalogMaintenanceGeneration;
     std::string catalogBackupPath;
+    std::string catalogReplacementBackupPath;
     // Worker-only database maintenance: info, check, backup, statistics, missingFiles, optimize,
     // relocate, prune or restore.
     std::string databaseCommand;
@@ -62,6 +64,7 @@ struct CommandLineOptions
     std::string databaseRestorePath;
     std::vector<std::string> databaseLibraryIds;
     std::vector<std::string> catalogLibraries;
+    std::vector<CatalogReplacementApproval> replacementCatalogs;
     std::set<std::string> repairRules;
     std::string repairCatalogLibraryId;
     std::vector<std::string> repairCatalogFindingCodes;

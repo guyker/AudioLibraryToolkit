@@ -1,4 +1,5 @@
 import path from "node:path";
+import { findSourcePathConflicts } from "./source-paths.mjs";
 
 export function sourceBatchPaths(request) {
   const hasPaths = request.inputPaths !== undefined;
@@ -20,6 +21,27 @@ export function sourceBatchPaths(request) {
       exclusions.some((folders) => !Array.isArray(folders) || folders.some((folder) => typeof folder !== "string")))) {
     throw new TypeError("Source batches require one folder exclusion list per source.");
   }
+  const replacements = request.inputCatalogReplacements;
+  if (request.parameters?.replaceCatalogs !== undefined)
+    throw new TypeError("Source batches require replacement approval per source, not shared approvals.");
+  if (replacements !== undefined && (request.operation !== "catalog" || !hasLibraryIds ||
+      !Array.isArray(replacements) || replacements.length !== inputs.length ||
+      replacements.some((entry) => entry !== null && (
+        typeof entry !== "object" || !Array.isArray(entry.replaceCatalogs) || !entry.replaceCatalogs.length ||
+        typeof entry.backupPath !== "string" || !path.isAbsolute(entry.backupPath) ||
+        entry.replaceCatalogs.some((catalog) => !catalog || typeof catalog.libraryId !== "string" ||
+          !catalog.libraryId.trim() || !Number.isSafeInteger(catalog.generation) || catalog.generation < 0))))) {
+    throw new TypeError("Catalog replacement requires exact saved collection IDs, generations and a backup per source.");
+  }
+  if (replacements && replacements.some((entry, index) => entry && exclusions?.[index]?.length))
+    throw new TypeError("Include all folders before replacing saved collections.");
+  if (replacements && new Set(replacements.flatMap((entry) => entry?.replaceCatalogs.map((catalog) =>
+    catalog.libraryId) ?? [])).size !== replacements.reduce((count, entry) =>
+    count + (entry?.replaceCatalogs.length ?? 0), 0))
+    throw new TypeError("A saved collection cannot be replaced by multiple sources in one batch.");
+  if (replacements && findSourcePathConflicts(replacements.flatMap((entry) =>
+    entry ? [{ path: entry.backupPath }] : [])).length)
+    throw new TypeError("Choose a separate backup file for each replacing collection.");
   return [...inputs];
 }
 
@@ -43,6 +65,7 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
         mode: request.mode,
         parameters: {
           ...request.parameters,
+          ...(request.inputCatalogReplacements?.[index] ?? {}),
           inputPath,
           ...(request.inputFolderExclusions?.[index]?.length
             ? { excludedFolders: request.inputFolderExclusions[index] } : {}),

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WorkerClient } from "@audio-library/worker-client";
+import { WorkerClient, parseCatalogInventory, parseDatabaseRecords } from "@audio-library/worker-client";
 
 const [executable, ffmpeg] = process.argv.slice(2);
 assert.ok(executable && ffmpeg, "Usage: node pause-resume-ui-integration.mjs <toolkit> <ffmpeg>");
@@ -76,6 +76,15 @@ async function runIntegration() {
     console.log("Loaded actual Electron main process");
     await loaded;
     console.log("Loaded actual Desktop renderer");
+    const resolvedSources = await window.webContents.executeJavaScript(
+      `window.audioLibrary.resolveSourcePaths(${JSON.stringify([inputPath])})`);
+    assert.equal(resolvedSources.length, 1);
+    assert.equal(resolvedSources[0].error, undefined);
+    assert.ok(resolvedSources[0].resolvedPath);
+    const replacementPlan = await window.webContents.executeJavaScript(
+      `window.audioLibrary.planCatalogReplacement(["6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5"])`);
+    assert.equal(replacementPlan.sources.length, 1);
+    assert.deepEqual(replacementPlan.sources[0].collections, []);
     const folderScopeKey = JSON.stringify([
       configPath, "convert", "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5", inputPath,
     ]);
@@ -215,6 +224,66 @@ async function runIntegration() {
     }
     assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), configuration,
       "Desktop pause policy must not rewrite backend configuration");
+    const newLibraryId = "a61c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5";
+    const replacementConfiguration = structuredClone(configuration);
+    replacementConfiguration.Library.MediaDirectoryList.push({
+      LibraryId: newLibraryId, mediaPath: path.join(inputPath, "album-0"), mediaName: "Nested replacement", isActive: false,
+    });
+    await writeFile(configPath, JSON.stringify(replacementConfiguration));
+    const conflictingIds = [configuration.Library.MediaDirectoryList[0].LibraryId, newLibraryId];
+    await assert.rejects(window.webContents.executeJavaScript(
+      `window.audioLibrary.planCatalogReplacement(${JSON.stringify(conflictingIds)})`), /overlap/);
+    await assert.rejects(window.webContents.executeJavaScript(
+      `window.audioLibrary.startOperation(${JSON.stringify({
+        requestId: "overlap-refusal", operation: "catalog", mode: "run", parameters: {},
+        inputLibraryIds: conflictingIds,
+      })})`), /overlap/);
+    const plannedReplacement = await window.webContents.executeJavaScript(
+      `window.audioLibrary.planCatalogReplacement([${JSON.stringify(newLibraryId)}])`);
+    assert.equal(plannedReplacement.supported, true);
+    assert.equal(plannedReplacement.sources[0].collections.length, 1);
+    const saved = plannedReplacement.sources[0].collections[0];
+    assert.equal(saved.libraryId, configuration.Library.MediaDirectoryList[0].LibraryId);
+    assert.equal(saved.trackCount, 20);
+    const replacementBackup = path.join(root, "before-replacement.sqlite");
+    const replacementRequest = {
+      requestId: "replacement-ipc", operation: "catalog", mode: "run", parameters: { profile: "standard" },
+      inputLibraryIds: [newLibraryId], inputCatalogReplacements: [{
+        replaceCatalogs: [{ libraryId: saved.libraryId, generation: saved.generation }], backupPath: replacementBackup,
+      }],
+    };
+    const replaced = await window.webContents.executeJavaScript(`(async () => {
+      const request = ${JSON.stringify(replacementRequest)};
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { cleanup(); reject(Error("Replacement IPC timed out")); }, 45000);
+        const offResult = window.audioLibrary.onOperationResult((result) => {
+          if (result.requestId === request.requestId) { cleanup(); resolve(result); }
+        });
+        const offError = window.audioLibrary.onOperationError((error) => {
+          if (error.requestId === request.requestId) { cleanup(); reject(Error(error.message)); }
+        });
+        function cleanup() { clearTimeout(timer); offResult(); offError(); }
+        window.audioLibrary.startOperation(request).catch((error) => { cleanup(); reject(error); });
+      });
+    })()`);
+    assert.equal(replaced.status, "succeeded", replaced.stderr);
+    assert.equal((await readFile(replacementBackup)).subarray(0, 15).toString(), "SQLite format 3");
+    const inventory = await new WorkerClient(executable).run({ operation: "listCatalogs", parameters: { configPath } });
+    assert.equal(inventory.status, "succeeded", inventory.stderr);
+    const savedCollections = parseCatalogInventory(inventory.stdout).filter((entry) => entry.lifecycleState);
+    assert.equal(savedCollections.length, 1);
+    assert.equal(savedCollections[0].libraryId, newLibraryId);
+    assert.equal(savedCollections[0].trackCount, 5);
+    const info = await new WorkerClient(executable).run({ operation: "databaseInfo", parameters: { configPath } });
+    assert.equal(info.status, "succeeded", info.stderr);
+    const databaseInfo = parseDatabaseRecords(info.stdout).find((record) => record.type === "databaseInfo");
+    assert.equal(databaseInfo.activeCollections, 1);
+    assert.equal(databaseInfo.currentFiles, 5);
+    for (let album = 0; album < 4; album++)
+      for (let track = 0; track < 5; track++)
+        assert.deepEqual(await readFile(path.join(inputPath, `album-${album}`, `${track}.flac`)), audio);
+    assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), replacementConfiguration,
+      "Catalog replacement must not edit Settings");
     console.log("Actual Electron buttons, preload, IPC, worker: " + JSON.stringify({ ...initial, ...result }));
   } catch (error) {
     console.error(error);

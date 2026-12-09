@@ -129,6 +129,18 @@ void writeCatalog(JsonWriter& writer, const CommandLineOptions& options)
     }
     writer.Key("exportJson"); writer.Bool(options.exportCatalogJson);
     writer.Key("allowMassRemoval"); writer.Bool(options.allowMassRemoval);
+    if (!options.replacementCatalogs.empty()) {
+        writer.Key("replaceCatalogs");
+        writer.StartArray();
+        for (const auto& replacement : options.replacementCatalogs) {
+            writer.StartObject();
+            writeString(writer, "libraryId", replacement.libraryUid);
+            writer.Key("generation"); writer.Uint64(replacement.generation);
+            writer.EndObject();
+        }
+        writer.EndArray();
+        writeString(writer, "backupPath", options.catalogReplacementBackupPath);
+    }
     if (!options.catalogGroupOverrides.empty()) {
         writer.Key("groupOverrides");
         writer.StartObject();
