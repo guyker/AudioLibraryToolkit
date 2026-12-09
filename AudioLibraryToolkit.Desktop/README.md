@@ -41,9 +41,13 @@ The saved policy also applies when resuming. Paused or interrupted (crashed or k
 are listed under **Unfinished work**, where you can resume, retry failed items or dismiss them; the desktop and
 toolkit must be updated together for this feature.
 Same-root and parent/child collections cannot be selected together, even with folder exclusions.
-Overlapping groups start unchecked with an explanation; Settings is never changed by this. Deselect one collection
-before selecting another overlapping one. Source checks resolve directory aliases and equivalent Windows spellings
+Only overlapping collections enabled in Settings start unchecked, with an explanation; unrelated enabled collections
+stay selected. Disabled overlapping entries do not deselect them. Settings is never changed automatically. Deselect one
+collection before selecting another overlapping one. Source checks resolve directory aliases and equivalent Windows spellings
 such as `R:\music` and `\\?\R:\music`; unavailable folders cannot be selected.
+Settings > Library & paths shows overlap and unavailable-folder notices beside each entry. These configuration notices
+are separate from current-run selection warnings, saved-database replacement notices and operation failures.
+Missing disabled entries do not block other collections.
 If **Build catalog** overlaps already saved catalogs, it offers **Replace saved collections** after listing their
 names and counts. Replacement requires confirmation and a verified database backup. Included folders and files directly
 in the collection root are scanned;

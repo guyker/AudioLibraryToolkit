@@ -425,6 +425,7 @@ export function App() {
     context: string; entries: { path: string; resolvedPath?: string; error?: string }[];
   }>({ context: "", entries: [] });
   const [sourceSelectionMessage, setSourceSelectionMessage] = useState("");
+  const sourceDefaultsRef = useRef("");
   const [sourceCheckVersion, setSourceCheckVersion] = useState(0);
   const [preparingOperation, setPreparingOperation] = useState(false);
   const preparingOperationRef = useRef(false);
@@ -746,12 +747,18 @@ export function App() {
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
   const sourceRows = configuredLibraryRows(sourceLibraries);
-  const sourceResolutionKey = JSON.stringify([settings.configPath,
+  const sourceDefaultsKey = JSON.stringify([settings.configPath,
+    sourceRows.map(({ key, library }) => [key, library.LibraryId, library.isActive !== false])]);
+  const sourceResolutionKey = JSON.stringify([sourceDefaultsKey,
     sourceCheckVersion,
-    [...new Set(sourceRows.flatMap(({ library }) => library.mediaPath?.trim() ? [library.mediaPath] : []))],
-    sourceRows.map(({ key, library }) => [key, library.LibraryId])]);
+    [...new Set(sourceRows.flatMap(({ library }) => library.mediaPath?.trim() ? [library.mediaPath] : []))]]);
   const sourceSelectionReady = sourceResolution.context === sourceResolutionKey;
   const resolvedSources = new Map(sourceResolution.entries.map((entry) => [entry.path, entry]));
+  const sourceSettingsIssues = sourceSelectionReady && (sourceResolution.entries.some((entry) => entry.error) ||
+    sourceRows.some(({ library }) => !library.mediaPath?.trim()) ||
+    findSourcePathConflicts(sourceRows.map(({ library }) => ({
+      path: library.mediaPath ?? "", resolvedPath: resolvedSources.get(library.mediaPath ?? "")?.resolvedPath,
+    }))).length > 0);
   sourceLibrariesRef.current = sourceLibraries;
   const presets = conversionPresets(configurationValue(configurationSnapshot?.configuration ?? {}, "Presets"));
   const flacOverrideResult = useMemo(
@@ -1094,18 +1101,28 @@ export function App() {
     void window.audioLibrary.resolveSourcePaths(paths).then((entries) => {
       if (!active) return;
       const resolved = new Map(entries.map((entry) => [entry.path, entry]));
-      const conflicts = findSourcePathConflicts(sourceRows.map(({ key, library }) => ({
+      const defaultsChanged = sourceDefaultsRef.current !== sourceDefaultsKey;
+      const overrides = sourceOverrides;
+      const candidates = sourceRows.filter(({ key, library }) =>
+        overrides[key] ?? library.isActive !== false);
+      const conflicts = findSourcePathConflicts(candidates.map(({ key, library }) => ({
         key, name: library.mediaName || library.mediaPath || "Unnamed library", path: library.mediaPath ?? "",
+        enabled: library.isActive !== false,
         resolvedPath: resolved.get(library.mediaPath ?? "")?.resolvedPath,
       })));
       const unchecked = conflicts.flatMap((conflict) => conflict.kind === "same-path"
         ? [conflict.first, conflict.second] : [conflict.parent, conflict.child]);
-      setSourceOverrides((current) => ({ ...current, ...Object.fromEntries(unchecked.map((entry) => [entry.key, false])) }));
+      sourceDefaultsRef.current = sourceDefaultsKey;
+      setSourceOverrides({ ...overrides, ...Object.fromEntries(unchecked.map((entry) => [entry.key, false])) });
       setSourceResolution({ context: sourceResolutionKey, entries });
       setSourceSelectionMessage([
-        ...(unchecked.length ? [`Overlapping collections were left unchecked: ${[...new Set(unchecked.map((entry) =>
-          entry.name))].join(", ")}. Select collections whose source folders do not overlap. Settings were not changed.`] : []),
-        ...entries.flatMap((entry) => entry.error ? [entry.error] : []),
+        ...(unchecked.length ? [`${defaultsChanged && unchecked.every((entry) => entry.enabled)
+          ? "Some collections enabled in Settings overlap" :
+          "Some selected source folders now overlap"} and were left unchecked for this session: ${[...new Set(unchecked.map((entry) =>
+          entry.name))].join(", ")}. Select one collection from each overlapping group for this run, or correct their enabled selections in Settings. Settings were not changed.`] : []),
+        ...candidates.flatMap(({ library }) => !library.mediaPath?.trim() ||
+          resolved.get(library.mediaPath)?.error
+          ? [`"${library.mediaName || library.mediaPath || "Unnamed library"}" is unavailable and cannot be selected for this run. Review its source folder in Settings or use Recheck source folders.`] : []),
       ].join("\n"));
     }).catch((error: unknown) => {
       if (active) setSourceSelectionMessage(`Could not check source folders: ${error instanceof Error ? error.message : String(error)}. Use Recheck source folders to retry.`);
@@ -3193,7 +3210,7 @@ export function App() {
                   {usesConfiguredSources ? (
                     <fieldset className="run-source-list" aria-describedby="run-source-help" disabled={isRunning}>
                       <legend>Libraries to process <HelpTip id="sources-help" label="libraries to process"
-                        text="Choose libraries whose source folders do not overlap. Overlapping collections start unchecked. Changes here are session-only. Multiple libraries run in order; a failure normally stops the remaining batch, with completed outputs kept. Cataloging may replace overlapping saved catalogs only after confirmation and backup." /></legend>
+                        text="Initial checks follow enabled collections in Settings. If enabled defaults overlap, only their conflicting groups start unchecked. Disabled entries never block other selections. Changes here are session-only; overlapping sources cannot be checked together. Multiple libraries run in order; a failure normally stops the remaining batch, with completed outputs kept. Cataloging may replace overlapping saved catalogs only after confirmation and backup." /></legend>
                       <p id="run-source-help" className="visually-hidden">Selected libraries run one at a time. Checkboxes apply only to this session and never change Settings.</p>
                       {sourceRows.map(({ library, key }) => {
                         const sourceError = resolvedSources.get(library.mediaPath ?? "")?.error;
@@ -3232,14 +3249,18 @@ export function App() {
                         );
                       })}
                       {sourceSelectionMessage && <p className="source-repeat-warning" role="alert">
-                        {sourceSelectionMessage}
+                        <strong>Current run selection: </strong>{sourceSelectionMessage}
                       </p>}
-                      {sourceSelectionMessage && <button type="button" className="quiet-button compact-button"
+                      {sourceSettingsIssues && <p className="source-settings-notice" role="status">
+                        <strong>Settings notice: </strong>Some configured collection folders overlap or are unavailable.
+                        {" "}Review Settings &gt; Library &amp; paths. Unselected entries do not block this run.
+                      </p>}
+                      {(sourceSelectionMessage || sourceSettingsIssues) && <button type="button" className="quiet-button compact-button"
                         onClick={() => setSourceCheckVersion((version) => version + 1)}>
                         Recheck source folders
                       </button>}
                       {savedSourceConflicts.length > 0 && <p className="source-repeat-warning" role="status">
-                        Building this selection requires replacing saved catalog data for {savedSourceConflicts.map((saved) =>
+                        <strong>Saved database: </strong>Building this selection requires replacing saved catalog data for {savedSourceConflicts.map((saved) =>
                           `"${saved.name}" (${saved.trackCount} tracks)`).join(", ")}.
                         {" "}Confirmation and a database backup are required. Replacement scans only selected folders;
                         {" "}all data for the replaced collections is removed. Deselecting a library does not remove its saved data.

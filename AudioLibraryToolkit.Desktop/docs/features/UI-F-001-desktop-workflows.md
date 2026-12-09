@@ -45,10 +45,16 @@ Build a catalog show **Libraries to process** checkboxes with each name followed
 Checks initially match saved enabled states, but session-only choices can temporarily include disabled libraries
 without changing Settings. Pathless entries cannot be selected; no checked sources disables preview/start.
 Entries sharing or overlapping a source root cannot be checked together, even when folder exclusions differ.
-All members of conflicting groups start unchecked with a notification; source selection never writes Settings.
+Only overlapping enabled defaults start unchecked with a notification; unrelated enabled collections stay checked.
+Disabled overlapping entries do not deselect an enabled collection. Source selection never writes Settings.
 New conflicting checks are refused with collection names and the shared folder. Main-process filesystem resolution
 checks aliases and links; Windows comparison also normalizes case, separator and extended-path-prefix variants.
 Unavailable folders cannot be selected, and batch preflight checks roots again before any worker starts.
+Library & paths shows per-entry Settings notices for overlaps and unavailable folders, with technical details for
+folder-check failures. Overlapping enabled pairs are warnings; disabled entries are informational and do not block
+other sources. Run pickers label configuration notices separately from current-run selection warnings and saved-database
+replacement notices. Missing unselected sources do not produce execution failures. Rechecking folders preserves valid
+session choices, and unsaved Settings drafts do not alter the current run.
 Catalog building distinguishes selected-source conflicts from saved-data conflicts: an overlapping saved catalog
 may be replaced only after explicit confirmation listing names, roots and row counts, followed by a backup save
 dialog. The warning states that the old collections' entire history/data, including paths outside the new root,
@@ -278,8 +284,8 @@ rather than an invented cause.
       saved states but allow private temporary overrides, including libraries disabled in Settings.
 - [x] Multiple checked sources appear in conversion preview and execution batches and scan batches without saving
       configuration. Changing selection invalidates previews. Source names/paths share a line.
-- [x] Adding a collection with an existing root rechecks conflicts even when the unique path list is unchanged;
-      conflicting entries start unchecked and Settings is not rewritten.
+- [x] Adding an enabled collection with an existing root rechecks selected conflicts even when the unique path list
+      is unchanged; conflicting entries start unchecked and Settings is not rewritten.
 - [x] Background estimates refresh after path edits while controls stay responsive, ignore stale results and display
       read errors. Generated filesystem tests cover audio-folder counts, empty/missing sources, links and cancellation.
 - [x] Batch tests preserve sequential order/options, stop on failure/cancellation and retain diagnostics. Generated
@@ -327,8 +333,11 @@ rather than an invented cause.
 - [x] Duplicate/import catalog inputs default to the selected source's scan output; duplicate reports get unique
       output-root filenames without creating files. Refreshing defaults does not replace manually edited paths.
 - [ ] Conversion/repair require preview then execute.
-- [x] Same-root and nested configured collections start unchecked with an explanation, conflicting checks are refused,
-      and switching to the other collection never saves Settings. Equivalent Windows path spellings are compared.
+- [x] Same-root and nested enabled defaults start unchecked with an explanation; disabled overlaps do not deselect
+      enabled sources, and unrelated enabled sources remain selected. Conflicting checks are refused.
+      Switching collections never saves Settings. Equivalent Windows path spellings are compared.
+- [x] Missing disabled folders generate Settings notices, not run-selection or execution failures. Library & paths
+      shows per-entry overlaps and unavailable folders. Rechecks preserve session choices and Settings drafts stay separate.
 - [x] Catalog replacement lists affected collections/counts and warns about data outside the new root and excluded
       folders; declining confirmation, canceling the backup dialog or an incompatible worker starts no worker.
       Saved exclusions are passed to replacement and remain available for ordinary rescans.

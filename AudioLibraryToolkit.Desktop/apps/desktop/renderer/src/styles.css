@@ -487,6 +487,8 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .database-path-list code { overflow-wrap: anywhere; }
 .library-row { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; min-width: 0; margin: 0; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); }
 .library-row .field { margin: 0; gap: 6px; }
+.library-source-notice { flex: 1 1 100%; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.source-settings-notice { color: var(--muted); font-size: 12px; line-height: 1.55; }
 .library-name { flex: 1 1 9rem; }
 .library-path { flex: 3 1 28rem; min-width: min(100%, 26.5rem); }
 .library-path .path-control input { flex: 1 1 22rem; min-width: min(22rem, 100%); width: 0; }

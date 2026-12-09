@@ -112,12 +112,21 @@ by path on one line (long paths ellipsize with full text on hover). Initial chec
 Checkbox changes are private to the session, survive navigation and do not write configuration; even a library
 disabled in Settings can be checked temporarily. Missing paths cannot be selected, and removed paths never run.
 Source roots are resolved in the main process before selection is enabled. Same-root and parent/child collections
-cannot be selected together, regardless of folder exclusions. On initial load or a changed source list, every member
-of each overlapping group starts unchecked with an explanation; Settings is unchanged. Subsequent conflicting
+cannot be selected together, regardless of folder exclusions. Startup checks consider enabled defaults, not all
+configured definitions: every member of an overlapping enabled group starts unchecked with an explanation;
+unrelated enabled sources stay checked. A disabled overlapping entry does not deselect an enabled source.
+Rechecks preserve session choices unless selected roots now overlap. Settings is unchanged. Subsequent conflicting
 checks are refused with both collection names and the shared folder. Windows root comparison normalizes case,
 separator, trailing-separator and extended-path-prefix variants; filesystem resolution also accounts for directory
 links and aliases supported by the host. Unavailable sources cannot be selected. Main-process batch preflight
 resolves and checks all submitted roots again before any worker starts.
+Library & paths displays per-entry Settings notices for overlapping definitions and unavailable folders, including
+disabled entries. Enabled pairs are flagged as conflicting defaults; disabled entries are informational. Folder checks
+follow the current Settings draft, ignore stale asynchronous responses and expose technical failure details separately.
+Run pickers summarize configuration issues under **Settings notice**, separately from **Current run selection**
+warnings and **Saved database** replacement notices. Missing unselected entries do not generate run-selection alerts or
+execution failures; an unavailable selected source remains ineligible. Only actual operation failures use the operation
+failure panel.
 Catalog building separately inspects current saved collections, including forgotten or disabled ones. A conflicting
 saved root does not prevent selection: Build catalog offers explicit whole-collection replacement, listing affected
 names, roots, albums and tracks. It warns that all old data/history, including paths outside a nested new root, will

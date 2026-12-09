@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow } from "electron";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
-function installBridge(profiles, repeatedSources = false, tooltipFixture = false, overlappingSources = false) {
+function installBridge(profiles, repeatedSources = false, tooltipFixture = false, overlappingSources = false, selectionFixture = "") {
   let operationResult;
   let operationEvent;
   const flacSettings = (extraEncoderOptions) => ({
@@ -38,6 +38,15 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First";
   if (overlappingSources)
     snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First\\Nested";
+  if (repeatedSources || overlappingSources)
+    snapshot.configuration.Library.MediaDirectoryList[1].isActive = true;
+  if (selectionFixture) {
+    snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First\\Nested";
+    snapshot.configuration.Library.MediaDirectoryList[1].isActive = selectionFixture === "enabled-overlap";
+    snapshot.configuration.Library.MediaDirectoryList.push(
+      { LibraryId: "unrelated-fixture", mediaPath: "C:\\fixture\\Unrelated", mediaName: "Unrelated", isActive: true },
+      { LibraryId: "missing-fixture", mediaPath: "C:\\fixture\\Missing", mediaName: "Missing", isActive: false });
+  }
   if (tooltipFixture) snapshot.configuration.Scan.Incremental = true;
   const copy = () => structuredClone(snapshot);
   window.addDuplicateRoot = () => {
@@ -82,7 +91,9 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     return !window.rejectRunPrompt;
   };
   window.audioLibrary = {
-    resolveSourcePaths: async (paths) => paths.map((path) => ({ path, resolvedPath: path })),
+    resolveSourcePaths: async (paths) => paths.map((path) => path === "C:\\fixture\\Missing"
+      ? { path, error: `Cannot check source folder "${path}": ENOENT` }
+      : { path, resolvedPath: path }),
     planCatalogReplacement: async (ids) => ({
       supported: window.replacementSupported !== false,
       scopedSupported: window.scopedReplacementSupported !== false,
@@ -611,7 +622,8 @@ async function exercise() {
   button("Validate and save backend settings").click();
   await until(() => window.saveCount > savesBeforeDisabling);
   button("Convert audio").click();
-  await until(() => button("Preview plan"));
+  await until(() => button("Preview plan") &&
+    !document.querySelector('.run-source-list input[name="operation-source"]').disabled);
   const privateSelectionSurvivedSave =
     document.querySelectorAll('.run-source-list input[name="operation-source"]:checked').length === 1;
   for (const input of document.querySelectorAll('.run-source-list input[name="operation-source"]:checked')) input.click();
@@ -729,6 +741,58 @@ async function exerciseOverlappingSources() {
   return { initialChecks, warningNamesBothRoots, warningClearsWhenResolved, refused };
 }
 
+async function exerciseSelectionPolicy() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Selection-policy UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
+  const inputs = () => [...document.querySelectorAll('.run-source-list input[name="operation-source"]')];
+  await until(() => inputs().length === 4 && !inputs()[0].disabled);
+  const initialChecks = inputs().map((input) => input.checked);
+  const initialRunNotice = document.querySelector(".source-repeat-warning")?.textContent ?? "";
+  const settingsNotice = document.querySelector(".source-settings-notice")?.textContent ?? "";
+  const missingDisabled = inputs()[3].disabled && !inputs()[3].checked;
+  if (!inputs()[0].checked) inputs()[0].click();
+  inputs()[1].click();
+  await until(() => document.querySelector(".source-repeat-warning")?.textContent.includes("Cannot select"));
+  const conflictIsRunSelection = document.querySelector(".source-repeat-warning").textContent.startsWith("Current run selection:");
+  const conflictRefused = inputs()[0].checked && !inputs()[1].checked && inputs()[2].checked;
+  inputs()[0].click();
+  inputs()[1].click();
+  await until(() => inputs()[1].checked && !document.querySelector(".source-repeat-warning"));
+  button("Recheck source folders").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => !inputs()[0].disabled);
+  const recheckPreserved = !inputs()[0].checked && inputs()[1].checked && inputs()[2].checked;
+  const missingNotRunError = !document.querySelector(".source-repeat-warning") &&
+    !document.body.innerText.includes("Could not complete the operation");
+  button("Manage libraries").click();
+  await until(() => document.querySelectorAll(".library-row").length === 4);
+  const rows = () => [...document.querySelectorAll(".library-row")];
+  await until(() => rows()[3].textContent.includes("Source folder unavailable"));
+  const settingsOverlap = rows()[0].textContent.includes('Overlaps "Second"') &&
+    rows()[1].textContent.includes('Overlaps "First"');
+  const missingSettingsOnly = rows()[3].textContent.includes("This disabled entry does not block") &&
+    rows()[3].querySelector("details")?.textContent.includes("ENOENT");
+  if (!rows()[1].querySelector('[role="switch"]').checked) {
+    rows()[1].querySelector('[role="switch"]').click();
+    await until(() => rows()[1].textContent.includes("Both are enabled"));
+  }
+  const enabledWarning = rows()[0].textContent.includes("Both are enabled") &&
+    rows()[1].textContent.includes("Both are enabled");
+  button("Catalog library").click();
+  await until(() => inputs().length === 4 && !inputs()[0].disabled);
+  const unsavedDraftDidNotChangeRun = !inputs()[0].checked && inputs()[1].checked && inputs()[2].checked;
+  return { initialChecks, initialRunNotice, settingsNotice, missingDisabled, conflictIsRunSelection,
+    conflictRefused, recheckPreserved, missingNotRunError, settingsOverlap, missingSettingsOnly,
+    enabledWarning, unsavedDraftDidNotChangeRun, saved: window.saveCount, operations: window.operations.length };
+}
+
 async function exerciseCatalogReplacement() {
   const until = async (probe) => {
     const start = performance.now();
@@ -841,7 +905,7 @@ async function exerciseAddedDuplicateRoot() {
   button("Catalog library").click();
   await until(() => inputs().length === 3 && !inputs()[0].disabled);
   return { checked: inputs().map((input) => input.checked),
-    warned: document.body.innerText.includes("Overlapping collections were left unchecked"),
+    warned: document.body.innerText.includes("Some collections enabled in Settings overlap"),
     saved: window.saveCount };
 }
 
@@ -1169,6 +1233,28 @@ app.whenReady().then(async () => {
   assert.deepEqual(addedRoot.checked, [false, false, false]);
   assert.ok(addedRoot.warned);
   assert.equal(addedRoot.saved, 0);
+  for (const fixture of ["disabled-overlap", "enabled-overlap"]) {
+    writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+      func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false, false, false, fixture])}
+    });`);
+    const selectionWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+      webPreferences: { preload, partition: `selection-${fixture}-smoke`, backgroundThrottling: false } });
+    await selectionWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+    const selection = await selectionWindow.webContents.executeJavaScript(`(${exerciseSelectionPolicy})()`);
+    assert.deepEqual(selection.initialChecks, [fixture === "disabled-overlap", false, true, false]);
+    if (fixture === "disabled-overlap") assert.equal(selection.initialRunNotice, "");
+    else assert.match(selection.initialRunNotice, /enabled in Settings overlap.*left unchecked for this session/);
+    assert.match(selection.settingsNotice, /Settings notice:.*Unselected entries do not block this run/);
+    for (const name of ["missingDisabled", "conflictIsRunSelection", "conflictRefused", "recheckPreserved",
+      "missingNotRunError", "settingsOverlap", "missingSettingsOnly", "enabledWarning", "unsavedDraftDidNotChangeRun"])
+      assert.equal(selection[name], true, `${fixture}: ${name}`);
+    assert.equal(selection.saved, 0);
+    assert.equal(selection.operations, 0);
+    selectionWindow.destroy();
+  }
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
+  });`);
   const flacWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "flac-session-smoke", backgroundThrottling: false } });
   await flacWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));

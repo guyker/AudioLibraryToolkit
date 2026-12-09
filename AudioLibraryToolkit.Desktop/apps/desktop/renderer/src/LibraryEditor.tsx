@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { configuredLibraries, type ConfiguredLibrary } from "./libraries.mjs";
+import { findSourcePathConflicts } from "./sourceSelection.mjs";
 
 export function LibraryEditor({ value, onChange, onBeforeRemove }: {
   value: unknown;
@@ -8,6 +9,32 @@ export function LibraryEditor({ value, onChange, onBeforeRemove }: {
 }) {
   const libraries = configuredLibraries(value);
   const [error, setError] = useState("");
+  const [checkVersion, setCheckVersion] = useState(0);
+  const [resolution, setResolution] = useState<{
+    context: string; entries: { path: string; resolvedPath?: string; error?: string }[]; error?: string;
+  }>({ context: "", entries: [] });
+  const pathsKey = JSON.stringify([...new Set(libraries.flatMap((library) =>
+    library.mediaPath?.trim() ? [library.mediaPath] : []))]);
+  const checkKey = JSON.stringify([pathsKey, checkVersion]);
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void window.audioLibrary.resolveSourcePaths(JSON.parse(pathsKey)).then((entries) => {
+        if (active) setResolution({ context: checkKey, entries });
+      }).catch((failure: unknown) => {
+        if (active) setResolution({ context: checkKey, entries: [],
+          error: failure instanceof Error ? failure.message : String(failure) });
+      });
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [checkKey]);
+  const resolved = new Map((resolution.context === checkKey ? resolution.entries : [])
+    .map((entry) => [entry.path, entry]));
+  const sourceEntries = libraries.map((library, index) => ({
+    index, name: library.mediaName || `Library ${index + 1}`, path: library.mediaPath ?? "",
+    enabled: library.isActive !== false, resolvedPath: resolved.get(library.mediaPath ?? "")?.resolvedPath,
+  }));
+  const conflicts = findSourcePathConflicts(sourceEntries);
   const update = (index: number, patch: Partial<ConfiguredLibrary>) =>
     onChange(libraries.map((library, i) => i === index ? { ...library, ...patch } : library));
   async function remove(index: number) {
@@ -26,6 +53,14 @@ export function LibraryEditor({ value, onChange, onBeforeRemove }: {
   }
   return (
     <div className="library-editor">
+      <p>Settings collection checks are separate from the current run. Disabled or unselected entries do not block
+        other collections. Overlapping enabled defaults start unchecked for the session; Settings are not changed automatically.</p>
+      {resolution.context !== checkKey && <p role="status">Checking configured source folders...</p>}
+      {resolution.context === checkKey && resolution.error && <p role="alert">
+        Could not check Settings source folders: {resolution.error}
+      </p>}
+      <button type="button" className="quiet-button compact-button"
+        onClick={() => setCheckVersion((version) => version + 1)}>Recheck Settings folders</button>
       {libraries.map((library, index) => (
         <fieldset key={index} className="library-row">
           <legend className="visually-hidden">Library {index + 1}</legend>
@@ -59,6 +94,29 @@ export function LibraryEditor({ value, onChange, onBeforeRemove }: {
               <path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6m4-6v6" />
             </svg>
           </button>
+          {conflicts.flatMap((conflict) => {
+            const first = conflict.kind === "same-path" ? conflict.first : conflict.parent;
+            const second = conflict.kind === "same-path" ? conflict.second : conflict.child;
+            const other = first.index === index ? second : second.index === index ? first : null;
+            return other ? [<p key={other.index} className="library-source-notice" role="status">
+              <strong>Settings {library.isActive !== false && other.enabled ? "warning" : "notice"}: </strong>
+              Overlaps "{other.name}" ({other.path}).
+              {library.isActive !== false && other.enabled
+                ? " Both are enabled. Select only one as a default, or choose one for the current run."
+                : " These entries can be kept, but cannot be selected together for a run."}
+            </p>] : [];
+          })}
+          {(!library.mediaPath?.trim() || resolved.get(library.mediaPath ?? "")?.error) &&
+            <div className="library-source-notice" role="status">
+              <strong>Settings {library.isActive !== false ? "warning" : "notice"}: </strong>
+              {library.mediaPath?.trim() ? "Source folder unavailable." : "Source folder required."}
+              {library.isActive === false
+                ? " This disabled entry does not block other collections."
+                : " This collection cannot be selected until its folder is available."}
+              {resolved.get(library.mediaPath ?? "")?.error && <details>
+                <summary>Technical details</summary>{resolved.get(library.mediaPath ?? "")?.error}
+              </details>}
+            </div>}
         </fieldset>
       ))}
       <button type="button" className="quiet-button"
