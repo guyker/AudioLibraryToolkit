@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow } from "electron";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
-function installBridge(profiles, repeatedSources = false, tooltipFixture = false, overlappingSources = false, selectionFixture = "") {
+function installBridge(profiles, repeatedSources = false, tooltipFixture = false, overlappingSources = false,
+  selectionFixture = "", slowRecovery = false) {
   let operationResult;
   let operationEvent;
   const flacSettings = (extraEncoderOptions) => ({
@@ -78,6 +79,7 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
   window.operations = [];
   window.estimateRequests = [];
   window.jobListCalls = 0;
+  window.holdUnfinishedWork = slowRecovery;
   window.runPrompts = [];
   window.restorePrompts = [];
   window.desktopSettings = { backendPath: "fixture-backend", configPath: "generated-config.json",
@@ -131,9 +133,20 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     pauseOperation: async () => window.pauseAccepted !== false,
     listUnfinishedWork: async () => {
       window.jobListCalls++;
+      if (window.holdUnfinishedWork) await new Promise((resolve) => {
+        window.releaseUnfinishedWork = () => {
+          window.holdUnfinishedWork = false;
+          window.releaseUnfinishedWork = undefined;
+          resolve();
+        };
+      });
+      if (window.rejectUnfinishedWork) throw Error("Fixture saved-job listing failed");
       return structuredClone(window.unfinishedJobs ?? []);
     },
     dismissUnfinishedWork: async (jobId) => {
+      if (window.holdDismissal) await new Promise((resolve) => {
+        window.releaseDismissal = () => { window.holdDismissal = false; resolve(); };
+      });
       window.unfinishedJobs = window.unfinishedJobs.filter((job) => job.jobId !== jobId);
       return "Dismissed saved conversion. If an in-progress marker remains, choose another output folder.";
     },
@@ -268,6 +281,16 @@ async function exercisePauseSettings() {
   };
   await until(() => document.querySelector('.run-source-list input[name="operation-source"]:checked'));
   await until(() => window.jobListCalls >= 1);
+  await until(() => window.releaseUnfinishedWork);
+  if (!button("Checking unfinished work…") ||
+      !document.body.innerText.includes("Checking for saved jobs before starting new work") ||
+      !button("Preview plan").disabled) {
+    throw Error("Startup recovery discovery must be visible and prevent starting a competing job");
+  }
+  button("Preview plan").click();
+  if (window.operations.length) throw Error("New work started before recovery discovery finished");
+  window.releaseUnfinishedWork();
+  await until(() => !document.querySelector('[aria-label="Unfinished work"]'));
   target().value = "flac";
   target().dispatchEvent(new Event("change", { bubbles: true }));
   const sessionCompression = await until(() => document.getElementById("session-Tools.FFmpeg.Flac.CompressionLevel"));
@@ -346,6 +369,8 @@ async function exercisePauseSettings() {
   button("Resume").click();
   await until(() => window.operation.operation === "resume" &&
     !document.querySelector('[aria-label="Unfinished work"]'));
+  window.emitEvent({ type: "started" });
+  await until(() => document.body.innerText.includes("Loading saved progress"));
   const hiddenDuringResume = !document.querySelector('[aria-label="Unfinished work"]');
   window.completeOperation();
   await until(() => button("Resume"));
@@ -388,8 +413,30 @@ async function exercisePauseSettings() {
   window.unfinishedJobs[0].status = "paused";
   button("Refresh unfinished work").click();
   await until(() => button("Resume") && !button("Resume").disabled);
+  window.holdUnfinishedWork = true;
+  button("Refresh unfinished work").click();
+  await until(() => window.releaseUnfinishedWork);
+  if (!button("Checking unfinished work…").disabled || !button("Resume").disabled ||
+      !button("Dismiss").disabled || !button("Build catalog").disabled) {
+    throw Error("Refresh must report activity and disable competing actions until the status check finishes");
+  }
+  window.rejectUnfinishedWork = true;
+  window.releaseUnfinishedWork();
+  await until(() => document.body.innerText.includes("Fixture saved-job listing failed"));
+  if (button("Refresh unfinished work").disabled) throw Error("Failed discovery must allow a retry");
+  window.rejectUnfinishedWork = false;
+  button("Refresh unfinished work").click();
+  await until(() => !document.body.innerText.includes("Fixture saved-job listing failed") &&
+    button("Resume") && !button("Resume").disabled);
   window.runPrompts.length = 0;
+  window.holdDismissal = true;
   button("Dismiss").click();
+  await until(() => window.releaseDismissal);
+  if (!document.body.innerText.includes("Dismissing saved job") || !button("Dismiss").disabled ||
+      !button("Build catalog").disabled) {
+    throw Error("Dismiss must report activity and prevent competing actions");
+  }
+  window.releaseDismissal();
   await until(() => document.body.innerText.includes("Dismissed saved conversion") && !button("Resume"));
   if (!window.runPrompts.some((message) => message.includes("in-progress marker"))) {
     throw Error("Dismiss confirmation must explain the output marker");
@@ -1486,6 +1533,9 @@ app.whenReady().then(async () => {
     backupPath: "C:\\backup\\before-replacement.sqlite",
   }]);
   assert.equal(replacement.saved, 0);
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false, false, false, "", true])}
+  });`);
   const pauseWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "pause-settings-smoke", backgroundThrottling: false } });
   await pauseWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));

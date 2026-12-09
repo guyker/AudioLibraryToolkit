@@ -366,7 +366,10 @@ counts, suspects) and offers Resume (also skipping suspect files), Retry failed 
 for running or stale jobs, and Retry is offered only for failed-items jobs. Older workers without the feature yield an
 empty list. Desktop requests stale records too, shows their output location and recovery guidance, and offers
 **Refresh unfinished work** without starting a run. Jobs also refresh on connection changes, at startup and after
-operations. Dismiss warns before forgetting a job that a retained output marker can block reuse and preserves
+operations. The panel appears immediately while checking, even before any jobs have been returned.
+New workflow runs wait for checking or dismissal to finish; each pending action has visible status.
+Refresh only reloads job status, while Resume starts restoring the original saved work with an immediate
+loading message before backend progress arrives. Dismiss warns before forgetting a job that a retained output marker can block reuse and preserves
 the backend's guidance afterward; it does not modify the output. Main holds an Electron `powerSaveBlocker`
 while any operation runs. The backend owns job state; the desktop stores no job state.
 The panel is hidden while an operation is active, including immediately after Resume or Retry. Completion or

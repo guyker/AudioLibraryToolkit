@@ -20,6 +20,7 @@ import time
 import threading
 import unittest
 import uuid
+import zlib
 from unittest import mock
 
 DEFAULT_MP3_SETTINGS = "\n\n\n"
@@ -850,6 +851,55 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(self.job_records(env, "--all"), [])
         missing = run(ARGS.converter, "resume", record["jobId"], env=env)
         self.assertNotEqual(missing.returncode, 0)
+
+    def test_job_large_paused_journal_does_not_delay_listing_or_dismissal(self):
+        library, sources = self.job_library(albums=2, tracks=1)
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        marker = Path(record["output"]) / ".conversion-in-progress"
+        journal = marker / "journal.jsonl"
+        original = journal.read_bytes()
+        padding = json.dumps({"e": "scanned", "s": "fixture", "record": {"padding": "x" * 16384}}).encode()
+        line = f"{zlib.crc32(padding):08x} ".encode() + padding + b"\n"
+        with journal.open("wb") as stream:
+            for _ in range(4096):
+                stream.write(line)
+            stream.write(original)
+        before = hashlib.sha256(journal.read_bytes()).digest()
+        listed = subprocess.run([str(ARGS.converter), "jobs", "list", "--json"], env=env,
+                                capture_output=True, text=True, timeout=2)
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        [listed_record] = [json.loads(line) for line in listed.stdout.splitlines() if line.startswith("{")]
+        self.assertEqual((listed_record["jobId"], listed_record["status"]), (record["jobId"], "paused"))
+        dismissed = subprocess.run([str(ARGS.converter), "jobs", "dismiss", record["jobId"]], env=env,
+                                   capture_output=True, text=True, timeout=2)
+        self.assertEqual(dismissed.returncode, 0, dismissed.stdout + dismissed.stderr)
+        self.assertEqual(hashlib.sha256(journal.read_bytes()).digest(), before)
+        self.assertEqual(self.job_records(env, "--all"), [])
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
+
+    def test_job_interrupted_listing_retains_repeated_stop_suspects(self):
+        library, sources = self.job_library(albums=2, tracks=1)
+        paused = self.job_convert(library, self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(paused.returncode, 3, paused.stdout + paused.stderr)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        record_path = Path(env["AUDIOLIBRARYTOOLKIT_STATE_DIR"]) / "jobs" / record["jobId"] / "job.json"
+        saved = json.loads(record_path.read_text(encoding="utf-8"))
+        saved.update(state="running", sessions=3)
+        record_path.write_text(json.dumps(saved), encoding="utf-8")
+        journal = Path(record["output"]) / ".conversion-in-progress" / "journal.jsonl"
+        with journal.open("ab") as stream:
+            for event in [{"e": "session"}, {"e": "start", "s": "repeated.flac"},
+                          {"e": "session"}, {"e": "start", "s": "repeated.flac"}]:
+                payload = json.dumps(event).encode()
+                stream.write(f"{zlib.crc32(payload):08x} ".encode() + payload + b"\n")
+        [interrupted] = self.job_records(env)
+        self.assertEqual(interrupted["status"], "interrupted")
+        self.assertEqual(interrupted["suspects"], ["repeated.flac"])
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, sources)
 
     def test_job_repair_pause_and_resume(self):
         library = self.work / "repair job library"

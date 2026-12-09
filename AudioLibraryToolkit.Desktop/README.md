@@ -40,6 +40,9 @@ Convert, repair and scan offer one **Pause** button. Choose **After the current 
 The saved policy also applies when resuming. Paused or interrupted (crashed or killed) runs
 are listed under **Unfinished work**, where you can resume, retry failed items or dismiss them; the desktop and
 toolkit must be updated together for this feature.
+At startup, **Checking unfinished work…** is shown before new runs are allowed. **Refresh unfinished work**
+only reloads saved job status; **Resume** actually continues the selected job and may need time to restore
+saved results before processing continues.
 If a job's output drive is unavailable, reconnect it and select **Refresh unfinished work**. Dismissing a
 conversion or repair does not remove its in-progress marker; if it remains, use a different output folder
 or resolve the marker before reusing that folder.

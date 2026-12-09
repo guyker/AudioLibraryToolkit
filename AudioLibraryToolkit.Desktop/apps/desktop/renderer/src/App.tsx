@@ -581,7 +581,7 @@ export function App() {
   const [unfinishedWork, setUnfinishedWork] = useState<UnfinishedWork[]>([]);
   const [unfinishedMessage, setUnfinishedMessage] = useState("");
   const [dismissedWorkNotice, setDismissedWorkNotice] = useState("");
-  const [refreshingUnfinishedWork, setRefreshingUnfinishedWork] = useState(false);
+  const [refreshingUnfinishedWork, setRefreshingUnfinishedWork] = useState(true);
   const unfinishedRefreshSequence = useRef(0);
   const [dismissingWork, setDismissingWork] = useState(false);
   const [pendingResumeChanges, setPendingResumeChanges] = useState<{
@@ -1200,10 +1200,12 @@ export function App() {
         void loadBackendConfiguration(value.backendPath, value.configPath, false);
         void refreshUnfinishedWorkRef.current();
       } else {
+        setRefreshingUnfinishedWork(false);
         setScreen("settings");
         setConfigurationMessage("Choose or discover the backend, then use an existing configuration or create one from defaults.");
       }
     }).catch((error: unknown) => {
+      setRefreshingUnfinishedWork(false);
       setErrorMessage(error instanceof Error ? error.message : String(error));
     });
   }, []);
@@ -1302,6 +1304,7 @@ export function App() {
         }
       }
       if (event.type !== "output" && event.type !== "ready" &&
+          !(event.type === "started" && activeOperationRef.current === "resume") &&
           !(pauseRequestedRef.current && ["started", "progress", "job"].includes(event.type))) {
         setRunMessage(eventText(event, runProgressRef.current?.phase));
       }
@@ -1495,7 +1498,7 @@ export function App() {
   const isRunning = preparingOperation || runState === "running" && activeRequest.length > 0;
   const duplicateSearchBusy = isRunning || !!duplicatePreparation;
   const duplicateSearchState = duplicateReportFreshness?.state ?? (duplicateSearchBusy ? "searching" : "none");
-  const duplicateSearchDisabled = duplicateSearchBusy || duplicateInputsPending ||
+  const duplicateSearchDisabled = duplicateSearchBusy || duplicateInputsPending || refreshingUnfinishedWork || dismissingWork ||
     !folderScopesReady || folderScopeSaving || !!folderScopeError ||
     (usesCatalogPicker && !catalogSetKey) || (!!reportPath.trim() && savedDuplicateProfile === undefined);
   const duplicateSearchScope = usesCatalogPicker && selectedCatalogs.length > 0
@@ -1858,6 +1861,10 @@ export function App() {
   }
 
   async function startOperation() {
+    if (refreshingUnfinishedWork || dismissingWork) {
+      setErrorMessage("Wait for the unfinished-work check or dismissal to finish before starting new work.");
+      return;
+    }
     if (preparingOperationRef.current || activeRequestRef.current) return;
     preparingOperationRef.current = true;
     setPreparingOperation(true);
@@ -2522,6 +2529,7 @@ export function App() {
 
   async function continueUnfinishedWork(work: UnfinishedWork, operation: "resume" | "retryFailedItems",
     skipSuspect = false, acceptChanges = false) {
+    if (refreshingUnfinishedWork || dismissingWork) return;
     if (activeRequest) {
       setErrorMessage("Wait for the current operation to finish, or pause it, before resuming other work.");
       return;
@@ -2540,7 +2548,9 @@ export function App() {
     runStartedAtRef.current = performance.now();
     const title = operationInfo[work.operation as WorkflowOperation]?.title ?? work.operation;
     setRunOperationLabel(`${operation === "resume" ? "Resume" : "Retry failed files"}: ${title}`);
-    setRunMessage(operation === "resume" ? "Resuming saved work…" : "Retrying the files that failed…");
+    setRunMessage(operation === "resume"
+      ? "Loading saved progress. Large jobs can take a while before scanning or processing continues…"
+      : "Retrying the files that failed…");
     pauseRequestedRef.current = null;
     activePauseScopeRef.current = settings.pauseScope ?? "album";
     cancelDuplicatePreparation();
@@ -2577,6 +2587,7 @@ export function App() {
   }
 
   async function dismissUnfinishedWork(work: UnfinishedWork) {
+    if (activeRequestRef.current || refreshingUnfinishedWork || dismissingWork) return;
     const mayLeaveMarker = (work.operation === "convert" || work.operation === "repair") &&
       work.status !== "failed-items";
     if (!window.confirm(
@@ -2752,16 +2763,24 @@ export function App() {
           </div>
         )}
 
-        {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage || pendingResumeChanges || dismissedWorkNotice) && (
-          <section className="unfinished-work" aria-label="Unfinished work">
+        {!activeRequest && (refreshingUnfinishedWork || dismissingWork || unfinishedWork.length > 0 ||
+            unfinishedMessage || pendingResumeChanges || dismissedWorkNotice) && (
+          <section className="unfinished-work" aria-label="Unfinished work"
+            aria-busy={refreshingUnfinishedWork || dismissingWork}>
             <div className="unfinished-head">
               <strong>Unfinished work</strong>
-              <span>Paused or interrupted runs keep their progress. Resume continues from the last unfinished item.</span>
+              <span>Resume continues a saved job. Refresh only checks whether its status or output availability changed.</span>
               <button className="quiet-button compact-button" type="button"
+                title="Reload saved job status. This does not start or resume any work."
                 disabled={refreshingUnfinishedWork || dismissingWork} onClick={() => void refreshUnfinishedWork()}>
-                Refresh unfinished work
+                {refreshingUnfinishedWork ? "Checking unfinished work…" : "Refresh unfinished work"}
               </button>
             </div>
+            {(refreshingUnfinishedWork || dismissingWork) && (
+              <p role="status">{dismissingWork
+                ? "Dismissing saved job. Completed outputs will not be changed…"
+                : "Checking for saved jobs before starting new work…"}</p>
+            )}
             {unfinishedMessage && <p className="unfinished-error">{unfinishedMessage}</p>}
             {dismissedWorkNotice && (
               <div className="unfinished-notice">
@@ -2797,12 +2816,14 @@ export function App() {
                   <div className="unfinished-actions">
                     {work.status === "failed-items" ? (
                       <button className="quiet-button compact-button" type="button" disabled={refreshingUnfinishedWork || dismissingWork}
+                        title="Retry only the files recorded as failed in this job."
                         onClick={() => void continueUnfinishedWork(work, "retryFailedItems")}>
                         Retry failed files
                       </button>
                     ) : work.status !== "stale" && work.status !== "running" && (
                       <>
                         <button className="quiet-button compact-button" type="button" disabled={refreshingUnfinishedWork || dismissingWork}
+                          title="Continue this saved job using its original sources and settings."
                           onClick={() => void continueUnfinishedWork(work, "resume")}>
                           Resume
                         </button>
@@ -4083,6 +4104,7 @@ export function App() {
           ) : (
             <button className="primary-button" type="button"
               disabled={!folderScopesReady || folderScopeSaving || !!folderScopeError || isRunning ||
+              refreshingUnfinishedWork || dismissingWork ||
               (usesConfiguredSources && selectedSources.length === 0) ||
               (usesCatalogInput && (duplicateInputsPending || selectedCatalogs.length === 0))}
               onClick={() => void startOperation()}>

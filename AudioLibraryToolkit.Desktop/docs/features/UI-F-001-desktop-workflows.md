@@ -90,6 +90,9 @@ action; ordinary Resume never sends `acceptChanges` silently. Before a window cl
 Desktop requests the saved pause policy, waits up to 20 seconds, then stops the worker and waits up to five seconds
 if needed. If the operation cannot be made safe within those bounds, the window stays open. macOS can reopen the
 main window, and operation events target the current renderer.
+Checking for saved jobs is visible immediately at startup. New runs and recovery actions cannot race an
+unfinished-work check or dismissal; both pending actions show status rather than silently disabling buttons.
+Refresh updates status only. Resume shows that saved progress is loading before processing continues.
 The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
 No audio is decoded, links are skipped, late results are discarded, and read errors are explicit instead of zero counts.

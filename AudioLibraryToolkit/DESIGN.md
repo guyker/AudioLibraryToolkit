@@ -1126,6 +1126,10 @@ Inventory remains read-only and does not recreate views or migrate the catalog.
   Catalog job fingerprints include FFmpeg probe and analysis settings, not encoder settings. Older catalog
   jobs can upgrade the fingerprint after their original settings are verified; an incompatible job must
   restore its settings or be dismissed before a new run can claim its reservation.
+  Job discovery derives status from the registry and ownership lock. Gracefully paused/failed sessions do not
+  replay per-track journals just to list jobs, check reservations or dismiss them. Suspect detection replays
+  history only for an interrupted job with at least two sessions; actual resume still validates and replays
+  the journal when restoring installed outputs or catalog records.
   Journal reopening separates an unterminated crash tail before appending the new session. Failure to persist initial
   registry/session state refuses media work; later journal/registry write failures log an error and request a safe stop
   (`job-state-write-failed`). Appends flush to the OS, not necessarily through a device's write cache.

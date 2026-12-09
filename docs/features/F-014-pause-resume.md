@@ -40,6 +40,9 @@ written to source libraries. Job state has two parts:
   `stale`), progress, output, last update and the item that will be redone first.
   A completed catalog run removes older `failed` or `failed-items` catalog jobs for the same database and library,
   for example a run refused by the mass-removal safeguard and then rerun with authorization.
+  Listing or dismissing a gracefully paused job does not reread its track journal; saved-job discovery is
+  separate from restoring its progress. Interrupted jobs with repeated stops still inspect session evidence
+  for suspect files.
 - **Resume.** `AudioLibraryToolkit resume <id>` (menu *More tools → Unfinished work*, desktop *Resume*) replays the original request. Items
   whose installation is journaled and whose output still matches are kept. The item that was active when the job
   stopped is processed again, so at most one item per active worker is redone. Resume refuses a changed
@@ -95,6 +98,8 @@ written to source libraries. Job state has two parts:
       targets are retried, and the recovery record remains until the replacement run completes.
 - [ ] Repair can pause at preparation start, persists an unfinished job and marker, then resumes to the complete
       repaired output.
+- [ ] A gracefully paused job with a large track journal can be listed and dismissed without replaying that
+      journal; two consecutive abnormal stops still report suspect files.
 
 ## Known limitations
 - Catalog extraction is resumable; duplicate detection is not a job and must be rerun after completion.

@@ -305,8 +305,6 @@ std::string markerJobId(const fs::path& marker)
 
 void derive(JobRecord& record)
 {
-    const auto journal = LoadJournal(record.id);
-    record.suspects.assign(journal.suspects.begin(), journal.suspects.end());
     if (IsRunning(record.id)) {
         record.status = "running";
         return;
@@ -323,6 +321,12 @@ void derive(JobRecord& record)
         return;
     }
     record.status = record.state == "paused" ? "paused" : record.state == "failed" ? "failed" : "interrupted";
+    // Only two consecutive abnormal sessions can produce suspects. Gracefully stopped jobs need
+    // no journal replay for discovery, reservation checks or dismissal, regardless of library size.
+    if (record.status == "interrupted" && record.sessions >= 2) {
+        const auto journal = LoadJournal(record.id);
+        record.suspects.assign(journal.suspects.begin(), journal.suspects.end());
+    }
 }
 
 #ifdef _WIN32
@@ -907,11 +911,15 @@ JournalState LoadJournal(const std::string& id, bool includeScanRecords)
             return {};
         }
         if (read == 0) break;
-        for (DWORD index = 0; index < read; ++index) {
-            if (buffer[index] != '\n') {
-                partial.push_back(buffer[index]);
-                continue;
+        std::string_view chunk(buffer.data(), read);
+        while (!chunk.empty()) {
+            const auto newline = chunk.find('\n');
+            if (newline == std::string_view::npos) {
+                partial.append(chunk);
+                break;
             }
+            partial.append(chunk.substr(0, newline));
+            chunk.remove_prefix(newline + 1);
             if (lastLine) processLine(std::move(*lastLine), false);
             lastLine = std::move(partial);
             partial.clear();

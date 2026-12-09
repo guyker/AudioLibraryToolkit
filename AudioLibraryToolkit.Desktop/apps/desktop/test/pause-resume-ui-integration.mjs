@@ -167,6 +167,7 @@ async function runIntegration() {
         rescanMode.value = "deep";
         rescanMode.dispatchEvent(new Event("change", { bubbles: true }));
       }
+      await until(() => button("Build catalog") && !button("Build catalog").disabled);
       button("Build catalog").click();
       await until(() => requested);
       await until(() => results.at(-1)?.status === "cancelled" || failures.length);

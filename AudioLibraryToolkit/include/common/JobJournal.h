@@ -152,7 +152,7 @@ struct JournalState
     bool tornTail{ false };
 };
 
-// Listing jobs needs session evidence, not the potentially large serialized scan records.
+// Suspect detection for repeated abnormal stops needs session evidence, not serialized scan records.
 JournalState LoadJournal(const std::string& id, bool includeScanRecords = false);
 // Journal item key of path: relative to root, generic separators, UTF-8.
 std::string ItemKey(const std::filesystem::path& root, const std::filesystem::path& path);
