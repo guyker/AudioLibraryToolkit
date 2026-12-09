@@ -53,8 +53,10 @@ Catalog building distinguishes selected-source conflicts from saved-data conflic
 may be replaced only after explicit confirmation listing names, roots and row counts, followed by a backup save
 dialog. The warning states that the old collections' entire history/data, including paths outside the new root,
 will be removed. Replacement requires `catalog.replace.v1`, exact saved IDs/generations and all folders included;
-files are reread, not reassigned from the old collection's cache. Canceling confirmation or backup selection starts
-nothing. Failure before database commit leaves saved catalogs intact; a post-commit optional export failure does not
+files are reread, not reassigned from the old collection's cache. When saved exclusions exist, confirmation explicitly
+includes currently unchecked folders for this replacement only, without changing saved selections or other sources'
+scopes. Canceling confirmation or backup selection starts nothing.
+Failure before database commit leaves saved catalogs intact; a post-commit optional export failure does not
 undo the update. Each batch source commits separately. Ordinary Quick/Deep rescans retain their existing policy.
 There is no separate manual source input. Add new sources in Settings. Selected sources run sequentially with
 common options; conversion previews them all before confirmation, and changed choices invalidate that preview.
@@ -276,9 +278,8 @@ rather than an invented cause.
       saved states but allow private temporary overrides, including libraries disabled in Settings.
 - [x] Multiple checked sources appear in conversion preview and execution batches and scan batches without saving
       configuration. Changing selection invalidates previews. Source names/paths share a line.
-- [x] Same-path source entries can be independently checked/unchecked, retain individual configured defaults and both
-      appear in preview/execution/scan batches. Repeated selections show an inline/confirmation warning; progress
-      resets by batch index even when adjacent entries share a path.
+- [x] Adding a collection with an existing root rechecks conflicts even when the unique path list is unchanged;
+      conflicting entries start unchecked and Settings is not rewritten.
 - [x] Background estimates refresh after path edits while controls stay responsive, ignore stale results and display
       read errors. Generated filesystem tests cover audio-folder counts, empty/missing sources, links and cancellation.
 - [x] Batch tests preserve sequential order/options, stop on failure/cancellation and retain diagnostics. Generated
@@ -329,7 +330,8 @@ rather than an invented cause.
 - [x] Same-root and nested configured collections start unchecked with an explanation, conflicting checks are refused,
       and switching to the other collection never saves Settings. Equivalent Windows path spellings are compared.
 - [x] Catalog replacement lists affected collections/counts and warns about data outside the new root; declining
-      confirmation, canceling the backup dialog, an older worker or folder exclusions starts no worker.
+      confirmation, canceling the backup dialog or an older worker starts no worker. Saved exclusions trigger
+      explicit confirmation of a full-root replacement for this run only and remain available for ordinary rescans.
 - [x] Batch routing passes replacement IDs/generations and backup only to the corresponding catalog source and refuses
       using one saved collection as a replacement target for multiple sources.
 - [x] Review copies send only explicitly selected album paths, require confirmation and never modify source albums.

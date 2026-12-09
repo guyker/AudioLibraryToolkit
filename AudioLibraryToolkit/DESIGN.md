@@ -797,7 +797,9 @@ entries and enabled flags are not changed. Parent scans can replace multiple chi
 the entire saved parent collection, including rows outside the new nested root. Selected roots still cannot overlap
 one another; replacing any overlapping saved collection still requires explicit approval. A
 replacement job persists its approval set and backup path; another unfinished catalog job for any replaced ID blocks
-the operation. Optional JSON/archive exports still run after SQLite publication, so their failure does not undo a
+the operation. Replaying a committed replacement requires its original validated backup containing every approved
+old collection generation. A missing backup is never recreated from the post-replacement database.
+Optional JSON/archive exports still run after SQLite publication, so their failure does not undo a
 committed replacement.
 Menu and `catalog` publication compare
 the generation observed before extraction with the live generation inside the write transaction; a changed catalog

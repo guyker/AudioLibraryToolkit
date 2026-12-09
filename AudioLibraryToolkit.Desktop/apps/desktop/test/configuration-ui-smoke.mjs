@@ -40,6 +40,13 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     snapshot.configuration.Library.MediaDirectoryList[1].mediaPath = "C:\\fixture\\First\\Nested";
   if (tooltipFixture) snapshot.configuration.Scan.Incremental = true;
   const copy = () => structuredClone(snapshot);
+  window.addDuplicateRoot = () => {
+    snapshot.configuration.Library.MediaDirectoryList.push({
+      ...snapshot.configuration.Library.MediaDirectoryList[0],
+      LibraryId: "ac210ac4-2355-487d-bd1f-ce7b425924bd", mediaName: "Duplicate root",
+    });
+    snapshot.revision += "-duplicate";
+  };
   const merge = (target, patch) => {
     for (const [key, value] of Object.entries(patch)) {
       if (value && typeof value === "object" && !Array.isArray(value) && key !== "ExtraEncoderOptions")
@@ -81,7 +88,7 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
       sources: ids.map((libraryId) => {
         const source = snapshot.configuration.Library.MediaDirectoryList.find((entry) => entry.LibraryId === libraryId);
         return { libraryId, name: source.mediaName, sourcePath: source.mediaPath,
-          collections: window.replacementCollections ?? [] };
+          collections: window.replacementCollectionsByLibraryId?.[libraryId] ?? window.replacementCollections ?? [] };
       }),
     }),
     pickCatalogReplacementBackup: async () => window.cancelReplacementBackup ? null : "C:\\backup\\before-replacement.sqlite",
@@ -760,19 +767,75 @@ async function exerciseCatalogReplacement() {
   picker.querySelector(".folder-scope-list input").click();
   picker.querySelector("button").click();
   await until(() => !button("Build catalog").disabled);
+  const savedScopes = structuredClone(window.folderScopeStore);
+  const scopeSaves = window.folderScopeSaveCount;
+  window.rejectRunPrompt = true;
   button("Build catalog").click();
-  await until(() => document.body.innerText.includes("Partial replacement is not supported") && !button("Build catalog").disabled);
-  const scopedBlocked = window.operations.length === 0;
-  picker.querySelector("button").click();
-  await until(() => button("Include all"));
-  button("Include all").click();
-  await until(() => picker.querySelector(".folder-scope-trigger").textContent.includes("All folders") &&
-    !button("Build catalog").disabled);
-  if (picker.querySelector(".folder-scope-list")) picker.querySelector("button").click();
+  await until(() => window.runPrompts.length === 3 && !button("Build catalog").disabled);
+  const scopedDeclined = window.operations.length === 0;
+  const scopedConfirmation = window.runPrompts.at(-1);
+  window.rejectRunPrompt = false;
+  window.cancelReplacementBackup = true;
   button("Build catalog").click();
-  await until(() => window.operations.length === 1);
-  return { declined, canceledBackup, incompatibleBlocked, scopedBlocked, confirmation,
-    request: structuredClone(window.operation), saved: window.saveCount };
+  await until(() => window.runPrompts.length === 4 && !button("Build catalog").disabled);
+  const scopedBackupCanceled = window.operations.length === 0 &&
+    JSON.stringify(window.folderScopeStore) === JSON.stringify(savedScopes);
+  window.cancelReplacementBackup = false;
+  button("Build catalog").click();
+  await until(() => window.operations.length === 1 && !button("Build catalog").disabled);
+  const request = structuredClone(window.operation);
+  const scopesPreserved = window.folderScopeSaveCount === scopeSaves &&
+    JSON.stringify(window.folderScopeStore) === JSON.stringify(savedScopes) &&
+    !picker.querySelector(".folder-scope-trigger").textContent.includes("All folders");
+  window.replacementCollections = [];
+  button("Build catalog").click();
+  await until(() => window.operations.length === 2 && !button("Build catalog").disabled);
+  const ordinaryRequest = structuredClone(window.operation);
+  document.querySelectorAll('.run-source-list input[name="operation-source"]')[1].click();
+  await until(() => document.querySelectorAll(".folder-scope-picker").length === 2);
+  const secondPicker = document.querySelectorAll(".folder-scope-picker")[1];
+  secondPicker.querySelector("button").click();
+  await until(() => secondPicker.querySelectorAll(".folder-scope-list input").length === 2);
+  secondPicker.querySelector(".folder-scope-list input").click();
+  secondPicker.querySelector("button").click();
+  await until(() => !button("Build catalog").disabled);
+  window.replacementCollectionsByLibraryId = {
+    "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841": [{
+      libraryId: "old-library", generation: 7, name: "Old child", sourcePath: "C:\\fixture\\First\\Child",
+      albumCount: 4, trackCount: 20,
+    }],
+  };
+  button("Build catalog").click();
+  await until(() => window.operations.length === 3);
+  return { declined, canceledBackup, incompatibleBlocked, scopedDeclined, scopedBackupCanceled,
+    scopedConfirmation, scopesPreserved, confirmation, request,
+    ordinaryRequest, mixedRequest: structuredClone(window.operation), saved: window.saveCount };
+}
+
+async function exerciseAddedDuplicateRoot() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Added-root UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (name) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
+  const inputs = () => [...document.querySelectorAll('.run-source-list input[name="operation-source"]')];
+  await until(() => inputs()[0]?.checked);
+  window.addDuplicateRoot();
+  document.querySelector(".settings-link").click();
+  await until(() => button("Backend connection"));
+  button("Backend connection").click();
+  await until(() => button("Use existing configuration"));
+  button("Use existing configuration").click();
+  await until(() => document.body.innerText.includes("Loaded backend configuration"));
+  button("Catalog library").click();
+  await until(() => inputs().length === 3 && !inputs()[0].disabled);
+  return { checked: inputs().map((input) => input.checked),
+    warned: document.body.innerText.includes("Overlapping collections were left unchecked"),
+    saved: window.saveCount };
 }
 
 const timeout = setTimeout(() => { console.error("Configuration UI timed out"); app.exit(1); }, 60000);
@@ -1092,6 +1155,13 @@ app.whenReady().then(async () => {
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
     func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
   });`);
+  const addedRootWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "added-root-smoke", backgroundThrottling: false } });
+  await addedRootWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  const addedRoot = await addedRootWindow.webContents.executeJavaScript(`(${exerciseAddedDuplicateRoot})()`);
+  assert.deepEqual(addedRoot.checked, [false, false, false]);
+  assert.ok(addedRoot.warned);
+  assert.equal(addedRoot.saved, 0);
   const flacWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "flac-session-smoke", backgroundThrottling: false } });
   await flacWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
@@ -1121,7 +1191,14 @@ app.whenReady().then(async () => {
   await replacementWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
   const replacement = await replacementWindow.webContents.executeJavaScript(`(${exerciseCatalogReplacement})()`);
   assert.ok(replacement.declined && replacement.canceledBackup && replacement.incompatibleBlocked &&
-    replacement.scopedBlocked);
+    replacement.scopedDeclined && replacement.scopedBackupCanceled && replacement.scopesPreserved);
+  assert.match(replacement.scopedConfirmation, /INCLUDE ALL FOLDERS FOR THIS REPLACEMENT/);
+  assert.match(replacement.scopedConfirmation, /including folders currently unchecked/);
+  assert.match(replacement.scopedConfirmation, /saved folder selections are unchanged/);
+  assert.equal(replacement.request.inputFolderExclusions, undefined);
+  assert.deepEqual(replacement.ordinaryRequest.inputFolderExclusions, [["Album"]]);
+  assert.deepEqual(replacement.mixedRequest.inputFolderExclusions, [[], ["Album"]]);
+  assert.equal(replacement.mixedRequest.inputCatalogReplacements[1], null);
   assert.match(replacement.confirmation, /Old parent.*C:\\fixture/);
   assert.match(replacement.confirmation, /4 albums, 20 tracks/);
   assert.match(replacement.confirmation, /including data outside/);

@@ -381,6 +381,20 @@ BEGIN SELECT RAISE(ABORT,'test replacement failure'); END;
             "a full-root replacement should publish the parent and remove both saved child collections");
         require(readBytes(replacementTrackA) == sourceBytesA && readBytes(replacementTrackB) == sourceBytesB,
             "replacement must leave every source file byte-for-byte unchanged");
+        const auto savedReplacementBackup = root / "database" / "replacement-before-retained.sqlite";
+        fs::rename(replacement.replacementBackupPath, savedReplacementBackup);
+        const auto committedReplacementBytes = readBytes(replacementDatabase);
+        require(!CatalogDatabase::Import(replacementAlbums, replacement, replacementDatabase) &&
+                !fs::exists(replacement.replacementBackupPath) &&
+                readBytes(replacementDatabase) == committedReplacementBytes &&
+                scalarInt(replacementDatabase, "SELECT generation FROM libraries;") == 1,
+            "committed replay must not recreate a lost recovery backup from the post-replacement catalog");
+        require(CatalogDatabase::Backup(replacementDatabase, replacement.replacementBackupPath, "auto"),
+            "the wrong recovery backup fixture should be a valid post-replacement catalog");
+        require(!CatalogDatabase::Import(replacementAlbums, replacement, replacementDatabase),
+            "committed replay must reject a backup that lacks the approved old catalog generations");
+        fs::remove(replacement.replacementBackupPath);
+        fs::rename(savedReplacementBackup, replacement.replacementBackupPath);
         CatalogImportResult replacementReplay;
         require(CatalogDatabase::Import(
                 replacementAlbums, replacement, replacementDatabase, false, &replacementReplay),

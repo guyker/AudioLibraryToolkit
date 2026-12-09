@@ -1284,6 +1284,12 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
             const bool backupMissing = backupError == std::errc::no_such_file_or_directory ||
                 (!backupError && backupStatus.type() == fs::file_type::not_found);
             if (backupMissing) {
+                if (committedReplacementReplay) {
+                    throw std::runtime_error(
+                        "The catalog replacement is already committed, but its original backup is missing. "
+                        "Restore the original backup to the saved path before resuming; "
+                        "a backup of the replaced database cannot recover the old collections.");
+                }
                 backupError.clear();
                 if (!Backup(absoluteDatabase, absoluteBackup, library.storageKind)) {
                     throw std::runtime_error("Could not create and validate the catalog replacement backup.");

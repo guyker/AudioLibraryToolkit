@@ -82,7 +82,9 @@ outside the live database and every configured or saved source root. The source 
 If publication fails, deletion and insertion both roll back; a failure of optional JSON/archive export after SQLite
 commit remains a committed catalog and is reported under the normal export outcome fields. The replacement approval
 set and backup path are part of the resumable job invocation, and the backend refuses replacement while another
-unfinished catalog job reserves any replaced ID.
+unfinished catalog job reserves any replaced ID. Committed replacement replay requires the original validated backup
+containing the approved old collection generations. If it is missing, restore that backup to its saved path before
+resuming; the worker never recreates it from the post-replacement database.
 `groupOverrides` may contain `rawTags`, `findings`, `integrity`, or `signal` boolean members; omitted members use
 the selected profile's defaults. G1 identity, G2 technical properties, G3 normalized tags and G5 structure are
 always extracted. These optional groups correspond to G4 raw tags, G6 findings, G7 integrity and G8 signal; signal
