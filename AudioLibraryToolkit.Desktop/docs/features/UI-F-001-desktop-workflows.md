@@ -283,8 +283,8 @@ rather than an invented cause.
       at wide widths and wrap without overflow at the minimum supported window width.
 - [x] Settings groups fill the available page width, staying on one row when space permits and wrapping without
       horizontal scrolling or clipped labels on narrower windows. Settings fields retain their readable maximum width.
-- [x] Long Library & paths pages have one content scrollbar, with no outer-document overflow; Save remains reachable
-      in short desktop and narrow windows.
+- [x] Long Library & paths and Catalog library pages have one content scrollbar with no outer-document overflow.
+      Save and Build catalog stay visible and aligned with the content as it scrolls, including in narrow and zoomed windows.
 - [x] Restore cancellation and backend-read errors preserve drafts; successful restoration keeps other pages'
       edits and writes nothing until Save. Library reset clears configured paths, and profile/connection resets
       remain draft-only.

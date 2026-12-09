@@ -457,23 +457,42 @@ function assertSettingsTabsFit(layout) {
   assert.ok(layout.panelWidth <= 900, "Settings fields exceeded their readable width");
 }
 
-async function settingsScrollLayout() {
+async function workbenchScrollLayout(catalogViewport) {
+  if (catalogViewport) {
+    const [width, height, zoom] = catalogViewport;
+    const start = performance.now();
+    while (document.querySelector(".page-head h1")?.textContent !== "Catalog library" ||
+        Math.abs(innerWidth - width / zoom) > 1 || Math.abs(innerHeight - height / zoom) > 1) {
+      if (performance.now() - start > 5000) throw Error(`Catalog viewport did not resize: ${innerWidth}x${innerHeight}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
   await document.fonts.ready;
   const root = document.scrollingElement;
   const workbench = document.querySelector(".workbench");
   const viewport = workbench.getBoundingClientRect();
+  const heading = document.querySelector(".page-head").getBoundingClientRect();
   const dimensions = {
     rootHeight: root.clientHeight, rootScrollHeight: root.scrollHeight,
+    rootWidth: root.clientWidth, rootScrollWidth: root.scrollWidth,
     workbenchHeight: workbench.clientHeight, workbenchScrollHeight: workbench.scrollHeight,
   };
-  const save = [...document.querySelectorAll(".page-action-bar button")]
-    .find((button) => button.textContent === "Validate and save backend settings");
-  const before = save.getBoundingClientRect();
+  const action = document.querySelector(".page-action-bar > button");
+  const before = action.getBoundingClientRect();
   workbench.scrollTop = workbench.scrollHeight;
-  const after = save.getBoundingClientRect();
+  const after = action.getBoundingClientRect();
+  const workbenchScrolled = workbench.scrollTop > 0;
   workbench.scrollTop = 0;
-  return { ...dimensions, saveReachable: before.top >= viewport.bottom && before.bottom <= innerHeight &&
-    before.top === after.top };
+  return { ...dimensions, workbenchScrolled, actionRightOffset: before.right - heading.right,
+    actionReachable: before.top >= viewport.bottom && before.bottom <= innerHeight &&
+      before.top === after.top };
+}
+
+function assertWorkbenchScrollLayout(layout, page) {
+  const details = `${page}: ${JSON.stringify(layout)}`;
+  assert.ok(layout.rootScrollHeight <= layout.rootHeight && layout.rootScrollWidth <= layout.rootWidth, details);
+  assert.ok(layout.workbenchScrolled && layout.workbenchScrollHeight > layout.workbenchHeight, details);
+  assert.ok(layout.actionReachable && Math.abs(layout.actionRightOffset) <= 1, details);
 }
 
 async function exercise() {
@@ -1363,11 +1382,18 @@ app.whenReady().then(async () => {
   for (const width of [1280, 760]) {
     window.setContentSize(width, 600);
     await window.webContents.executeJavaScript(`(${settingsTabsLayout})(${width})`);
-    const scrolling = await window.webContents.executeJavaScript(`(${settingsScrollLayout})()`);
-    assert.ok(scrolling.rootScrollHeight <= scrolling.rootHeight, JSON.stringify(scrolling));
-    assert.ok(scrolling.workbenchScrollHeight > scrolling.workbenchHeight, "Long settings page is not scrollable");
-    assert.ok(scrolling.saveReachable, "Save should remain visible outside the settings scroller");
+    const scrolling = await window.webContents.executeJavaScript(`(${workbenchScrollLayout})()`);
+    assertWorkbenchScrollLayout(scrolling, `Settings at ${width}px`);
   }
+  await window.webContents.executeJavaScript(
+    '[...document.querySelectorAll(".nav-item")].find((item) => item.textContent.trim() === "Catalog library").click()');
+  for (const [width, height, zoom] of [[1280, 670, 1], [1360, 741, 1.25], [980, 681, 1.25]]) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(zoom);
+    const scrolling = await window.webContents.executeJavaScript(`(${workbenchScrollLayout})([${width}, ${height}, ${zoom}])`);
+    assertWorkbenchScrollLayout(scrolling, `Catalog at ${width}×${height}, zoom ${zoom}`);
+  }
+  window.webContents.setZoomFactor(1);
   window.setContentSize(1360, 900);
   await window.webContents.executeJavaScript('document.querySelector(".glyph-convert").parentElement.click()');
   const result = await window.webContents.executeJavaScript(`(${exercise})()`);

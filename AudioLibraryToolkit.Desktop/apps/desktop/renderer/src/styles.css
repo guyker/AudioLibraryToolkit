@@ -85,7 +85,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, pre:focus-visib
 .settings-glyph { width: 15px; text-align: center; font-size: 14px; }
 .version-label { color: #71817b; font-family: var(--mono); font-size: 10px; margin: 17px 10px 0; }
 
-.workbench { padding: 0 clamp(28px, 4.2vw, 66px) 36px; min-width: 0; min-height: 0; overflow-y: auto; }
+.workbench {
+  /* Keep absolutely positioned form text inside this scroller. */
+  position: relative;
+  padding: 0 var(--workbench-gutter) 36px; min-width: 0; min-height: 0;
+  overflow-y: auto; scrollbar-gutter: stable;
+}
 .workbench-layout {
   --workbench-gutter: clamp(28px, 4.2vw, 66px);
   display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0;
@@ -93,6 +98,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, pre:focus-visib
 .page-action-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
   padding: 10px var(--workbench-gutter); border-top: 1px solid var(--line); background: var(--pine);
+  /* Match the workbench's native gutter without drawing a second scrollbar. */
+  overflow: hidden; scrollbar-gutter: stable;
 }
 .page-action-summary { flex: 1 1 12rem; min-width: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .page-action-bar > button { margin-inline-start: auto; max-width: 100%; }
@@ -644,7 +651,6 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 @media (max-width: 1120px) {
   .shell { grid-template-columns: 205px minmax(0, 1fr); }
   .workbench-layout { --workbench-gutter: 28px; }
-  .workbench { padding-left: var(--workbench-gutter); padding-right: var(--workbench-gutter); }
 }
 
 @media (max-width: 820px) {

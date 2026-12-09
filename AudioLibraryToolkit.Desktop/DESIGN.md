@@ -67,9 +67,10 @@ effective `MetadataSidecars` policy and `Format` for the target (labelled "from 
 `required`, and sends `metadataSidecar` only when the run differs from Settings. `LibraryEditor.tsx` edits every source's active state, media name and folder, supports
 add/remove/browse, and preserves unknown per-entry members. Compact rows keep the name and a minimum-width folder
 field on one line when space permits, wrap on narrower windows, and show a labelled Enabled/Disabled switch.
-The workbench scrolls independently of the bottom action bar. Primary run, preview, search, save and database
-actions remain visible without overlaying the form. Record-specific actions and backup restore stay beside the
-records or explanations they apply to.
+The workbench contains positioned form text so it scrolls without making the outer window scroll. The bottom
+action bar reserves the same native scrollbar gutter without drawing a scrollbar of its own. Primary run, preview,
+search, save and database actions remain visible and aligned with the form. Record-specific actions and backup
+restore stay beside the records or explanations they apply to.
 Removing a row changes configuration only.
 Before removing a source entry from Settings, the renderer explains that its database records and saved-root reservation
 remain. All database actions live in the **Database** panel (`DatabasePanel.tsx`, rail Data › Database), with
