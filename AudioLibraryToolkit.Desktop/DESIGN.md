@@ -71,6 +71,10 @@ The workbench contains positioned form text so it scrolls without making the out
 action bar reserves the same native scrollbar gutter without drawing a scrollbar of its own. Primary run, preview,
 search, save and database actions remain visible and aligned with the form. Record-specific actions and backup
 restore stay beside the records or explanations they apply to.
+The status strip remains global while work is active and offers a return action when the user changes pages;
+the page badge describes only that page's last task. Operation failures and transient errors stay in their
+owning page. Away from that page, a compact sticky notice identifies the task and links back to its details; it
+does not repeat the full failure panel on unrelated pages.
 Removing a row changes configuration only.
 Before removing a source entry from Settings, the renderer explains that its database records and saved-root reservation
 remain. All database actions live in the **Database** panel (`DatabasePanel.tsx`, rail Data › Database), with
@@ -415,7 +419,9 @@ The overall bar's outer width is fixed by the strip, not its percentage.
 
 The Node client validates optional structured snapshots negotiated through `progress.structured.v1`; the renderer
 never parses informational messages for counts/percentages. It rejects stale request events and older sequences,
-resets all progress at request start and updates local elapsed time without simulating work. Legacy backends show
+resets all progress at request start and updates local elapsed time without simulating work. While awaiting the first
+snapshot or loading the catalog scan cache without a measured count, the strip avoids a placeholder 0%; cache
+preparation shows activity text and keeps any already measured batch progress. Legacy backends show
 an indeterminate bar and an explicit structured-progress-unavailable label. Only authoritative successful completion
 shows 100%; failures/cancellation retain partial estimates and hide stale item details. Worker phase ETA is explicitly
 current-stage, not whole-run. Parallel items are representative activity, not an exact active-worker count.

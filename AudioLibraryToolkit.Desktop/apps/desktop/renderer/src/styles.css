@@ -402,6 +402,16 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .run-status p.run-status-detail { margin-top: 3px; color: var(--muted); font: 11px/1.5 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
 .run-status .quiet-button { min-height: 32px; padding: 0 12px; }
 .attention-button { color: #f0c2b9; border-color: rgba(203, 107, 88, .6); }
+.task-global-notice {
+  position: sticky; top: 76px; z-index: 3; display: flex; align-items: center; flex-wrap: wrap;
+  gap: 8px 12px; margin: -25px 0 18px; padding: 10px 12px;
+  border: 1px solid rgba(203, 107, 88, .42);
+  background: #1d3035; color: var(--muted); font-size: 12px; line-height: 1.5;
+}
+.task-global-notice strong { color: var(--mist); }
+.task-global-notice > span { flex: 1 1 20rem; min-width: 0; overflow-wrap: anywhere; }
+.task-global-notice button { margin-inline-start: 0; }
+.task-global-notice button:first-of-type { margin-inline-start: auto; }
 .log-overlay { position: fixed; inset: 0; z-index: 20; display: flex; padding: clamp(16px, 4vh, 44px) clamp(16px, 4vw, 56px); background: rgba(9, 17, 20, .62); }
 .log-sheet { flex: 1; min-width: 0; display: flex; border: 1px solid rgba(213, 167, 79, .35); border-radius: 6px; background: #132126; box-shadow: 0 24px 60px rgba(0, 0, 0, .45); overflow: hidden; }
 .log-window { height: 100dvh; display: flex; flex-direction: column; background: #132126; }

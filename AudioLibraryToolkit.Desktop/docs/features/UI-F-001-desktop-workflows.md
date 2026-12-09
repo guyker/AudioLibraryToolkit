@@ -247,10 +247,13 @@ fresh measured decode or encoding fraction. These show an inline file bar and pe
 detail/path; long names never grow the strip.
 **View logs** and the stop action (while running) stay beside it. Older backends show explicit unavailable/indeterminate
 progress rather than guessed percentages. Elapsed time can advance while real work counts pause; 100% requires success.
+Catalog preparation shows that saved records are loading instead of reporting an unmeasured 0%.
 Logs open on demand in a same-window overlay or a separate log window; long lines scroll horizontally at a readable
 monospace size. Both views show the latest 200,000 characters for the current or most recent operation.
 Logs never open automatically; previews and failures point to them from the status message.
 Failures also show a dedicated panel with the backend's actual errors, full affected paths and known resolution steps.
+The panel stays on the page where the operation failed. Elsewhere, a compact notice names the task and links back
+to its details; the active global status strip also offers a return action while work continues on another page.
 An interrupted conversion can offer **Choose another output folder**: selection preserves previous output and
 requires a fresh preview before running. Source-state errors instead explain how to inspect the selected source;
 the app never deletes source files or clears conversion markers. Older workers expose retained raw diagnostics

@@ -333,6 +333,12 @@ async function exercisePauseSettings() {
   await until(() => window.operation?.operation === "catalog");
   window.emitEvent({ type: "ready", features: ["operation.pause.v1"] });
   await until(() => button("Pause"));
+  button("Convert audio").click();
+  await until(() => document.querySelector(".page-head h1")?.textContent === "Convert audio");
+  const activeTaskOffPage = document.querySelector(".run-chip")?.textContent.trim() === "Ready" &&
+    button("View Catalog library") && document.querySelector(".run-progress-row")?.textContent.includes("Catalog library");
+  button("View Catalog library").click();
+  await until(() => document.querySelector(".page-head h1")?.textContent === "Catalog library" && button("Pause"));
   const singlePause = [...document.querySelectorAll("button")]
     .filter((item) => item.textContent.trim().startsWith("Pause")).length === 1;
   const savedTrackPolicy = button("Pause").title.includes("track");
@@ -344,6 +350,13 @@ async function exercisePauseSettings() {
   await until(() => document.body.innerText.includes("Could not pause:"));
   const rejectionIsExplicit = !document.body.innerText.includes("Pausing after") &&
     button("Pause")?.disabled === false;
+  button("Convert audio").click();
+  await until(() => document.querySelector(".task-global-notice")?.textContent.includes("Catalog library needs attention"));
+  const pauseErrorOffPage = !document.querySelector(".alert") &&
+    document.querySelector(".task-global-notice")?.textContent.includes("Could not pause");
+  button("View details").click();
+  await until(() => document.querySelector(".page-head h1")?.textContent === "Catalog library" &&
+    document.querySelector(".alert")?.textContent.includes("Could not pause"));
   window.pauseAccepted = true;
   button("Pause").click();
   await until(() => button("Pausing…")?.disabled);
@@ -371,6 +384,19 @@ async function exercisePauseSettings() {
     !document.querySelector('[aria-label="Unfinished work"]'));
   window.emitEvent({ type: "started" });
   await until(() => document.body.innerText.includes("Loading saved progress"));
+  const resumeBar = await until(() => document.querySelector(".run-status .progress-track.indeterminate"));
+  window.emitEvent({ type: "progress", progress: { sequence: 1, overallFraction: 0,
+    label: "Scan cache preparation", completed: 0, total: null, unit: "records", phaseElapsedMs: 1,
+    phase: "scan.preparation", phaseId: "scan.preparation" } });
+  await until(() => document.querySelector(".run-status").textContent.includes("Preparing catalog scan"));
+  if (!resumeBar.matches(".indeterminate") || resumeBar.hasAttribute("aria-valuenow") ||
+      document.querySelector(".run-status").textContent.includes("0 records")) {
+    throw Error("Catalog resume displayed unmeasured preparation as zero progress");
+  }
+  window.emitEvent({ type: "progress", progress: { sequence: 2, overallFraction: 0.1,
+    label: "Scan discovery", completed: 1, total: 10, unit: "folders", phaseElapsedMs: 1,
+    phase: "scan.discovery", phaseId: "scan.discovery" } });
+  await until(() => resumeBar.getAttribute("aria-valuenow") === "10");
   const hiddenDuringResume = !document.querySelector('[aria-label="Unfinished work"]');
   window.completeOperation();
   await until(() => button("Resume"));
@@ -403,6 +429,21 @@ async function exercisePauseSettings() {
   await until(() => button("Resume"));
   button("Resume").click();
   await until(() => document.body.innerText.includes("Fixture worker launch failed") && button("Resume"));
+  const taskFailureVisible = !!document.querySelector(".operation-failure");
+  button("Convert audio").click();
+  await until(() => document.querySelector(".task-global-notice")?.textContent.includes("Catalog library needs attention"));
+  const failureScopedAway = !document.querySelector(".operation-failure") &&
+    document.querySelector(".task-global-notice")?.textContent.includes("Fixture worker launch failed") &&
+    document.querySelector(".run-chip")?.textContent.trim() === "Ready";
+  button("View details").click();
+  await until(() => document.querySelector(".operation-failure") &&
+    document.querySelector(".operation-failure h2")?.textContent.includes("Catalog library"));
+  const failureReturnsToOwner = document.querySelector(".page-head h1")?.textContent === "Catalog library";
+  document.querySelector(".operation-failure .failure-actions button:last-child").click();
+  await until(() => !document.querySelector(".operation-failure"));
+  if (!taskFailureVisible || !failureScopedAway || !failureReturnsToOwner)
+    throw Error("Operation failure leaked across pages instead of linking back to its owning task");
+  window.rejectStartOperation = false;
   const restoredAfterLaunchFailure = !!document.querySelector('[aria-label="Unfinished work"]');
   window.unfinishedJobs = [{ ...window.unfinishedJobs[0], operation: "convert", status: "stale" }];
   button("Refresh unfinished work").click();
@@ -443,7 +484,7 @@ async function exercisePauseSettings() {
   }
   button("Clear notice").click();
   await until(() => !document.querySelector('[aria-label="Unfinished work"]'));
-  return { draftOnly, singlePause, savedTrackPolicy, librarySaveWasIsolated, configDraftPreserved,
+  return { activeTaskOffPage, pauseErrorOffPage, draftOnly, singlePause, savedTrackPolicy, librarySaveWasIsolated, configDraftPreserved,
     flacOverridePreserved, acceptChangesWasConfirmed, rejectionIsExplicit, pendingSurvivesProgress,
     previewNotPausable, scanResumeExplained, hiddenDuringResume, restoredAfterLaunchFailure };
 }

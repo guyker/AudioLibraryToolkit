@@ -40,6 +40,27 @@ test("unknown totals and verification do not invent an ETA", () => {
   assert.equal(display.elapsed, "1m 5s");
 });
 
+test("catalog resume stays indeterminate while loading saved records, then shows scan progress", () => {
+  const preparation = { ...progress, phase: "scan.preparation", label: "Scan cache preparation",
+    detail: "Reading previous catalog", unit: "records", completed: 0, total: null, overallFraction: 0,
+    etaMs: null, item: undefined };
+  const present = (snapshot, message = "") =>
+    progressPresentation(snapshot, "running", message, "Resume: Catalog library", 113000, true);
+  assert.equal(present(null, "Loading saved progress").percent, null);
+  const loading = present(preparation);
+  assert.equal(loading.percent, null);
+  assert.equal(loading.summary, "Preparing catalog scan…");
+  assert.match(loading.detail, /Loading saved records/);
+  assert.equal(loading.elapsed, "1m 53s");
+  const pausing = present(preparation, "Pause queued until scan preparation finishes…");
+  assert.match(pausing.summary, /^Pause queued/);
+  assert.equal(pausing.percent, null);
+  const scanning = present({ ...preparation, phase: "scan.discovery", label: "Scan discovery",
+    completed: 500, unit: "entries", overallFraction: 0.1 });
+  assert.equal(scanning.percent, 10);
+  assert.equal(scanning.summary, "Scan discovery: 500 entries");
+});
+
 test("unknown-total stages show a labelled layout estimate and approximate ETA", () => {
   const display = progressPresentation({ ...progress, phase: "scan.discovery", label: "Scan discovery",
     unit: "entries", total: null, completed: 52000, estimatedFraction: .4, etaMs: 90000, item: undefined },

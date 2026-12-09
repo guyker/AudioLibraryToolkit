@@ -7,7 +7,8 @@ export interface OperationFailureDetails {
   canChooseOutput: boolean;
 }
 
-export function OperationFailure({ failure, onChooseOutput, onConfirmCatalogUpdate, onViewLogs, onDismiss }: {
+export function OperationFailure({ operation, failure, onChooseOutput, onConfirmCatalogUpdate, onViewLogs, onDismiss }: {
+  operation: string;
   failure: OperationFailureDetails;
   onChooseOutput: () => void;
   onConfirmCatalogUpdate?: () => void;
@@ -17,7 +18,7 @@ export function OperationFailure({ failure, onChooseOutput, onConfirmCatalogUpda
   return (
     <section className="operation-failure" role="alert" aria-label="Operation failure details">
       <div className="section-heading">
-        <h2>Could not complete the operation</h2>
+        <h2>{operation} could not complete</h2>
         <p>{failure.message}</p>
       </div>
       {failure.diagnostics.map((diagnostic, index) => (

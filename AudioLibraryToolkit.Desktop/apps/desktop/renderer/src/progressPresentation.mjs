@@ -18,12 +18,15 @@ export function trackProgressItem(previous, progress) {
 
 export function progressPresentation(progress, state, message, operation, elapsedMs, structuredAvailable, itemClock = null) {
   const running = state === "running";
+  const preparingScan = running && progress?.phase === "scan.preparation" &&
+    progress.total === null && progress.completed === 0;
   const percent = state === "succeeded" ? 100
+    : running && (!progress || (preparingScan && progress.overallFraction === 0)) ? null
     : progress ? Math.floor(progress.overallFraction * 100 + Number.EPSILON * 100) : structuredAvailable ? 0 : null;
   const pausePending = running && typeof message === "string" &&
     (message.startsWith("Pausing") || message.startsWith("Pause queued"));
   const estimated = running && progress?.total === null && Number.isFinite(progress?.estimatedFraction);
-  const summary = pausePending ? message : running && progress
+  const summary = pausePending ? message : preparingScan ? "Preparing catalog scan…" : running && progress
     ? `${progress.label}: ${progress.completed}${progress.total === null ? "" : `/${progress.total}`} ${progress.unit}` +
       (estimated ? ` (~${Math.floor(progress.estimatedFraction * 100)}% estimated)` : "")
     : message;
@@ -37,7 +40,8 @@ export function progressPresentation(progress, state, message, operation, elapse
   const itemPercent = longItem ? Math.min(100, Math.max(0, Math.floor(item.fraction * 100))) : null;
   const detail = item
     ? `${item.stage}${item.index === undefined ? "" : ` | Track ${item.index}${item.total === undefined ? "" : `/${item.total}`}`}`
-    : running && progress ? (!conversionExecution && progress.detail) || (progress.state === "finished" ? "Finishing stage" : "Working")
+    : preparingScan ? "Loading saved records. Large collections may take several minutes."
+      : running && progress ? (!conversionExecution && progress.detail) || (progress.state === "finished" ? "Finishing stage" : "Working")
       : running && structuredAvailable === false ? "Structured progress unavailable with this backend"
         : running ? "Waiting for progress details" : "View logs for full operation details";
   return {

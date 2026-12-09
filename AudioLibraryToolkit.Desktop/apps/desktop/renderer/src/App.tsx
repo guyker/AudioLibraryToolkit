@@ -418,6 +418,12 @@ function updateExportField(value: string, field: string, enabled: boolean): stri
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("convert");
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const [runOwnerScreen, setRunOwnerScreen] = useState<Screen | null>(null);
+  const runOwnerScreenRef = useRef<Screen | null>(null);
+  const [operationFailureScreen, setOperationFailureScreen] = useState<Screen | null>(null);
+  const [errorScreen, setErrorScreen] = useState<Screen | null>(null);
   const [settings, setSettings] = useState<Settings>(emptySettings);
   const [settingsDraft, setSettingsDraft] = useState<Settings>(emptySettings);
   const [settingsMessage, setSettingsMessage] = useState("");
@@ -572,8 +578,20 @@ export function App() {
     extractionCoverage: Record<string, { availableTracks: number; unavailableTracks: number }>;
     sampleTracks: Array<{ record?: { file?: { relativePath?: string; format?: string } } }>;
   } | null>(null);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [operationFailure, setOperationFailure] = useState<OperationFailureDetails | null>(null);
+  const [errorMessage, setErrorMessageState] = useState("");
+  const [operationFailure, setOperationFailureState] = useState<OperationFailureDetails | null>(null);
+  function setErrorMessage(message: string, owner: Screen = screenRef.current) {
+    setErrorMessageState(message);
+    setErrorScreen(message ? owner : null);
+  }
+  function setOperationFailure(failure: OperationFailureDetails | null) {
+    setOperationFailureState(failure);
+    setOperationFailureScreen(failure ? runOwnerScreenRef.current ?? screenRef.current : null);
+  }
+  function setRunOwner(owner: Screen) {
+    runOwnerScreenRef.current = owner;
+    setRunOwnerScreen(owner);
+  }
   const [pauseAvailable, setPauseAvailable] = useState(false);
   const [pauseRequested, setPauseRequested] = useState<PauseScope | null>(null);
   const pauseRequestedRef = useRef<PauseScope | null>(null);
@@ -936,6 +954,11 @@ export function App() {
     ? options.trackDuplicateReportPath : operationPaths.trackDuplicateReportPath;
   const metadata = selectedOperation ? operationInfo[selectedOperation] : null;
   const pageTitle = databaseTab ? "Database" : metadata?.title ?? "Settings";
+  const pageRunState: RunState = runOwnerScreen === screen ? runState : "idle";
+  const taskTitle = (owner: Screen) => owner in operationInfo
+    ? operationInfo[owner as WorkflowOperation].title
+    : owner === "catalogManager" ? "Saved collections"
+      : owner === "database" || owner === "databaseMaintenance" ? "Database" : "Settings";
   const pageDescription = databaseTab
     ? "Inspect, export and maintain the shared SQLite catalog, including collections no longer in Settings."
     : metadata?.description ?? "Choose the backend executable and local paths used by this desktop client.";
@@ -1088,7 +1111,8 @@ export function App() {
     clearDuplicateResults();
     setErrorMessage("");
     void window.audioLibrary.closeDuplicateReport().catch((error: unknown) => {
-      setErrorMessage(`Could not unload the results: ${error instanceof Error ? error.message : String(error)}`);
+      setErrorMessage(`Could not unload the results: ${error instanceof Error ? error.message : String(error)}`,
+        "duplicates");
     });
   }
 
@@ -1207,7 +1231,7 @@ export function App() {
       }
     }).catch((error: unknown) => {
       setRefreshingUnfinishedWork(false);
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), "settings");
     });
   }, []);
 
@@ -1231,13 +1255,14 @@ export function App() {
       setEditingDuplicateProfileId(value.activeProfileId);
     }).catch((error: unknown) => {
       setSavedDuplicateProfile(null);
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), "duplicates");
     });
   }, []);
 
   useEffect(() => {
     return subscribeToLogs(window.audioLibrary, setRunOutput, (error: unknown) => {
-      setErrorMessage(`Could not load logs: ${error instanceof Error ? error.message : String(error)}`);
+      setErrorMessage(`Could not load logs: ${error instanceof Error ? error.message : String(error)}`,
+        screenRef.current);
     });
   }, []);
 
@@ -1250,7 +1275,7 @@ export function App() {
       .catch((error: unknown) => {
         if (active) {
           setOperationPaths({ catalogDirectory: "", reportPath: "", trackDuplicateReportPath: "" });
-          setErrorMessage(error instanceof Error ? error.message : String(error));
+          setErrorMessage(error instanceof Error ? error.message : String(error), "catalog");
         }
       });
     return () => { active = false; };
@@ -1341,7 +1366,7 @@ export function App() {
             setPreviewReady(false);
             setErrorMessage(error instanceof Error
               ? `Could not read the catalog export preview: ${error.message}`
-              : "Could not read the catalog export preview.");
+              : "Could not read the catalog export preview.", "catalog");
           }
         }
       }
@@ -1542,11 +1567,12 @@ export function App() {
   }, [logsOpen]);
 
   async function openLogWindow() {
+    const owner = screenRef.current;
     setLogsOpen(false);
     try {
       await window.audioLibrary.openLogWindow();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), owner);
     }
   }
 
@@ -1582,6 +1608,7 @@ export function App() {
   }
 
   async function chooseRecoveryOutput() {
+    const owner = runOwnerScreenRef.current ?? screenRef.current;
     try {
       const value = await window.audioLibrary.pickDirectory();
       if (!value) return;
@@ -1591,7 +1618,7 @@ export function App() {
       setOperationFailure(null);
       setRunMessage("Output folder changed. Run a fresh preview before converting; previous outputs are unchanged.");
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), owner);
     }
   }
 
@@ -1862,8 +1889,9 @@ export function App() {
   }
 
   async function startOperation() {
+    const owner = selectedOperation ?? screenRef.current;
     if (refreshingUnfinishedWork || dismissingWork) {
-      setErrorMessage("Wait for the unfinished-work check or dismissal to finish before starting new work.");
+      setErrorMessage("Wait for the unfinished-work check or dismissal to finish before starting new work.", owner);
       return;
     }
     if (preparingOperationRef.current || activeRequestRef.current) return;
@@ -1872,7 +1900,7 @@ export function App() {
     try {
       await prepareAndStartOperation();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), owner);
     } finally {
       preparingOperationRef.current = false;
       setPreparingOperation(false);
@@ -1880,19 +1908,20 @@ export function App() {
   }
 
   async function prepareAndStartOperation() {
+    const owner = selectedOperation ?? screenRef.current;
     const selectionVersion = previewVersionRef.current;
     if (usesConfiguredSources && (!sourceSelectionReady || sourcePathConflicts.length)) {
-      setErrorMessage("Wait for source checks, then select collections with non-overlapping source folders.");
+      setErrorMessage("Wait for source checks, then select collections with non-overlapping source folders.", owner);
       return;
     }
     if (usesCatalogInput && selectedCatalogPathConflicts.length) {
-      setErrorMessage("Select collections with non-overlapping source folders.");
+      setErrorMessage("Select collections with non-overlapping source folders.", owner);
       return;
     }
     if (!folderScopesReady || folderScopeSaving || folderScopeError) {
       setErrorMessage(folderScopeError || (folderScopeSaving
         ? "Wait for folder selections to finish saving before starting an operation."
-        : "Wait for saved folder selections to load before starting an operation."));
+        : "Wait for saved folder selections to load before starting an operation."), owner);
       return;
     }
     const setKey = usesCatalogPicker ? catalogSetKey : "";
@@ -1901,31 +1930,31 @@ export function App() {
     if (!selectedOperation || (!usesCatalogInput && !operationInput)) {
       setErrorMessage(usesConfiguredSources
         ? "Select at least one source for this run, or add a source in Settings > Library & paths."
-        : "Choose an input directory before starting.");
+        : "Choose an input directory before starting.", owner);
       return;
     }
     if (usesCatalogInput && selectedCatalogIds.length === 0) {
-      setErrorMessage("Select at least one ready catalog collection.");
+      setErrorMessage("Select at least one ready catalog collection.", owner);
       return;
     }
     if (selectedOperation === "catalog" && selectedSourceIds.length !== selectedRows.length) {
-      setErrorMessage("One or more selected source libraries have no stable ID. Upgrade and reload the backend configuration.");
+      setErrorMessage("One or more selected source libraries have no stable ID. Upgrade and reload the backend configuration.", owner);
       return;
     }
     const findingLibraryId = String(options.catalogLibraryId ?? "").trim();
     const findingCodesText = String(options.catalogFindingCodes ?? "").trim();
     if (selectedOperation === "repair" && (findingLibraryId || findingCodesText)) {
       if (catalogInventoryBlocked) {
-        setErrorMessage("Wait for the catalog collection list to finish loading before using catalog findings.");
+        setErrorMessage("Wait for the catalog collection list to finish loading before using catalog findings.", owner);
         return;
       }
       if (!repairCatalogCandidates.some((collection) => collection.libraryId === findingLibraryId)) {
-        setErrorMessage("Choose a ready catalog for the same library folder being repaired.");
+        setErrorMessage("Choose a ready catalog for the same library folder being repaired.", owner);
         return;
       }
     }
     if (selectedOperation === "convert" && options.target === "flac" && flacOverrideResult.errors.length > 0) {
-      setErrorMessage(`Fix the FLAC settings for this run first: ${flacOverrideResult.errors.join(" ")}`);
+      setErrorMessage(`Fix the FLAC settings for this run first: ${flacOverrideResult.errors.join(" ")}`, owner);
       return;
     }
     const outputOverride = outputDirectory.trim() === configuredOutputDirectory.trim()
@@ -1939,7 +1968,8 @@ export function App() {
         duplicateReportPath = typeof options.reportPath === "string" && options.reportPath.trim()
           ? options.reportPath.trim() : paths.reportPath;
       } catch (error) {
-        setErrorMessage(`Could not prepare a report path: ${error instanceof Error ? error.message : String(error)}`);
+        setErrorMessage(`Could not prepare a report path: ${error instanceof Error ? error.message : String(error)}`,
+          "duplicates");
         return;
       }
     }
@@ -1950,7 +1980,8 @@ export function App() {
         selectedTrackReportPath = String(options.trackDuplicateReportPath ?? "").trim() ||
           paths.trackDuplicateReportPath;
       } catch (error) {
-        setErrorMessage(`Could not prepare a track-duplicate report path: ${error instanceof Error ? error.message : String(error)}`);
+        setErrorMessage(`Could not prepare a track-duplicate report path: ${error instanceof Error ? error.message : String(error)}`,
+          "trackDuplicates");
         return;
       }
     }
@@ -1968,7 +1999,7 @@ export function App() {
         parameters.excludedFolders = repairFolderExclusions;
       }
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), owner);
       return;
     }
     const previewable = selectedOperation === "convert" || selectedOperation === "repair" ||
@@ -2078,6 +2109,7 @@ export function App() {
     setElapsedMs(0);
     runStartedAtRef.current = performance.now();
     setRunOperationLabel(mode === "preview" ? "Preview" : operationInfo[selectedOperation].title);
+    setRunOwner(selectedOperation);
     setRunMessage(mode === "preview" ? "Preparing a backend preview…" : "Starting the backend worker…");
     pauseRequestedRef.current = null;
     activePauseScopeRef.current = settings.pauseScope ?? "album";
@@ -2169,6 +2201,7 @@ export function App() {
     setElapsedMs(0);
     runStartedAtRef.current = performance.now();
     setRunOperationLabel(resuming ? `Resume: ${operationInfo.catalog.title}` : operationInfo.catalog.title);
+    setRunOwner("catalog");
     setRunMessage(`Updating the catalog for ${sourceName} with your confirmation…`);
     pauseRequestedRef.current = null;
     activePauseScopeRef.current = settings.pauseScope ?? "album";
@@ -2205,7 +2238,7 @@ export function App() {
       const reportPath = await window.audioLibrary.saveDuplicateReportPath();
       if (reportPath) setOption("reportPath", reportPath);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), "duplicates");
     }
   }
 
@@ -2214,7 +2247,7 @@ export function App() {
       const selectedPath = await window.audioLibrary.saveTrackDuplicateReportPath(trackDuplicateReportPath);
       if (selectedPath) setOption("trackDuplicateReportPath", selectedPath);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), "duplicates");
     }
   }
 
@@ -2237,7 +2270,8 @@ export function App() {
     const requestId = crypto.randomUUID();
     const cancelReader = () => {
       void window.audioLibrary.cancelDuplicateReport(requestId).catch((error: unknown) => {
-        setErrorMessage(`Could not stop duplicate report loading: ${error instanceof Error ? error.message : String(error)}`);
+        setErrorMessage(`Could not stop duplicate report loading: ${error instanceof Error ? error.message : String(error)}`,
+          "duplicates");
       });
     };
     controller.signal.addEventListener("abort", cancelReader, { once: true });
@@ -2291,7 +2325,7 @@ export function App() {
       if (!controller.signal.aborted) {
         setErrorMessage(`Could not prepare duplicate results from ${reportPath}: ` +
           `${error instanceof Error ? error.message : String(error)}. ` +
-          "The report is kept on disk; run the search again from the status panel above.");
+          "The report is kept on disk; run the search again from the status panel above.", "duplicates");
       }
     } finally {
       controller.signal.removeEventListener("abort", cancelReader);
@@ -2330,7 +2364,7 @@ export function App() {
       setManuallyChangedDuplicatePaths([]);
     } catch (error) {
       if (!controller.signal.aborted) {
-        setErrorMessage(error instanceof Error ? error.message : String(error));
+        setErrorMessage(error instanceof Error ? error.message : String(error), "duplicates");
       }
     } finally {
       if (duplicatePreparationRef.current === controller) cancelDuplicatePreparation();
@@ -2367,7 +2401,7 @@ export function App() {
       showSavedDuplicateProfiles(saved);
       setDuplicateProfileMessage("Profile selected. Apply it to update the current suggestions.");
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setErrorMessage(error instanceof Error ? error.message : String(error), "duplicates");
     }
   }
 
@@ -2454,6 +2488,7 @@ export function App() {
     setElapsedMs(0);
     runStartedAtRef.current = performance.now();
     setRunOperationLabel("Copy duplicates for review");
+    setRunOwner("duplicates");
     const requestId = crypto.randomUUID();
     activeRequestRef.current = requestId;
     activeModeRef.current = "run";
@@ -2502,7 +2537,8 @@ export function App() {
     try {
       await window.audioLibrary.cancelOperation(activeRequest);
     } catch (error) {
-      setErrorMessage(`Could not stop the worker: ${error instanceof Error ? error.message : String(error)}`);
+      setErrorMessage(`Could not stop the worker: ${error instanceof Error ? error.message : String(error)}`,
+        runOwnerScreenRef.current ?? screenRef.current);
     }
   }
 
@@ -2524,7 +2560,8 @@ export function App() {
       setPauseRequested(null);
       pauseRequestedRef.current = null;
       setRunMessage("Pause was not accepted; the operation may still be running.");
-      setErrorMessage(`Could not pause: ${error instanceof Error ? error.message : String(error)}`);
+      setErrorMessage(`Could not pause: ${error instanceof Error ? error.message : String(error)}`,
+        runOwnerScreenRef.current ?? screenRef.current);
     }
   }
 
@@ -2549,6 +2586,8 @@ export function App() {
     runStartedAtRef.current = performance.now();
     const title = operationInfo[work.operation as WorkflowOperation]?.title ?? work.operation;
     setRunOperationLabel(`${operation === "resume" ? "Resume" : "Retry failed files"}: ${title}`);
+    setRunOwner(work.operation === "scan" ? "catalog" : work.operation in operationInfo
+      ? work.operation as WorkflowOperation : "catalog");
     setRunMessage(operation === "resume"
       ? "Loading saved progress. Large jobs can take a while before scanning or processing continues…"
       : "Retrying the files that failed…");
@@ -2699,6 +2738,12 @@ export function App() {
               Stop
             </button>
           )}
+          {activeRequest && runOwnerScreen && runOwnerScreen !== screen && (
+            <button className="quiet-button" type="button" onClick={() => setScreen(runOwnerScreen)}
+              title={`Return to the active ${taskTitle(runOwnerScreen)} page.`}>
+              View {taskTitle(runOwnerScreen)}
+            </button>
+          )}
           <button
             ref={viewLogsButtonRef}
             className={`quiet-button ${runState === "failed" ? "attention-button" : ""}`}
@@ -2723,16 +2768,47 @@ export function App() {
                 : "Open Database"}
             </button>
           )}
-          <div className={`run-chip run-${runState}`}>
+          <div className={`run-chip run-${pageRunState}`}>
             <span className="state-dot" />
-            {runState === "running" ? "Working" :
+            {pageRunState === "running" ? "Working" :
               selectedOperation === "duplicates" && duplicateLoadingMessage ? "Checking" :
               selectedOperation === "duplicates" && catalogInventoryBlocked ? "Needs attention" :
-              runState === "succeeded" ? "Complete" :
-              runState === "failed" ? "Needs attention" : runState === "cancelled" ? "Stopped" :
-              runState === "paused" ? "Paused" : "Ready"}
+              pageRunState === "succeeded" ? "Complete" :
+              pageRunState === "failed" ? "Needs attention" : pageRunState === "cancelled" ? "Stopped" :
+              pageRunState === "paused" ? "Paused" : "Ready"}
           </div>
         </header>
+
+        {operationFailure && operationFailureScreen !== screen && operationFailureScreen && (
+          <div className="task-global-notice" role="status">
+            <strong>{taskTitle(operationFailureScreen)} needs attention.</strong>
+            <span>{operationFailure.message}</span>
+            <button type="button" className="quiet-button compact-button"
+              onClick={() => setScreen(operationFailureScreen)}>
+              View details
+            </button>
+            <button type="button" className="quiet-button compact-button"
+              aria-label={`Dismiss ${taskTitle(operationFailureScreen)} failure notice`}
+              onClick={() => { setOperationFailure(null); setPendingMassRemoval(null); }}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {errorMessage && errorScreen !== screen && (
+          <div className="task-global-notice" role="status">
+            <strong>{taskTitle(errorScreen ?? screen)} needs attention.</strong>
+            <span>{errorMessage}</span>
+            <button type="button" className="quiet-button compact-button"
+              onClick={() => setScreen(errorScreen ?? screen)}>
+              View details
+            </button>
+            <button type="button" className="quiet-button compact-button"
+              aria-label={`Dismiss ${taskTitle(errorScreen ?? screen)} notice`}
+              onClick={() => setErrorMessage("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {databaseTab && (
           <div className="settings-tabs database-tabs" role="tablist" aria-label="Database sections">
@@ -2878,15 +2954,16 @@ export function App() {
           </section>
         )}
 
-        {errorMessage && (
+        {errorMessage && errorScreen === screen && (
           <div className="alert" role="alert">
-            <strong>Could not continue</strong>
+            <strong>{pageTitle} needs attention</strong>
             <span>{errorMessage}</span>
             <button type="button" onClick={() => setErrorMessage("")} aria-label="Dismiss error">×</button>
           </div>
         )}
 
-        {operationFailure && <OperationFailure failure={operationFailure}
+        {operationFailure && operationFailureScreen === screen && <OperationFailure
+          operation={taskTitle(operationFailureScreen ?? screen)} failure={operationFailure}
           onChooseOutput={() => void chooseRecoveryOutput()} onViewLogs={() => setLogsOpen(true)}
           onConfirmCatalogUpdate={pendingMassRemoval && !isRunning
             ? () => void confirmCatalogMassRemoval() : undefined}
