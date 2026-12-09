@@ -20,4 +20,7 @@ bool Parse(const std::string& invocation, CommandLineOptions& options, std::stri
 // Identity of the work a resume would continue: the invocation without run-only choices (parallel jobs,
 // error policy) plus the configuration sections that shape the output.
 std::string Fingerprint(const std::string& invocation, const AppSettingsJson& settings);
+// An older catalog job can be upgraded only if its original, broader fingerprint still matches.
+bool MatchesLegacyCatalogFingerprint(const std::string& invocation, const AppSettingsJson& settings,
+    const std::string& fingerprint);
 }

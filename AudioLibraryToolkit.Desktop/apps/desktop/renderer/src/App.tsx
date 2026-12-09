@@ -103,7 +103,7 @@ const unfinishedStatusText: Record<string, string> = {
   interrupted: "Stopped unexpectedly",
   "failed-items": "Finished with failed files",
   failed: "Stopped after a failure",
-  stale: "Output changed since the run",
+  stale: "Output or recovery data unavailable",
   running: "Running in another window",
 };
 
@@ -580,6 +580,10 @@ export function App() {
   const activePauseScopeRef = useRef<PauseScope>("album");
   const [unfinishedWork, setUnfinishedWork] = useState<UnfinishedWork[]>([]);
   const [unfinishedMessage, setUnfinishedMessage] = useState("");
+  const [dismissedWorkNotice, setDismissedWorkNotice] = useState("");
+  const [refreshingUnfinishedWork, setRefreshingUnfinishedWork] = useState(false);
+  const unfinishedRefreshSequence = useRef(0);
+  const [dismissingWork, setDismissingWork] = useState(false);
   const [pendingResumeChanges, setPendingResumeChanges] = useState<{
     work: UnfinishedWork; skipSuspect: boolean;
   } | null>(null);
@@ -591,11 +595,18 @@ export function App() {
   useEffect(() => { if (activeRequest) setPendingMassRemoval(null); }, [activeRequest]);
 
   async function refreshUnfinishedWork() {
+    const sequence = ++unfinishedRefreshSequence.current;
+    setRefreshingUnfinishedWork(true);
     try {
-      setUnfinishedWork(await window.audioLibrary.listUnfinishedWork());
+      const jobs = await window.audioLibrary.listUnfinishedWork();
+      if (sequence !== unfinishedRefreshSequence.current) return;
+      setUnfinishedWork(jobs);
       setUnfinishedMessage("");
     } catch (error) {
+      if (sequence !== unfinishedRefreshSequence.current) return;
       setUnfinishedMessage(`Could not read unfinished work: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (sequence === unfinishedRefreshSequence.current) setRefreshingUnfinishedWork(false);
     }
   }
   const refreshUnfinishedWorkRef = useRef(refreshUnfinishedWork);
@@ -2566,17 +2577,28 @@ export function App() {
   }
 
   async function dismissUnfinishedWork(work: UnfinishedWork) {
+    const mayLeaveMarker = (work.operation === "convert" || work.operation === "repair") &&
+      work.status !== "failed-items";
     if (!window.confirm(
       `Forget this unfinished ${work.operation}?\n\n${work.input}\n\n` +
-      "Completed outputs stay where they are, but this run can no longer be resumed.")) {
+      (work.output ? `Output: ${work.output}\n\n` : "") +
+      "Completed outputs stay where they are, but this run can no longer be resumed." +
+      (mayLeaveMarker ? "\n\nIf an in-progress marker remains, it will block a new run into the same folder. " +
+        "Choose another output folder or resolve the marker before retrying there." : ""))) {
       return;
     }
+    setDismissedWorkNotice("");
+    setDismissingWork(true);
     try {
-      await window.audioLibrary.dismissUnfinishedWork(work.jobId);
+      const notice = await window.audioLibrary.dismissUnfinishedWork(work.jobId);
+      if (!notice) throw new Error("The backend did not confirm dismissal.");
+      setDismissedWorkNotice(notice);
+      await refreshUnfinishedWork();
     } catch (error) {
       setUnfinishedMessage(`Could not dismiss: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setDismissingWork(false);
     }
-    await refreshUnfinishedWork();
   }
 
   const settingsSave = configurationTab === "Backend connection" ? {
@@ -2730,24 +2752,39 @@ export function App() {
           </div>
         )}
 
-        {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage || pendingResumeChanges) && (
+        {!activeRequest && (unfinishedWork.length > 0 || unfinishedMessage || pendingResumeChanges || dismissedWorkNotice) && (
           <section className="unfinished-work" aria-label="Unfinished work">
             <div className="unfinished-head">
               <strong>Unfinished work</strong>
               <span>Paused or interrupted runs keep their progress. Resume continues from the last unfinished item.</span>
+              <button className="quiet-button compact-button" type="button"
+                disabled={refreshingUnfinishedWork || dismissingWork} onClick={() => void refreshUnfinishedWork()}>
+                Refresh unfinished work
+              </button>
             </div>
             {unfinishedMessage && <p className="unfinished-error">{unfinishedMessage}</p>}
+            {dismissedWorkNotice && (
+              <div className="unfinished-notice">
+                <p role="status">{dismissedWorkNotice}</p>
+                <button className="quiet-button compact-button" type="button"
+                  onClick={() => setDismissedWorkNotice("")}>Clear notice</button>
+              </div>
+            )}
             <ul>
               {unfinishedWork.map((work) => (
                 <li key={work.jobId} className={`unfinished-${work.status}`}>
                   <div className="unfinished-text">
                     <strong>{operationInfo[work.operation as WorkflowOperation]?.title ?? work.operation}</strong>
                     <span title={work.input}>{work.input}</span>
+                    {work.output && <span title={work.output}>Output: {work.output}</span>}
                     <span>{describeUnfinishedWork(work)}{work.updated ? ` Last saved ${work.updated}.` : ""}</span>
+                    {work.status === "stale" && (
+                      <span>Reconnect the output drive or restore the original output folder, then refresh. Resume is unavailable without the original recovery marker.</span>
+                    )}
                     {(work.operation === "scan" || work.operation === "catalog") && (
                       <span>Resume reloads saved results and checks the folder and track inventory again, then fetches only unfinished or changed records.</span>
                     )}
-                    {work.lastItem && work.status !== "failed-items" && (
+                    {work.lastItem && work.status !== "failed-items" && work.status !== "stale" && (
                       <span title={work.lastItem}>Will restart at: {work.lastItem}</span>
                     )}
                     {work.suspects.length > 0 && (
@@ -2759,18 +2796,18 @@ export function App() {
                   </div>
                   <div className="unfinished-actions">
                     {work.status === "failed-items" ? (
-                      <button className="quiet-button compact-button" type="button" disabled={!!activeRequest}
+                      <button className="quiet-button compact-button" type="button" disabled={refreshingUnfinishedWork || dismissingWork}
                         onClick={() => void continueUnfinishedWork(work, "retryFailedItems")}>
                         Retry failed files
                       </button>
                     ) : work.status !== "stale" && work.status !== "running" && (
                       <>
-                        <button className="quiet-button compact-button" type="button" disabled={!!activeRequest}
+                        <button className="quiet-button compact-button" type="button" disabled={refreshingUnfinishedWork || dismissingWork}
                           onClick={() => void continueUnfinishedWork(work, "resume")}>
                           Resume
                         </button>
                         {work.suspects.length > 0 && (
-                          <button className="quiet-button compact-button" type="button" disabled={!!activeRequest}
+                          <button className="quiet-button compact-button" type="button" disabled={refreshingUnfinishedWork || dismissingWork}
                             title="Resume, recording the files the run kept stopping on as failed instead of trying them again."
                             onClick={() => void continueUnfinishedWork(work, "resume", true)}>
                             Resume, skip problem files
@@ -2781,7 +2818,7 @@ export function App() {
                     {work.status !== "running" && (
                       <button className="quiet-button compact-button danger-text" type="button"
                         title="Remove this saved job from Unfinished work. This does not undo completed outputs or delete source audio."
-                        disabled={!!activeRequest} onClick={() => void dismissUnfinishedWork(work)}>
+                        disabled={refreshingUnfinishedWork || dismissingWork} onClick={() => void dismissUnfinishedWork(work)}>
                         Dismiss
                       </button>
                     )}
@@ -2798,7 +2835,8 @@ export function App() {
                   settings before resuming.
                 </p>
                 <div className="unfinished-actions">
-                  <button className="quiet-button compact-button" type="button" onClick={() => {
+                  <button className="quiet-button compact-button" type="button"
+                    disabled={refreshingUnfinishedWork || dismissingWork} onClick={() => {
                     const pending = pendingResumeChanges;
                     if (!window.confirm(
                       "Resume with the current output-shaping settings?\n\n" +

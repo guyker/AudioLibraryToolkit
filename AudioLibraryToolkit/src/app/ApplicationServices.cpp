@@ -191,8 +191,13 @@ bool bindJob(Jobs::JobBinding& job, const CommandLineOptions& options, const fs:
     const auto current = JobInvocation::Fingerprint(job.invocation, settings);
     if (current == job.fingerprint) return true;
     if (options.action == CommandAction::Catalog) {
+        if (JobInvocation::MatchesLegacyCatalogFingerprint(job.invocation, settings, job.fingerprint)) {
+            job.fingerprint = current;
+            return true;
+        }
         jobFailure("Catalog job " + job.id + " was started with different settings. "
-            "Restore them before resuming, or start a new catalog run.");
+            "Restore them before resuming, or dismiss this job before starting a new catalog run. "
+            "Dismissing discards its saved progress.");
         return false;
     }
     if (!options.acceptJobChanges) {
@@ -225,7 +230,8 @@ std::string describeRecord(const Jobs::JobRecord& record)
 std::string nextStep(const Jobs::JobRecord& record)
 {
     if (record.status == "running") return "running in process " + std::to_string(record.pid);
-    if (record.status == "stale") return "output no longer marked in progress: AudioLibraryToolkit jobs dismiss " + record.id;
+    if (record.status == "stale") return "reconnect the output drive or restore the original output folder, then list "
+        "jobs again. If recovery data is gone: AudioLibraryToolkit jobs dismiss " + record.id;
     if (record.status == "failed-items") return "retry the failed files: AudioLibraryToolkit jobs retry " + record.id;
     return "continue: AudioLibraryToolkit resume " + record.id;
 }
@@ -305,9 +311,9 @@ int manageJobs(const CommandLineOptions& options)
         std::string error;
         if (!Jobs::RemoveRecord(record->id, error)) return jobFailure("Cannot dismiss job " + record->id + ": " + error);
         std::cout << "Dismissed job " << record->id << ". Its output folder was not changed: " << record->output << '\n';
-        if (record->status != "stale" && record->status != "failed-items") {
-            std::cout << "The output still carries its in-progress marker; move it away or remove the marker before "
-                         "running the same operation into it again.\n";
+        if ((record->operation == "convert" || record->operation == "repair") && record->status != "failed-items") {
+            std::cout << "If the output still carries its in-progress marker, choose another output folder or "
+                         "resolve the marker before running the same operation into it again.\n";
         }
         return 0;
     }

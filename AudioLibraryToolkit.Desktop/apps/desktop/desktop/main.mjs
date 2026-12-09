@@ -321,7 +321,7 @@ async function runUnfinishedWorkOperation(operation, jobId) {
     operation,
     parameters: {
       ...(settings.configPath.trim() ? { configPath: settings.configPath.trim() } : {}),
-      ...(operation === "listUnfinishedWork" ? {} : { jobId }),
+      ...(operation === "listUnfinishedWork" ? { includeStale: true } : { jobId }),
     },
   }).catch((error) => {
     // A toolkit without unfinished-work support has nothing to list.

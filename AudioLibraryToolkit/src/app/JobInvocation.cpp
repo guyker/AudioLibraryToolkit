@@ -265,7 +265,8 @@ bool JobInvocation::Parse(const std::string& invocation, CommandLineOptions& opt
     return true;
 }
 
-std::string JobInvocation::Fingerprint(const std::string& invocation, const AppSettingsJson& settings)
+namespace {
+std::string fingerprintJob(const std::string& invocation, const AppSettingsJson& settings, bool legacyCatalog)
 {
     rapidjson::Document identity;
     identity.SetObject();
@@ -315,7 +316,15 @@ std::string JobInvocation::Fingerprint(const std::string& invocation, const AppS
         if (operation == "catalog") {
             for (const auto* key : { "Catalog", "MediaDirectoryList", "CatalogExtensions", "FFmpeg", "JsonBatchTargetBytes" }) {
                 if (const auto* value = find(key)) {
-                    shaping.AddMember(rapidjson::Value(key, allocator), rapidjson::Value(*value, allocator), allocator);
+                    if (!legacyCatalog && std::string_view(key) == "FFmpeg") {
+                        rapidjson::Value extraction(rapidjson::kObjectType);
+                        copyMember(extraction, *value, "Probe", allocator);
+                        copyMember(extraction, *value, "Analysis", allocator);
+                        shaping.AddMember(rapidjson::Value(key, allocator), extraction, allocator);
+                    }
+                    else {
+                        shaping.AddMember(rapidjson::Value(key, allocator), rapidjson::Value(*value, allocator), allocator);
+                    }
                 }
             }
         }
@@ -326,4 +335,16 @@ std::string JobInvocation::Fingerprint(const std::string& invocation, const AppS
     JsonWriter writer(buffer);
     identity.Accept(writer);
     return Jobs::Fingerprint(buffer.GetString());
+}
+}
+
+std::string JobInvocation::Fingerprint(const std::string& invocation, const AppSettingsJson& settings)
+{
+    return fingerprintJob(invocation, settings, false);
+}
+
+bool JobInvocation::MatchesLegacyCatalogFingerprint(const std::string& invocation,
+    const AppSettingsJson& settings, const std::string& fingerprint)
+{
+    return fingerprintJob(invocation, settings, true) == fingerprint;
 }

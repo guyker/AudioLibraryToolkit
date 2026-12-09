@@ -81,8 +81,10 @@ request reports an error instead of pretending to pause. A pause arriving betwee
 next source from starting; the UI explains that unstarted sources need a new run because they have no worker job to
 resume. Paused and interrupted runs appear under **Unfinished work** with Resume, Resume skipping problem files,
 Retry failed items and Dismiss. Jobs refresh when the executable/configuration connection changes, as well as on
-startup and after an operation. The panel hides during an active run and reappears if work remains after completion
-or launch failure. Scan entries explain the repeated inventory check and reuse of saved results. If Resume reports
+startup and after an operation. Jobs with unavailable output or recovery data remain visible without Resume;
+after reconnecting storage, use **Refresh unfinished work**. Dismiss preserves outputs and explains when an
+in-progress marker can still block a new run into the same folder. The panel hides during an active run and reappears
+if work remains after completion or launch failure. Scan entries explain the repeated inventory check and reuse of saved results. If Resume reports
 that output-shaping settings changed, Desktop offers **Resume with current settings…** as a separate confirmed
 action; ordinary Resume never sends `acceptChanges` silently. Before a window closes or the app quits during work,
 Desktop requests the saved pause policy, waits up to 20 seconds, then stops the worker and waits up to five seconds

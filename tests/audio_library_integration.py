@@ -835,6 +835,13 @@ class ConversionTests(unittest.TestCase):
         env = self.job_environment()
         [record] = self.job_records(env)
         destination = self.output / "converted-mp3" / library.name
+        offline = destination.with_name(destination.name + "-offline")
+        destination.rename(offline)
+        self.assertEqual(self.job_records(env), [])
+        [stale] = self.job_records(env, "--all")
+        self.assertEqual((stale["jobId"], stale["status"]), (record["jobId"], "stale"))
+        offline.rename(destination)
+        self.assertEqual(self.job_records(env)[0]["status"], "paused")
         before = sorted(p.relative_to(destination) for p in destination.rglob("*"))
         dismissed = run(ARGS.converter, "jobs", "dismiss", record["jobId"], env=env)
         self.assertEqual(dismissed.returncode, 0, dismissed.stdout + dismissed.stderr)
@@ -980,9 +987,18 @@ class ConversionTests(unittest.TestCase):
         refused = run(ARGS.converter, "resume", record["jobId"], "--accept-changes", env=env)
         self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
         self.assertIn("Restore them before resuming", refused.stdout + refused.stderr)
+        self.assertIn("dismiss this job before starting a new catalog run", refused.stdout + refused.stderr)
         self.assertFalse(database.exists())
 
-        config.write_text(json.dumps(settings), encoding="utf-8")
+        changed_probe = {**settings, "Tools": {"FFmpeg": {"Probe": {"SizeBytes": 123456}}}}
+        config.write_text(json.dumps(changed_probe), encoding="utf-8")
+        refused = run(ARGS.converter, "resume", record["jobId"], "--accept-changes", env=env)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn("Restore them before resuming", refused.stdout + refused.stderr)
+        self.assertFalse(database.exists())
+
+        changed_mp3 = {**settings, "Tools": {"FFmpeg": {"Mp3": {"VbrQuality": 9}}}}
+        config.write_text(json.dumps(changed_mp3), encoding="utf-8")
         job_dir = self.work / "job-state" / "jobs" / record["jobId"]
         saved_job = self.work / "saved-catalog-job"
         shutil.copytree(job_dir, saved_job)

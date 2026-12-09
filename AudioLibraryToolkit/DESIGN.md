@@ -1123,6 +1123,9 @@ Inventory remains read-only and does not recreate views or migrate the catalog.
   track at the requested tier is journaled before its progress event; resume overlays those records on batch checkpoints,
   validates their source fingerprints and tiers, and reuses them without publishing a partial catalog. Published JSON
   batching remains unchanged. Resume progress uses the original operation's stage weights.
+  Catalog job fingerprints include FFmpeg probe and analysis settings, not encoder settings. Older catalog
+  jobs can upgrade the fingerprint after their original settings are verified; an incompatible job must
+  restore its settings or be dismissed before a new run can claim its reservation.
   Journal reopening separates an unterminated crash tail before appending the new session. Failure to persist initial
   registry/session state refuses media work; later journal/registry write failures log an error and request a safe stop
   (`job-state-write-failed`). Appends flush to the OS, not necessarily through a device's write cache.

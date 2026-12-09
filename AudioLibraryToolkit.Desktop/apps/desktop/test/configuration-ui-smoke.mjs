@@ -133,6 +133,10 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
       window.jobListCalls++;
       return structuredClone(window.unfinishedJobs ?? []);
     },
+    dismissUnfinishedWork: async (jobId) => {
+      window.unfinishedJobs = window.unfinishedJobs.filter((job) => job.jobId !== jobId);
+      return "Dismissed saved conversion. If an in-progress marker remains, choose another output folder.";
+    },
     getDuplicateSelectionProfiles: async () => {
       const edited = structuredClone(profiles);
       edited.profiles[0].scoreMargin = 15;
@@ -375,6 +379,23 @@ async function exercisePauseSettings() {
   button("Resume").click();
   await until(() => document.body.innerText.includes("Fixture worker launch failed") && button("Resume"));
   const restoredAfterLaunchFailure = !!document.querySelector('[aria-label="Unfinished work"]');
+  window.unfinishedJobs = [{ ...window.unfinishedJobs[0], operation: "convert", status: "stale" }];
+  button("Refresh unfinished work").click();
+  await until(() => document.body.innerText.includes("Reconnect the output drive"));
+  if (button("Resume") || !document.body.innerText.includes("Output: C:\\generated-output")) {
+    throw Error("An unavailable job must show its output and must not offer Resume");
+  }
+  window.unfinishedJobs[0].status = "paused";
+  button("Refresh unfinished work").click();
+  await until(() => button("Resume") && !button("Resume").disabled);
+  window.runPrompts.length = 0;
+  button("Dismiss").click();
+  await until(() => document.body.innerText.includes("Dismissed saved conversion") && !button("Resume"));
+  if (!window.runPrompts.some((message) => message.includes("in-progress marker"))) {
+    throw Error("Dismiss confirmation must explain the output marker");
+  }
+  button("Clear notice").click();
+  await until(() => !document.querySelector('[aria-label="Unfinished work"]'));
   return { draftOnly, singlePause, savedTrackPolicy, librarySaveWasIsolated, configDraftPreserved,
     flacOverridePreserved, acceptChangesWasConfirmed, rejectionIsExplicit, pendingSurvivesProgress,
     previewNotPausable, scanResumeExplained, hiddenDuringResume, restoredAfterLaunchFailure };

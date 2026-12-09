@@ -40,6 +40,9 @@ Convert, repair and scan offer one **Pause** button. Choose **After the current 
 The saved policy also applies when resuming. Paused or interrupted (crashed or killed) runs
 are listed under **Unfinished work**, where you can resume, retry failed items or dismiss them; the desktop and
 toolkit must be updated together for this feature.
+If a job's output drive is unavailable, reconnect it and select **Refresh unfinished work**. Dismissing a
+conversion or repair does not remove its in-progress marker; if it remains, use a different output folder
+or resolve the marker before reusing that folder.
 Same-root and parent/child collections cannot be selected together, even with folder exclusions.
 Only overlapping collections enabled in Settings start unchecked, with an explanation; unrelated enabled collections
 stay selected. Disabled overlapping entries do not deselect them. Settings is never changed automatically. Deselect one

@@ -621,6 +621,8 @@ h1 { margin-bottom: 7px; font-size: clamp(26px, 2.5vw, 34px); font-weight: 500; 
 .unfinished-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; color: var(--muted); }
 .unfinished-head strong { color: #ecd3a0; font-weight: 500; font-size: 13px; }
 .unfinished-error { color: #e5b3a9; margin: 8px 0 0; }
+.unfinished-notice { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 8px; }
+.unfinished-notice p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .unfinished-work ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
 .unfinished-work li { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--line); }
 .unfinished-work li.unfinished-interrupted, .unfinished-work li.unfinished-failed { border-color: rgba(203, 107, 88, .45); }

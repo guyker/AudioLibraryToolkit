@@ -46,6 +46,9 @@ written to source libraries. Job state has two parts:
   output-shaping configuration unless `--accept-changes` is given, refuses a marker whose `run.json` names another
   job, and refuses a job whose output lost its in-progress marker (`stale`). `--jobs` overrides parallelism for the
   resumed session.
+  Catalog resume does not accept extraction-setting changes. Restore the original settings to resume, or
+  dismiss the job before starting over. New catalog fingerprints exclude encoder settings; an older job
+  first needs to match its original fingerprint before it can switch to the narrower check.
 - **Poison items.** Items that were active when two consecutive sessions stopped abnormally are listed as suspects.
   `--skip-suspect` (menu `SKIP`, desktop *Resume, skip problem files*) sets them aside.
 - **Retry failed only.** `jobs retry <id>` (menu `RETRY`, desktop *Retry failed files*) reruns only the failed items of
