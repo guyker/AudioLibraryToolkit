@@ -545,7 +545,8 @@ CLI returns non-zero when there are findings requiring manual review or when an 
 Repair preparation rejects a source root or any discovered source entry that is a symlink or reparse point,
 including regular-file links. Repair output remains separate from the source; staging uses held directory handles
 and no-follow file creation, then verifies before publication. Output directory chains are revalidated before
-staging, installation and report writes. Windows publication uses the anchored, checked output path and verifies
+staging, installation and report writes. Windows holds directory handles without delete sharing; removal of a marker
+reopens it for deletion and checks that its directory identity is unchanged. Windows publication uses the anchored, checked output path and verifies
 the installed file identity. Before staged content verification, Windows closes the flushed writer and reopens
 the same regular file under a read-only handle that excludes writes and deletion. Identity and size must survive
 that transition; its finalized last-write time becomes the publication baseline, avoiding false change alarms

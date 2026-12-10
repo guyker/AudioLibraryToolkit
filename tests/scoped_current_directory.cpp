@@ -255,6 +255,12 @@ int runFixture([[maybe_unused]] bool longPath, [[maybe_unused]] bool extendedPat
         require(fs::is_regular_file(outputSentinel), "Resolved output was not created");
 
 #ifdef _WIN32
+        const auto renamedSentinel = anchor.ResolvePath("renamed-output.txt");
+        fs::rename(cleanupPath(outputSentinel), cleanupPath(renamedSentinel), ec);
+        require(!ec, "Anchored output prevented a file rename");
+        fs::rename(cleanupPath(renamedSentinel), cleanupPath(outputSentinel), ec);
+        require(!ec, "Could not restore the renamed output file");
+
         const auto extendedOutput = PlatformUtils::WindowsLongPath(output);
         const auto movedOutput = PlatformUtils::WindowsLongPath(output.parent_path() / "moved-output");
         fs::rename(extendedOutput, movedOutput, ec);

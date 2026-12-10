@@ -5,7 +5,7 @@ title: "Apply suspect exclusions to repair destinations during planning"
 area: [AudioLibraryToolkit]
 status: active
 created: 2026-12-04
-reviewed: 2026-12-04
+reviewed: 2026-12-10
 cites:
   - path: AudioLibraryToolkit/src/repair/AudioRepair.cpp
     symbol: "AudioRepair::Prepare"

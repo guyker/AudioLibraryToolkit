@@ -319,7 +319,7 @@ public:
             throw std::runtime_error("Repair output root is a reparse point.");
         }
         rootHandle->handle = ::CreateFileW(PlatformUtils::WindowsLongPath(_root).c_str(),
-            FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (rootHandle->handle == INVALID_HANDLE_VALUE) {
             throw fs::filesystem_error("Cannot open repair output root", _root,
@@ -402,6 +402,44 @@ public:
         auto directory = Directory(relative.parent_path(), false);
         auto marker = Directory(relative, false);
 #ifdef _WIN32
+        BY_HANDLE_FILE_INFORMATION expected{};
+        if (!GetFileInformationByHandle(marker->handle, &expected)) {
+            throw fs::filesystem_error("Cannot inspect repair marker", _root / relative,
+                std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+        }
+        // A DELETE-access directory handle blocks renames of its children on Windows. Reopen
+        // only for removal, retaining the original identity across the reopen.
+        SafeOutputDirectoryHandle original;
+        original.handle = CreateFileW(PlatformUtils::WindowsLongPath(_root / relative).c_str(),
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (original.handle == INVALID_HANDLE_VALUE) {
+            throw fs::filesystem_error("Cannot retain repair marker identity", _root / relative,
+                std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+        }
+        if (!CloseHandle(marker->handle)) {
+            throw fs::filesystem_error("Cannot release repair marker", _root / relative,
+                std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+        }
+        marker->handle = INVALID_HANDLE_VALUE;
+        marker->handle = CreateFileW(PlatformUtils::WindowsLongPath(_root / relative).c_str(),
+            DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (marker->handle == INVALID_HANDLE_VALUE) {
+            throw fs::filesystem_error("Cannot open repair marker for removal", _root / relative,
+                std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+        }
+        BY_HANDLE_FILE_INFORMATION actual{};
+        if (!GetFileInformationByHandle(marker->handle, &actual)) {
+            throw fs::filesystem_error("Cannot inspect repair marker for removal", _root / relative,
+                std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+        }
+        if ((actual.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+            (actual.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+            actual.dwVolumeSerialNumber != expected.dwVolumeSerialNumber ||
+            actual.nFileIndexHigh != expected.nFileIndexHigh || actual.nFileIndexLow != expected.nFileIndexLow) {
+            throw std::runtime_error("Repair marker changed before removal: " + utf8(_root / relative));
+        }
         FILE_DISPOSITION_INFO disposition{ TRUE };
         if (!SetFileInformationByHandle(marker->handle, FileDispositionInfo,
                 &disposition, sizeof(disposition))) {
@@ -499,7 +537,7 @@ private:
                 }
             }
             child->handle = ::CreateFileW(PlatformUtils::WindowsLongPath(childPath).c_str(),
-                DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (child->handle == INVALID_HANDLE_VALUE) {
                 throw fs::filesystem_error("Cannot open repair output directory", childPath,

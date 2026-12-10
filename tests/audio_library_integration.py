@@ -3042,6 +3042,7 @@ class ConversionTests(unittest.TestCase):
         (album / "notes.txt").write_bytes(b"keep")
         (album / "track.flac").write_bytes(add_vorbis_comments(self.repair_fixture.read_bytes(),
                                                                ["CDTOC=A+96+1234", "CDTOC=A+96+1234"]))
+        sources = {p: p.read_bytes() for p in self.source.rglob("*") if p.is_file()}
         result = self.repair()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = self.output / "repaired-metadata" / self.source.name
@@ -3050,6 +3051,9 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual((output / "album" / "notes.txt").read_bytes(), b"keep")
         report = json.loads((output / "repair-report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["repairedFiles"], 2)
+        self.assertTrue((output / "repair-summary.html").is_file())
+        self.assertFalse((output / ".repair-in-progress").exists())
+        self.assertEqual({p: p.read_bytes() for p in self.source.rglob("*") if p.is_file()}, sources)
 
     def test_flac_reports_current_album_folder_during_conversion(self):
         first = self.source / "Artist A" / "Album \u97f3"

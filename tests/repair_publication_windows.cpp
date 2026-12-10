@@ -9,11 +9,14 @@
 
 namespace publication_test
 {
-enum class Mutation { None, TimestampOnWriterClose, ReplaceAfterVerification, ContentAfterVerification };
+enum class Mutation { None, TimestampOnWriterClose, ReplaceAfterVerification, ContentAfterVerification,
+    ReplaceMarkerOnClose };
 Mutation mutation = Mutation::None;
 HANDLE writer = INVALID_HANDLE_VALUE;
 HANDLE reader = INVALID_HANDLE_VALUE;
+HANDLE marker = INVALID_HANDLE_VALUE;
 std::filesystem::path temporary;
+std::filesystem::path markerPath;
 bool injected = false;
 
 HANDLE WINAPI createFile(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
@@ -28,6 +31,13 @@ HANDLE WINAPI createFile(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATT
         access == GENERIC_READ && std::filesystem::path(path) == temporary) {
         reader = handle;
     }
+    else if (handle != INVALID_HANDLE_VALUE && marker == INVALID_HANDLE_VALUE &&
+        mutation == Mutation::ReplaceMarkerOnClose &&
+        access == (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES) &&
+        std::filesystem::path(path).filename() == ".repair-in-progress") {
+        marker = handle;
+        markerPath = path;
+    }
     return handle;
 }
 
@@ -35,6 +45,7 @@ BOOL WINAPI closeHandle(HANDLE handle)
 {
     const bool isWriter = handle == writer;
     const bool isReader = handle == reader;
+    const bool isMarker = handle == marker;
     FILETIME timestamp{};
     if (isWriter && mutation == Mutation::TimestampOnWriterClose) {
         BY_HANDLE_FILE_INFORMATION information{};
@@ -59,6 +70,12 @@ BOOL WINAPI closeHandle(HANDLE handle)
     if (!result) return result;
     if (isWriter) writer = INVALID_HANDLE_VALUE;
     if (isReader) reader = INVALID_HANDLE_VALUE;
+    if (isMarker) marker = INVALID_HANDLE_VALUE;
+    if (isMarker && mutation == Mutation::ReplaceMarkerOnClose && !injected) {
+        std::filesystem::rename(markerPath, markerPath.parent_path() / "displaced-marker");
+        std::filesystem::create_directory(markerPath);
+        injected = true;
+    }
     if (isReader && !injected && mutation == Mutation::ReplaceAfterVerification) {
         std::filesystem::rename(temporary, temporary.parent_path() / "displaced.tmp");
         std::ofstream replacement(temporary, std::ios::binary);
@@ -123,6 +140,52 @@ void runCase(const fs::path& root, publication_test::Mutation mutation, bool suc
         require(read(publication_test::temporary) == "altered", "Unowned replacement was deleted.");
     }
 }
+
+void checkDirectoryHandles(const fs::path& root)
+{
+    fs::create_directory(root);
+    SafeOutputTree output(root, root.parent_path() / "source");
+    output.CreateDirectoryExclusive(".repair-in-progress");
+    output.EnsureDirectory("album");
+    const auto marker = root / ".repair-in-progress";
+    std::ofstream(marker / "run.json.tmp") << "identity";
+    fs::rename(marker / "run.json.tmp", marker / "run.json");
+    require(read(marker / "run.json") == "identity", "Job identity rename failed.");
+    auto staged = output.CreateOutputFile(fs::path("album") / "staged.tmp");
+    staged->Write("content", 7);
+    staged->Flush();
+    require(staged->Install("report.json", false), "Publication in a nested output directory failed.");
+    require(read(root / "album" / "report.json") == "content", "Nested report differs.");
+    const auto moved = root / "moved-marker";
+    const bool movedMarker = ::MoveFileExW(marker.c_str(), moved.c_str(), 0);
+    const auto moveError = GetLastError();
+    require(!movedMarker && moveError == ERROR_SHARING_VIOLATION, "Held marker could be renamed.");
+    fs::remove(marker / "run.json");
+    output.RemoveDirectory(".repair-in-progress");
+    require(!fs::exists(marker), "Completed marker was not removed.");
+}
+
+void checkMarkerReplacement(const fs::path& root)
+{
+    fs::create_directory(root);
+    publication_test::mutation = publication_test::Mutation::ReplaceMarkerOnClose;
+    publication_test::injected = false;
+    {
+        SafeOutputTree output(root, root.parent_path() / "source");
+        output.CreateDirectoryExclusive(".repair-in-progress");
+        bool rejected = false;
+        try {
+            output.RemoveDirectory(".repair-in-progress");
+        }
+        catch (const std::runtime_error& error) {
+            rejected = std::string(error.what()).find("Repair marker changed before removal") != std::string::npos;
+        }
+        require(publication_test::injected && rejected, "Replaced marker was not rejected.");
+        require(fs::is_directory(root / ".repair-in-progress"), "Replacement marker was removed.");
+        require(fs::is_directory(root / "displaced-marker"), "Original marker was removed.");
+    }
+    publication_test::mutation = publication_test::Mutation::None;
+}
 }
 
 int main()
@@ -150,6 +213,8 @@ int main()
                 "Verified staging did not exclude external writers.");
         }
         require(fs::is_empty(root / "locked"), "Cancelled verified staging was not cleaned up.");
+        checkDirectoryHandles(root / "directories");
+        checkMarkerReplacement(root / "marker-replacement");
         runCase(root / "timestamp", publication_test::Mutation::TimestampOnWriterClose, true);
         runCase(root / "replacement", publication_test::Mutation::ReplaceAfterVerification, false);
         runCase(root / "content", publication_test::Mutation::ContentAfterVerification, false);

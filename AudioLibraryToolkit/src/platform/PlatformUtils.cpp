@@ -375,7 +375,7 @@ std::wstring extendedWindowsPath(const std::filesystem::path& path)
 
 HANDLE openLockedDirectory(const std::filesystem::path& path, DWORD& error)
 {
-    const auto handle = CreateFileW(extendedWindowsPath(path).c_str(), DELETE | FILE_READ_ATTRIBUTES,
+    const auto handle = CreateFileW(extendedWindowsPath(path).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {

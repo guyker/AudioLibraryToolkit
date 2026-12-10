@@ -125,6 +125,8 @@ of terminal control sequences. Phase boundaries are retained in the session log 
 - [ ] A clean library publishes JSON (`no-repairs-needed`) and HTML reports, copies no audio, and removes the
       in-progress marker. Windows writer-close timestamp finalization does not cause a false publication failure;
       replaced temporaries and modified content still fail verification.
+- [ ] On Windows, job identity and nested repaired files can be installed while output directory guards are held;
+      marker cleanup refuses a replaced directory, and source files remain unchanged.
 - [ ] Large destination conflict sets show only console counts/output locations and guidance; all conflict
       paths are retained in the session log when error-level file logging is enabled.
 - [ ] Preparation displays progress before confirmation without writing repair output; cancellation keeps sources unchanged.

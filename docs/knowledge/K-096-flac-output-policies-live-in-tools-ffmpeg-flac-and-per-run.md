@@ -5,7 +5,7 @@ title: "FLAC output policies live in Tools.FFmpeg.Flac and per-run overrides are
 area: [AudioLibraryToolkit]
 status: active
 created: 2026-12-03
-reviewed: 2026-12-03
+reviewed: 2026-12-10
 cites:
   - path: AudioLibraryToolkit/src/app/AppSettings.cpp
     symbol: "AppSettingsJson::ApplyFlacOverrides"
