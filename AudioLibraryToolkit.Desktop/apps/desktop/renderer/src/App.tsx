@@ -13,7 +13,10 @@ import type {
   WorkerOperationParameters,
   WorkerProgressSnapshot,
 } from "@audio-library/worker-client";
-import type { BackendConfigurationSnapshot, CatalogReplacement, DuplicateSelectionProfiles } from "./bridge";
+import type {
+  BackendConfigurationSnapshot, CatalogReplacement, DuplicateSelectionProfiles, SessionNotification,
+  SessionNotificationOwner,
+} from "./bridge";
 import { LogViewer } from "./LogViewer";
 import {
   CollectionDatabaseActions, DatabaseMaintenance, DatabaseOverview, databaseTabs, type DatabaseTab,
@@ -160,6 +163,17 @@ function describeUnfinishedWork(work: UnfinishedWork): string {
 function reportDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function describeSessionNotification(item: SessionNotification, taskTitle: (owner: Screen) => string) {
+  switch (item.kind) {
+    case "operationFailure": return `${taskTitle(item.owner)} failed: ${item.message}`;
+    case "taskError": return `${taskTitle(item.owner)} needs attention: ${item.message}`;
+    case "dismissedJob": return item.message;
+    case "resumeSettingsChanged": return `${taskTitle(item.owner)} needs review before resuming.`;
+    case "closedDuringOperation": return item.message;
+    case "restoreWarning": return "Some previous notifications could not be restored.";
+  }
 }
 
 interface Settings {
@@ -621,6 +635,11 @@ export function App() {
   } | null>(null);
   const [errorMessage, setErrorMessageState] = useState("");
   const [operationFailure, setOperationFailureState] = useState<OperationFailureDetails | null>(null);
+  const [restoredNotifications, setRestoredNotifications] = useState<SessionNotification[]>([]);
+  const [sessionStateReady, setSessionStateReady] = useState(false);
+  const [sessionStateError, setSessionStateError] = useState("");
+  const [expandedRestoredNotification, setExpandedRestoredNotification] = useState("");
+  const currentNotificationItemsRef = useRef(new Map<string, SessionNotification>());
   function setErrorMessage(message: string, owner: Screen = screenRef.current) {
     setErrorMessageState(message);
     setErrorScreen(message ? owner : null);
@@ -638,6 +657,7 @@ export function App() {
   const pauseRequestedRef = useRef<PauseScope | null>(null);
   const activePauseScopeRef = useRef<PauseScope>("album");
   const [unfinishedWork, setUnfinishedWork] = useState<UnfinishedWork[]>([]);
+  const [unfinishedWorkLoaded, setUnfinishedWorkLoaded] = useState(false);
   const [unfinishedMessage, setUnfinishedMessage] = useState("");
   const [dismissedWorkNotice, setDismissedWorkNotice] = useState("");
   const [refreshingUnfinishedWork, setRefreshingUnfinishedWork] = useState(true);
@@ -660,6 +680,7 @@ export function App() {
       const jobs = await window.audioLibrary.listUnfinishedWork();
       if (sequence !== unfinishedRefreshSequence.current) return;
       setUnfinishedWork(jobs);
+      setUnfinishedWorkLoaded(true);
       setUnfinishedMessage("");
     } catch (error) {
       if (sequence !== unfinishedRefreshSequence.current) return;
@@ -996,26 +1017,148 @@ export function App() {
   const metadata = selectedOperation ? operationInfo[selectedOperation] : null;
   const pageTitle = databaseTab ? "Database" : metadata?.title ?? "Settings";
   const pageRunState: RunState = runOwnerScreen === screen ? runState : "idle";
-  const taskTitle = (owner: Screen) => owner in operationInfo
+  const taskTitle = (owner: SessionNotificationOwner) => owner in operationInfo
     ? operationInfo[owner as WorkflowOperation].title
     : owner === "catalogManager" ? "Saved collections"
       : owner === "database" || owner === "databaseMaintenance" ? "Database" : "Settings";
-  const workScreen = (work: UnfinishedWork): WorkflowOperation => work.operation === "scan" ? "catalog"
-    : work.operation in operationInfo ? work.operation as WorkflowOperation : "catalog";
+  const workScreen = (work: UnfinishedWork): SessionNotificationOwner => work.operation === "scan" ? "catalog"
+    : work.operation in operationInfo ? work.operation as SessionNotificationOwner : "catalog";
+  const restoredResumeJobs = new Map(unfinishedWork.map((work) => [work.jobId, work]));
+  const visibleRestoredNotifications = restoredNotifications.filter((item) =>
+    item.kind !== "resumeSettingsChanged" ||
+    (unfinishedWorkLoaded && restoredResumeJobs.has(item.jobId)));
   const pageUnfinishedWork = unfinishedWork.filter((work) => workScreen(work) === screen);
   const otherUnfinishedWork = [...unfinishedWork.reduce((owners, work) => {
     const owner = workScreen(work);
     if (owner !== screen) owners.set(owner, (owners.get(owner) ?? 0) + 1);
     return owners;
-  }, new Map<WorkflowOperation, number>())];
+  }, new Map<SessionNotificationOwner, number>())];
   const pageResumeChanges = pendingResumeChanges && workScreen(pendingResumeChanges.work) === screen
     ? pendingResumeChanges : null;
   const notificationsRef = useRef<HTMLDetailsElement>(null);
+  const notificationsDrawerId = useId();
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const notificationCount = Number(Boolean(operationFailure)) + Number(Boolean(errorMessage)) +
     Number(Boolean(folderScopeError) || !folderScopesReady || folderScopeSaving) +
+    Number(Boolean(sessionStateError)) + visibleRestoredNotifications.length +
     (!activeRequest ? unfinishedWork.length + Number(Boolean(unfinishedMessage)) +
       Number(Boolean(dismissedWorkNotice)) + Number(refreshingUnfinishedWork || dismissingWork) +
       Number(Boolean(pendingResumeChanges)) : 0);
+  const priorityJobs = !activeRequest ? unfinishedWork.filter((work) =>
+    work.status === "interrupted" || work.status === "failed" || work.status === "failed-items" ||
+    work.status === "stale" ||
+    (work.status === "paused" && Boolean(work.pauseReason) && work.pauseReason !== "user")) : [];
+  const priorityNotices = [
+    ...(operationFailure
+      ? [`${taskTitle(operationFailureScreen ?? screen)}: ${operationFailure.message}`] : []),
+    ...(errorMessage ? [`${taskTitle(errorScreen ?? screen)}: ${errorMessage}`] : []),
+    ...(folderScopeError ? [`Folder selections: ${folderScopeError}`] : []),
+    ...(!activeRequest && unfinishedMessage ? [unfinishedMessage] : []),
+    ...(!activeRequest && pendingResumeChanges
+      ? [`${taskTitle(workScreen(pendingResumeChanges.work))}: Output-shaping settings changed. Review before resuming.`] : []),
+    ...priorityJobs.map((work) => `${taskTitle(workScreen(work))}: ${describeUnfinishedWork(work)}`),
+    ...visibleRestoredNotifications
+      .filter((item) => item.kind !== "dismissedJob")
+      .map((item) => describeSessionNotification(item, taskTitle)),
+    ...(sessionStateError ? [`Saved session state: ${sessionStateError}`] : []),
+  ];
+  const priorityIsError = Boolean(operationFailure || errorMessage || folderScopeError ||
+    (!activeRequest && unfinishedMessage) || sessionStateError ||
+    priorityJobs.some((work) => work.status === "failed" || work.status === "failed-items") ||
+    visibleRestoredNotifications.some((item) =>
+      item.kind === "operationFailure" || item.kind === "taskError" || item.kind === "restoreWarning"));
+  const notificationPersistenceVersion = useRef(0);
+  useEffect(() => {
+    let active = true;
+    void window.audioLibrary.getSessionState().then(({ state }) => {
+      if (!active) return;
+      setRestoredNotifications(state.notifications);
+      setSessionStateReady(true);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      setSessionStateError(`Could not restore saved notifications: ${
+        error instanceof Error ? error.message : String(error)}`);
+      setSessionStateReady(true);
+    });
+    const unsubscribe = window.audioLibrary.onSessionStateError(({ message }) => {
+      if (active) setSessionStateError(message);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+  useEffect(() => {
+    if (!sessionStateReady || !unfinishedWorkLoaded) return;
+    setRestoredNotifications((current) => {
+      const next = current.filter((item) => item.kind !== "resumeSettingsChanged" ||
+        restoredResumeJobs.has(item.jobId));
+      return next.length === current.length ? current : next;
+    });
+  }, [sessionStateReady, unfinishedWorkLoaded, unfinishedWork]);
+  useEffect(() => {
+    if (!sessionStateReady) return;
+    const priorItems = currentNotificationItemsRef.current;
+    const currentItems = new Map<string, SessionNotification>();
+    const now = new Date().toISOString();
+    const connection = { backendPath: settings.backendPath, configPath: settings.configPath };
+    const createItem = <T extends SessionNotification>(
+      key: string, value: (base: Pick<SessionNotification, "id" | "createdAt" | "connection">) => T,
+    ): T => {
+      const previous = priorItems.get(key);
+      const item = value({
+        id: previous?.id ?? crypto.randomUUID(),
+        createdAt: previous?.createdAt ?? now,
+        connection: previous?.connection ?? connection,
+      });
+      currentItems.set(key, item);
+      return item;
+    };
+    if (operationFailure) {
+      createItem("operationFailure", (base) => ({
+        ...base,
+        kind: "operationFailure",
+        owner: operationFailureScreen ?? screen,
+        message: operationFailure.message,
+        diagnostics: operationFailure.diagnostics.map(({ message, path, actions }) => ({
+          message, ...(path ? { path } : {}), actions,
+        })),
+        rawDiagnostics: operationFailure.rawDiagnostics,
+      }));
+    }
+    if (errorMessage) {
+      createItem("taskError", (base) => ({
+        ...base, kind: "taskError", owner: errorScreen ?? screen, message: errorMessage,
+      }));
+    }
+    if (dismissedWorkNotice) {
+      createItem("dismissedJob", (base) => ({ ...base, kind: "dismissedJob", message: dismissedWorkNotice }));
+    }
+    if (pendingResumeChanges) {
+      createItem("resumeSettingsChanged", (base) => ({
+        ...base,
+        kind: "resumeSettingsChanged",
+        owner: workScreen(pendingResumeChanges.work),
+        jobId: pendingResumeChanges.work.jobId,
+        skipSuspect: pendingResumeChanges.skipSuspect,
+      }));
+    }
+    currentNotificationItemsRef.current = currentItems;
+    const version = ++notificationPersistenceVersion.current;
+    void window.audioLibrary.saveSessionNotifications([
+      ...restoredNotifications,
+      ...currentItems.values(),
+    ]).then(() => {
+      if (version === notificationPersistenceVersion.current) setSessionStateError("");
+    }).catch((error: unknown) => {
+      if (version === notificationPersistenceVersion.current) {
+        setSessionStateError(`Could not save notifications: ${
+          error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  }, [sessionStateReady, restoredNotifications, operationFailure, operationFailureScreen,
+    errorMessage, errorScreen, dismissedWorkNotice, pendingResumeChanges, screen, settings.backendPath,
+    settings.configPath, activeRequest]);
   useEffect(() => {
     const center = notificationsRef.current;
     if (notificationCount !== 0 || !center?.open) return;
@@ -2241,7 +2384,7 @@ export function App() {
     };
     activeCatalogSubmissionRef.current = selectedOperation === "catalog" ? submission : null;
     try {
-      await window.audioLibrary.startOperation({ requestId, ...submission });
+      await window.audioLibrary.startOperation({ requestId, owner: selectedOperation ?? "catalog", ...submission });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       activeCatalogTimingRef.current = null;
@@ -2302,7 +2445,7 @@ export function App() {
     activeCatalogSubmissionRef.current = null;
     setActiveRequest(requestId);
     try {
-      await window.audioLibrary.startOperation({ requestId, ...retry.request });
+      await window.audioLibrary.startOperation({ requestId, owner: "catalog", ...retry.request });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       activeRequestRef.current = "";
@@ -2589,6 +2732,7 @@ export function App() {
       });
       await window.audioLibrary.startOperation({
         requestId,
+        owner: "duplicates",
         operation: "duplicates",
         parameters,
       });
@@ -2687,7 +2831,7 @@ export function App() {
     setActiveRequest(requestId);
     try {
       await window.audioLibrary.startOperation({
-        requestId, operation, mode: "run",
+        requestId, owner: workScreen(work), operation, mode: "run",
         parameters: {
           jobId: work.jobId,
           ...(skipSuspect ? { skipSuspect: true } : {}),
@@ -2834,7 +2978,8 @@ export function App() {
             <ActionIcon name="logs" />View logs
           </button>
         </section>
-        <details ref={notificationsRef} className="notification-center" onKeyDown={(event) => {
+        <details ref={notificationsRef} className="notification-center"
+          onToggle={(event) => setNotificationsOpen(event.currentTarget.open)} onKeyDown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
             event.currentTarget.open = false;
@@ -2848,7 +2993,7 @@ export function App() {
             Notifications <span className="notification-count" role="status">{notificationCount}</span>
             {refreshingUnfinishedWork && <span className="notification-checking">Checking saved jobs…</span>}
           </summary>
-          <section className="notification-drawer" aria-label="Notifications">
+          <section id={notificationsDrawerId} className="notification-drawer" aria-label="Notifications">
             <header className="notification-heading">
               <div><h2>Notifications</h2><p>App notices and activity for {pageTitle}.</p></div>
               <button type="button" className="quiet-button compact-button"
@@ -2860,6 +3005,84 @@ export function App() {
                 }}>Close</button>
             </header>
             {notificationCount === 0 && <p className="field-note">No notifications to review.</p>}
+            {visibleRestoredNotifications.map((item) => {
+              const from = [
+                item.connection.backendPath && `Backend: ${item.connection.backendPath}`,
+                item.connection.configPath && `Config: ${item.connection.configPath}`,
+              ].filter(Boolean).join(" · ") || "No backend connection recorded";
+              const sameConnection = !settings.backendPath ||
+                (item.connection.backendPath.toLowerCase() === settings.backendPath.toLowerCase() &&
+                  item.connection.configPath.toLowerCase() === settings.configPath.toLowerCase());
+              const title = item.kind === "operationFailure" ? `${taskTitle(item.owner)} failed`
+                : item.kind === "taskError" ? `${taskTitle(item.owner)} needs attention`
+                  : item.kind === "dismissedJob" ? "Unfinished work dismissed"
+                    : item.kind === "resumeSettingsChanged" ? `${taskTitle(item.owner)} needs review`
+                      : item.kind === "closedDuringOperation" ? "App closed during an operation"
+                        : "Previous notifications could not be restored";
+              const message = item.kind === "operationFailure" || item.kind === "taskError" ||
+                item.kind === "dismissedJob" || item.kind === "closedDuringOperation" ||
+                item.kind === "restoreWarning"
+                ? item.message
+                : `Output settings changed for saved job ${item.jobId}. Review before resuming.`;
+              return (
+                <article className={`restored-notification restored-${item.kind}`} key={item.id} role="status">
+                  <header>
+                    <strong>{title}</strong>
+                    <time dateTime={item.createdAt}>From previous session · {reportDate(item.createdAt)}</time>
+                  </header>
+                  <p>{message}</p>
+                  <p className="restored-notification-connection" title={from}>
+                    {sameConnection ? "Connection" : "Different connection"}: {from}
+                  </p>
+                  <div className="restored-notification-actions">
+                    {(item.kind === "operationFailure" || item.kind === "taskError") && (
+                      <button type="button" className="quiet-button compact-button"
+                        aria-expanded={expandedRestoredNotification === item.id}
+                        onClick={() => setExpandedRestoredNotification((current) =>
+                          current === item.id ? "" : item.id)}>
+                        {expandedRestoredNotification === item.id ? "Hide details" : "View details"}
+                      </button>
+                    )}
+                    {item.kind === "operationFailure" && (
+                      <button type="button" className="quiet-button compact-button"
+                        onClick={() => void openLogWindow()}>View logs</button>
+                    )}
+                    {item.kind === "resumeSettingsChanged" && restoredResumeJobs.has(item.jobId) && (
+                      <button type="button" className="quiet-button compact-button"
+                        onClick={() => {
+                          const work = restoredResumeJobs.get(item.jobId);
+                          if (!work) return;
+                          setPendingResumeChanges({ work, skipSuspect: item.skipSuspect });
+                          setRestoredNotifications((current) => current.filter(({ id }) => id !== item.id));
+                          setScreen(item.owner);
+                        }}>View job</button>
+                    )}
+                    <button type="button" className="quiet-button compact-button"
+                      aria-label={`Dismiss ${title}`}
+                      onClick={() => setRestoredNotifications((current) =>
+                        current.filter(({ id }) => id !== item.id))}>Dismiss</button>
+                  </div>
+                  {expandedRestoredNotification === item.id && (
+                    <div className="restored-notification-details">
+                      {item.kind === "operationFailure" && item.diagnostics.map((diagnostic, index) => (
+                        <section className="failure-detail" key={index}>
+                          <p>{diagnostic.message}</p>
+                          {diagnostic.path && <p className="failure-path"><strong>Affected path:</strong> {diagnostic.path}</p>}
+                          {diagnostic.actions.length > 0 && <>
+                            <strong>How to resolve it</strong>
+                            <ul>{diagnostic.actions.map((action, actionIndex) =>
+                              <li key={actionIndex}>{action}</li>)}</ul>
+                          </>}
+                        </section>
+                      ))}
+                      {item.kind === "operationFailure" && item.rawDiagnostics && (
+                        <details><summary>Backend diagnostics</summary><pre>{item.rawDiagnostics}</pre></details>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
         {operationFailure && operationFailureScreen !== screen && operationFailureScreen && (
           <div className="task-global-notice" role="status">
             <strong>{taskTitle(operationFailureScreen)} needs attention.</strong>
@@ -3057,6 +3280,25 @@ export function App() {
           onDismiss={() => { setOperationFailure(null); setPendingMassRemoval(null); }} />}
           </section>
         </details>
+        {priorityNotices.length > 0 && (
+          <div className="priority-notification" role="status" aria-live="polite">
+            <button type="button" className={`priority-notification-button ${priorityIsError ? "is-error" : "is-warning"}`}
+              aria-controls={notificationsDrawerId} aria-expanded={notificationsOpen}
+              aria-label={`Open notifications: ${priorityNotices.length} ${priorityNotices.length === 1 ? "issue needs" : "issues need"} attention. ${priorityNotices[0]}`}
+              title={priorityNotices[0]}
+              onClick={() => {
+                const center = notificationsRef.current;
+                if (!center) return;
+                center.open = true;
+                center.querySelector<HTMLButtonElement>(".notification-heading button")?.focus();
+              }}>
+              <ActionIcon name={priorityIsError ? "error" : "warning"} />
+              <strong>Needs attention{priorityNotices.length > 1 ? ` (${priorityNotices.length})` : ""}</strong>
+              <span className="priority-notification-message">{priorityNotices[0]}</span>
+              <span className="priority-notification-action">View</span>
+            </button>
+          </div>
+        )}
       </div>
       <main className="workbench">
         <header className="page-head">

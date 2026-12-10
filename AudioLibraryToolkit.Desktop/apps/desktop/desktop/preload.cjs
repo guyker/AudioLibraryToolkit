@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld("audioLibrary", {
   getFolderScopes: () => ipcRenderer.invoke("folder-scopes:get"),
   saveFolderScope: (key, excludedFolders) =>
     ipcRenderer.invoke("folder-scopes:save", key, excludedFolders),
+  getSessionState: () => ipcRenderer.invoke("session-state:get"),
+  saveSessionNotifications: (notifications) =>
+    ipcRenderer.invoke("session-state:save-notifications", notifications),
   getOperationPaths: (libraryPath, outputDirectory) =>
     ipcRenderer.invoke("operation:paths", libraryPath, outputDirectory),
   listSourceFolders: (source, parent) => ipcRenderer.invoke("sources:folders", source, parent),
@@ -85,5 +88,10 @@ contextBridge.exposeInMainWorld("audioLibrary", {
     const listener = (_event, payload) => handler(payload);
     ipcRenderer.on("operation:error", listener);
     return () => ipcRenderer.removeListener("operation:error", listener);
+  },
+  onSessionStateError: (handler) => {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on("session-state:error", listener);
+    return () => ipcRenderer.removeListener("session-state:error", listener);
   },
 });

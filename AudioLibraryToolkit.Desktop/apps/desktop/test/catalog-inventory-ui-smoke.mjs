@@ -38,12 +38,19 @@ function installBridge(report, profiles) {
   window.openedFolders = [];
   window.resultReport = report;
   window.groupData = report.groups;
+  window.sessionState = { version: 1, notifications: [], activeOperation: null };
   window.findRequests = [];
   window.cancelledFinds = [];
   window.confirm = () => true;
   window.audioLibrary = {
     getSettings: async () => settings,
     getFolderScopes: async () => ({ version: 1, scopes: {} }),
+    getSessionState: async () => ({ state: window.sessionState }),
+    saveSessionNotifications: async (notifications) => {
+      window.sessionState = { ...window.sessionState, notifications };
+      return window.sessionState;
+    },
+    onSessionStateError: () => () => {},
     resolveSourcePaths: async (paths) => paths.map((path) => ({ path, resolvedPath: path })),
     planCatalogReplacement: async (ids) => ({ supported: true,
       sources: ids.map((libraryId) => ({ libraryId, collections: [] })) }),

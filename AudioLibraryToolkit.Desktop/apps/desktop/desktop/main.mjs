@@ -23,6 +23,12 @@ import {
   validateDuplicateSelectionProfiles,
 } from "./duplicate-selection-profiles.mjs";
 import { readFolderScopes, saveFolderScope } from "./folder-scopes.mjs";
+import {
+  clearSessionActiveOperation,
+  readSessionState,
+  saveSessionNotifications,
+  setSessionActiveOperation,
+} from "./session-state.mjs";
 import { getUnpackagedToolkitCandidate } from "./worker-candidates.mjs";
 import { defaultDesktopSettings, normalizeDesktopSettings, updatePauseScope } from "./ui-settings.mjs";
 
@@ -170,6 +176,45 @@ function duplicateSelectionProfilesFile() {
 
 function folderScopesFile() {
   return path.join(app.getPath("userData"), "folder-scopes.json");
+}
+
+function sessionStateFile() {
+  return path.join(app.getPath("userData"), "session-state.json");
+}
+
+async function getSessionState() {
+  const file = sessionStateFile();
+  const { state, warning } = await readSessionState(file);
+  const notifications = [...state.notifications];
+  if (state.activeOperation) {
+    const { operation, owner, connection } = state.activeOperation;
+    notifications.push({
+      id: randomUUID(),
+      kind: "closedDuringOperation",
+      owner,
+      operation,
+      createdAt: new Date().toISOString(),
+      message: `The app closed while ${owner} was running. Check Unfinished work for saved progress.`,
+      connection,
+    });
+  }
+  if (warning) {
+    notifications.push({
+      id: randomUUID(),
+      kind: "restoreWarning",
+      createdAt: new Date().toISOString(),
+      message: warning,
+    });
+  }
+  if (state.activeOperation || warning) {
+    const saved = await saveSessionNotifications(file, notifications);
+    if (state.activeOperation) {
+      const cleared = await setSessionActiveOperation(file, null);
+      return { state: cleared };
+    }
+    return { state: saved };
+  }
+  return { state };
 }
 
 
@@ -587,6 +632,17 @@ function isOperationRequest(value) {
     (value.mode === undefined || value.mode === "preview" || value.mode === "run");
 }
 
+async function clearActiveSessionOperation(requestId) {
+  if (windowClosePending || quitSafetyPending) return;
+  try {
+    await clearSessionActiveOperation(sessionStateFile(), requestId);
+  } catch (error) {
+    notifyMainRenderer("session-state:error", {
+      message: `Could not update the saved operation state: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+}
+
 function createWindow() {
   windowClosePending = false;
   mainWindow = new BrowserWindow({
@@ -627,6 +683,9 @@ ipcMain.handle("duplicates:selection-profiles:save", (_event, value) => saveDupl
 ipcMain.handle("folder-scopes:get", () => readFolderScopes(folderScopesFile()));
 ipcMain.handle("folder-scopes:save", (_event, key, excludedFolders) =>
   saveFolderScope(folderScopesFile(), key, excludedFolders));
+ipcMain.handle("session-state:get", getSessionState);
+ipcMain.handle("session-state:save-notifications", (_event, notifications) =>
+  saveSessionNotifications(sessionStateFile(), notifications));
 ipcMain.handle("operation:paths", (_event, libraryPath, outputDirectory) =>
   getOperationPaths(libraryPath, outputDirectory));
 ipcMain.handle("catalogs:list", listCatalogCollections);
@@ -754,6 +813,16 @@ ipcMain.handle("operation:start", async (event, request) => {
       throw new Error("The desktop is closing. Reopen it before starting another operation.");
     }
 
+    const owner = request.owner ?? (request.operation === "initializeConfig" ? "settings" :
+      request.operation === "listCatalogs" ? "database" :
+        request.operation === "resume" || request.operation === "retryFailedItems" ? "catalog" : request.operation);
+    await setSessionActiveOperation(sessionStateFile(), {
+      requestId,
+      operation: request.operation,
+      owner,
+      startedAt: new Date().toISOString(),
+      connection: { backendPath: settings.backendPath, configPath: settings.configPath },
+    });
     const controller = new AbortController();
     const control = new WorkerRunControl();
     let resolveCompletion;
@@ -814,6 +883,7 @@ ipcMain.handle("operation:start", async (event, request) => {
           })
           : await run({ operation: request.operation, parameters, mode: request.mode }, forwardEvent);
         if (result.stderr) publishLog("\n" + result.stderr);
+        await clearActiveSessionOperation(requestId);
         notifyMainRenderer("operation:result", result);
       } catch (error) {
         const failure = {
@@ -824,6 +894,7 @@ ipcMain.handle("operation:start", async (event, request) => {
             : "",
         };
         publishLog("\n" + failure.message + "\n" + failure.diagnostics);
+        await clearActiveSessionOperation(requestId);
         notifyMainRenderer("operation:error", failure);
       } finally {
         runningOperations.delete(requestId);

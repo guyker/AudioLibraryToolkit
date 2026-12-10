@@ -49,6 +49,12 @@ grouped format patches, clearing encoder options and configured operation defaul
 checks compact wide/narrow row geometry, visible source switches, private multi-source Convert/Scan checkboxes,
 empty-selection blocking, batch preview/confirmation, asynchronous estimate refresh/stale results, and confirmed
 page-scoped draft restoration, including cancellation/errors and explicit-save rules.
+`npm run test:notifications-ui --workspace @audio-library/desktop` checks the shared priority alert and notification
+drawer at wide/narrow widths: error context and icons, cross-page visibility, click/focus and Escape behavior,
+bounded layout, recovery-priority filtering and removal after resolution. It also reloads the renderer to verify saved
+notifications reappear with their original connection while the drawer stays closed, then dismisses one and checks
+that it is removed from storage. `session-state.test.mjs` covers validation, bounded history, atomic writes, stale
+operation markers and invalid-file quarantine. These use generated state, not a backend or real media.
 `npm run test:tooltips-ui --workspace @audio-library/desktop` uses the same generated-settings bridge to
 exercise contextual help across operation panels and Settings at wide and narrow widths. It checks simulated
 hover/focus/click and Escape, viewport placement, control/description associations, and that help neither

@@ -76,6 +76,7 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     [window.savedSecondSourceScope]: ["Album"], [window.staleFirstSourceScope]: ["Album"],
   } };
   window.folderScopeSaveCount = 0;
+  window.sessionSaveCount = 0;
   window.operations = [];
   window.estimateRequests = [];
   window.jobListCalls = 0;
@@ -93,6 +94,19 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     return !window.rejectRunPrompt;
   };
   window.audioLibrary = {
+    getSessionState: async () => ({
+      state: JSON.parse(localStorage.getItem("audio-library-session-state") ||
+        '{"version":1,"notifications":[],"activeOperation":null}'),
+    }),
+    saveSessionNotifications: async (notifications) => {
+      window.sessionSaveCount++;
+      const state = JSON.parse(localStorage.getItem("audio-library-session-state") ||
+        '{"version":1,"notifications":[],"activeOperation":null}');
+      state.notifications = structuredClone(notifications);
+      localStorage.setItem("audio-library-session-state", JSON.stringify(state));
+      return state;
+    },
+    onSessionStateError: () => () => {},
     resolveSourcePaths: async (paths) => paths.map((path) => path === "C:\\fixture\\Missing"
       ? { path, error: `Cannot check source folder "${path}": ENOENT` }
       : { path, resolvedPath: path }),
@@ -1392,6 +1406,15 @@ async function exerciseNotifications() {
   const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
   await until(() => document.querySelector(".session-group") &&
     document.querySelector('.run-source-list input:checked') && button("Build catalog") === undefined);
+  const priorityButton = () => document.querySelector(".priority-notification-button");
+  if (window.holdUnfinishedWork) {
+    await until(() => window.releaseUnfinishedWork && document.querySelector(".notification-checking"));
+    if (priorityButton()) throw Error("Routine saved-job checking must not show a priority alert");
+    window.releaseUnfinishedWork();
+  }
+  await until(() => !document.querySelector(".notification-checking"));
+  await until(() => window.sessionSaveCount > 0);
+  if (priorityButton()) throw Error("An empty notification list must not show a priority alert");
   const group = document.querySelector(".session-group");
   const summary = group.querySelector("summary");
   if (group.open || getComputedStyle(summary, "::before").content === "none" ||
@@ -1412,6 +1435,18 @@ async function exerciseNotifications() {
     const element = document.querySelector(".notification-center");
     return element?.open && element.textContent.includes("Fixture worker launch failed") && element;
   });
+  const priority = await until(priorityButton);
+  if (!priority.classList.contains("is-error") || !priority.querySelector("svg") ||
+      !priority.textContent.includes("Catalog library: Fixture worker launch failed") ||
+      !priority.closest(".application-status") || priority.closest(".workbench"))
+    throw Error("Failure needs a contextual error icon and summary in the shared header");
+  await until(() => JSON.parse(localStorage.getItem("audio-library-session-state")).notifications
+    .some((item) => item.kind === "operationFailure" &&
+      item.message === "Fixture worker launch failed" && item.connection.backendPath === "fixture-backend"));
+  const priorityBounds = priority.getBoundingClientRect();
+  if (priorityBounds.left < 0 || priorityBounds.right > innerWidth || priorityBounds.height > 44 ||
+      priority.scrollWidth > priority.clientWidth + 1)
+    throw Error(`Priority notification is not compact or exceeds the viewport: ${JSON.stringify(priorityBounds.toJSON())}`);
   if (document.querySelector(".workbench .alert, .workbench .operation-failure, .workbench .task-global-notice"))
     throw Error("Operation-level messages still appear below the page title");
   const bounds = center.querySelector(".notification-drawer").getBoundingClientRect();
@@ -1427,13 +1462,24 @@ async function exerciseNotifications() {
   button("Close").click();
   if (center.open || document.activeElement !== center.querySelector("summary"))
     throw Error("Closing notifications failed to return focus");
-  center.querySelector("summary").click();
+  if (!priorityButton()) throw Error("Closing details must not dismiss the priority alert");
+  priorityButton().focus();
+  priorityButton().click();
+  await until(() => center.open && priorityButton().getAttribute("aria-expanded") === "true");
+  if (document.querySelector(".page-head h1")?.textContent !== "Catalog library" ||
+      !center.contains(document.activeElement))
+    throw Error("Priority alert must open and focus the existing drawer without navigating");
   center.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   if (center.open || document.activeElement !== center.querySelector("summary"))
     throw Error("Escape failed to close notifications and return focus");
   if (document.querySelector(".page-head").getBoundingClientRect().top !== before)
     throw Error("Opening notifications moved the page title");
-  button("Convert audio").click();
+  for (const page of ["Settings", "Database", "Convert audio"]) {
+    (page === "Settings" ? document.querySelector(".settings-link") : button(page)).click();
+    await until(() => document.querySelector(".page-head h1")?.textContent === page);
+    if (!priorityButton()?.textContent.includes("Catalog library: Fixture worker launch failed"))
+      throw Error(`Priority notification lost its owning context on ${page}`);
+  }
   const dismiss = await until(() => document.querySelector(".task-global-notice button[aria-label^='Dismiss']"));
   center.querySelector("summary").click();
   dismiss.click();
@@ -1441,6 +1487,50 @@ async function exerciseNotifications() {
   center.querySelector("summary").click();
   if (center.open || center.querySelector("summary").getAttribute("aria-disabled") !== "true")
     throw Error("Empty notifications can still be opened");
+  if (priorityButton()) throw Error("Resolved errors must remove the priority alert");
+
+  button("Catalog library").click();
+  await until(() => button("Build catalog") && !button("Build catalog").disabled);
+  window.rejectStartOperation = false;
+  window.unfinishedJobs = [{ jobId: "priority-fixture", operation: "catalog", status: "paused", state: "paused",
+    pauseReason: "user", input: "C:\\fixture\\First", output: "C:\\fixture-output", completed: 1, total: 3,
+    failed: 0, suspects: [] }];
+  button("Build catalog").click();
+  await until(() => document.querySelector(".unfinished-paused") && !document.querySelector(".notification-checking"));
+  if (priorityButton()) throw Error("A user-paused job must stay in the drawer without a priority alert");
+  center.querySelector("summary").click();
+  for (const [status, pauseReason, expected] of [
+    ["interrupted", undefined, "Stopped unexpectedly"],
+    ["failed", undefined, "Stopped after a failure"],
+    ["failed-items", undefined, "Finished with failed files"],
+    ["stale", undefined, "Output or recovery data unavailable"],
+    ["paused", "low-disk-space", "output drive is almost full"],
+    ["paused", "output-unavailable", "output folder became unavailable"],
+    ["paused", "error-limit", "failure limit was reached"],
+    ["paused", "user", "paused by you"],
+    ["running", undefined, "Running in another window"],
+  ]) {
+    window.unfinishedJobs[0] = { ...window.unfinishedJobs[0], status, pauseReason };
+    button("Refresh unfinished work").click();
+    await until(() => document.querySelector(`.unfinished-${status}`)?.textContent.includes(expected) &&
+      document.querySelector('[aria-label="Unfinished work"]').getAttribute("aria-busy") === "false");
+    const shouldAlert = status !== "running" && pauseReason !== "user";
+    if (Boolean(priorityButton()) !== shouldAlert)
+      throw Error(`Incorrect priority classification for ${status}/${pauseReason}`);
+    if (shouldAlert && !priorityButton().textContent.includes(expected))
+      throw Error(`Priority alert lost the recovery context for ${status}/${pauseReason}`);
+  }
+  window.unfinishedJobs = [
+    { ...window.unfinishedJobs[0], status: "interrupted" },
+    { ...window.unfinishedJobs[0], jobId: "priority-fixture-2", status: "stale" },
+  ];
+  button("Refresh unfinished work").click();
+  await until(() => priorityButton()?.textContent.includes("Needs attention (2)"));
+  if (!priorityButton().classList.contains("is-warning")) throw Error("Recovery notices need a warning context icon");
+  window.unfinishedJobs = [];
+  button("Refresh unfinished work").click();
+  await until(() => center.querySelector(".notification-count").textContent === "0" && !center.open);
+  if (priorityButton()) throw Error("Resolving the last recovery issue must remove the shared alert");
   if (window.saveCount !== 0) throw Error("Reviewing notifications or FLAC sections saved configuration");
   return { width: innerWidth, notificationCount: center.querySelector(".notification-count").textContent };
 }
@@ -1449,7 +1539,8 @@ app.whenReady().then(async () => {
   const directory = mkdtempSync(join(tmpdir(), "configuration-ui-"));
   const preload = join(directory, "fixture.cjs");
   writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
-    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false, process.argv.includes("--tooltips-only")])}
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false,
+      process.argv.includes("--tooltips-only"), false, "", process.argv.includes("--notifications-only")])}
   });`);
   process.on("exit", () => { unlinkSync(preload); rmdirSync(directory); });
   const window = new BrowserWindow({ show: false, width: 1360, height: 900,
@@ -1460,6 +1551,44 @@ app.whenReady().then(async () => {
       window.setContentSize(width, 900);
       if (width === 760) await window.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
       console.log(await window.webContents.executeJavaScript(`(${exerciseNotifications})()`));
+      await window.webContents.executeJavaScript(`window.audioLibrary.saveSessionNotifications([{
+        id: "restored-task-error", kind: "taskError", owner: "catalog",
+        createdAt: new Date().toISOString(), message: "Restored fixture error",
+        connection: { backendPath: "C:\\\\previous\\\\AudioLibraryToolkit.exe", configPath: "C:\\\\previous\\\\config.json" }
+      }])`);
+      const reloaded = new Promise((resolve) => window.webContents.once("did-finish-load", resolve));
+      await window.webContents.reload();
+      await reloaded;
+      const restored = await window.webContents.executeJavaScript(`(async () => {
+        const until = async (probe) => {
+          const start = performance.now();
+          while (!probe()) {
+            if (performance.now() - start > 5000) throw Error("Restored notification did not appear");
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          return probe();
+        };
+        await until(() => document.querySelector(".priority-notification-button"));
+        const center = document.querySelector(".notification-center");
+        const notice = document.querySelector(".restored-notification");
+        if (center.open) throw Error("Restored notifications must leave the drawer closed on startup");
+        if (!notice?.textContent.includes("From previous session") ||
+            !notice.textContent.includes("Different connection") ||
+            !notice.textContent.includes("previous\\\\AudioLibraryToolkit.exe"))
+          throw Error("Restored notification lost its timestamp or source connection label");
+        if (!document.querySelector(".page-head h1")?.textContent.includes("Convert audio"))
+          throw Error("Restoring a notification changed the default page");
+        document.querySelector(".notification-trigger").click();
+        const dismiss = notice.querySelector("button[aria-label^='Dismiss']");
+        dismiss.click();
+        const start = performance.now();
+        while (JSON.parse(localStorage.getItem("audio-library-session-state")).notifications.length !== 0) {
+          if (performance.now() - start > 5000) throw Error("Dismissing a restored notice did not clear storage");
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return { restored: true, connection: notice.querySelector(".restored-notification-connection").textContent };
+      })()`);
+      if (!restored.restored) throw Error("Notification session restoration failed");
     }
     clearTimeout(timeout);
     app.exit(0);

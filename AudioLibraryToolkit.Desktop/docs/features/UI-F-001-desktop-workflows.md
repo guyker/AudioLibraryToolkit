@@ -98,6 +98,17 @@ task is selected; other pages show a compact notice with **View** that opens tha
 not move the page title or form; Close or Escape returns focus to the trigger. New errors open the drawer
 automatically, and its count keeps outstanding notices discoverable when collapsed. Clearing the last notice,
 including by resuming a job, closes the drawer automatically; it cannot be opened while empty.
+A compact **Needs attention** row in the shared top panel highlights errors/exceptions, failed folder-selection
+persistence or saved-job checks, and important recovery notices (interrupted, failed or unavailable jobs, automatic
+problem-driven pauses, or changed output settings). It shows a severity icon, task context and a count for multiple
+important issues. Clicking opens the existing Notifications drawer without changing pages. Closing the drawer leaves
+the alert visible until its issues are resolved. Routine checks/saves, user-paused jobs, jobs running elsewhere and
+dismissal confirmations do not trigger it.
+Session notifications persist separately from settings and folder exclusions in a versioned Desktop-owned store.
+Restart restores up to 50 notices with their details and original backend/configuration connection, leaves the drawer
+closed, and shows important restored notices in the shared alert. A leftover active-operation marker becomes a recovery
+notice and is cleared; saved jobs remain governed by the existing unfinished-work recovery. Other transient page and
+selection state returns to its defaults, while saved preferences and folder exclusions use their existing persistence.
 Refresh updates status only. Resume shows that saved progress is loading before processing continues.
 The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
@@ -297,9 +308,11 @@ rather than an invented cause.
   external capabilities, not private backend code.
 
 ## Acceptance checks
-- [ ] `npm run test:notifications-ui --workspace @audio-library/desktop` checks notification placement,
+- [x] `npm run test:notifications-ui --workspace @audio-library/desktop` checks notification placement,
       owning-task navigation, automatic error display, bounded layout at 1360px and 760px, Close/Escape focus
-      return and FLAC disclosure cues without saving settings.
+      return and FLAC disclosure cues without saving settings. It also checks the compact shared priority alert,
+      cross-page error context, opening/focusing the drawer, important recovery states, routine-activity exclusions,
+      multiple-issue counts and disappearance after resolution.
 - [x] Hidden Electron configuration smoke exercises full library edits, names/paths/on-off display, private source choices,
       sources, grouped saves, numeric FLAC depth, map clearing and configured scan/MP3 defaults; compact rows align
       at wide widths and wrap without overflow at the minimum supported window width.

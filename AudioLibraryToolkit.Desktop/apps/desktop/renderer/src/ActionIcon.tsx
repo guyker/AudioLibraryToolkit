@@ -7,6 +7,8 @@ const paths = {
   copy: "M8 8V4h12v12h-4M4 8h12v12H4z",
   logs: "M5 3h14v18H5zM8 8h8M8 12h8M8 16h6",
   close: "M6 6l12 12M18 6 6 18",
+  error: "M12 8v5m0 3h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
+  warning: "M12 8v5m0 3h.01M10.3 3.9 2.2 18a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
 } as const;
 
 export function ActionIcon({ name }: { name: keyof typeof paths }) {

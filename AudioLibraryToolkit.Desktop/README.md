@@ -34,6 +34,11 @@ list rather than a second manual source field. Check one or more **Libraries to 
 Settings, but changes (including temporarily checking a disabled source) stay private to this session.
 Folder exclusions selected from the inline **All folders** picker persist separately in Desktop user data, not in the
 backend configuration. They are remembered per operation and library and are not carried over when a library's root changes.
+Notifications are also saved in Desktop user data, separately from folder exclusions and backend settings. After restart,
+the app restores up to 50 notices with their details and the backend/configuration connection they came from; the drawer
+stays closed, while important restored notices remain in the shared **Needs attention** alert. If the app closed during
+an operation, a recovery notice points to **Unfinished work**. The page and other temporary selections return to their
+defaults; saved preferences and folder exclusions remain governed by their existing stores.
 Selected sources run sequentially, stopping on failure or cancellation. Conversion previews them all before confirmation.
 Convert, repair and scan offer one **Pause** button. Choose **After the current album** (default) or
 **After the current track** in **Settings > Library work > Pause policy**, then **Save library work settings**.
@@ -44,6 +49,10 @@ At startup, the status line **Checking for saved jobs before starting new workâ€
 allowed. Open **Notifications** beside operation status to review app notices and **Unfinished work**.
 Job cards and detailed failures appear there when their owning task is selected; other pages show a compact
 notice with **View**. New errors open the drawer automatically; Close or Escape hides it without moving the form.
+A compact **Needs attention** alert also appears in the shared top panel for errors and important recovery issues,
+with a context icon and task summary. It remains visible across pages even after the drawer is closed; click it to
+open Notifications. Routine activity and jobs paused by you do not show this alert, and resolving the last important
+issue removes it.
 **Refresh unfinished work**
 only reloads saved job status; **Resume** actually continues the selected job and may need time to restore
 saved results before processing continues.

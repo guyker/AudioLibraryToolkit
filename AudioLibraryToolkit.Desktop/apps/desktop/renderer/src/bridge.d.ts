@@ -24,6 +24,43 @@ export interface FolderScopeStore {
   scopes: Record<string, string[]>;
 }
 
+export interface SessionNotificationConnection {
+  backendPath: string;
+  configPath: string;
+}
+
+export type SessionNotificationOwner =
+  | "convert" | "catalog" | "duplicates" | "trackDuplicates" | "exportCatalogCsv" | "repair"
+  | "settings" | "catalogManager" | "database" | "databaseMaintenance";
+
+interface SessionNotificationBase {
+  id: string;
+  createdAt: string;
+  connection: SessionNotificationConnection;
+}
+
+export type SessionNotification = SessionNotificationBase & (
+  | { kind: "operationFailure"; owner: SessionNotificationOwner; message: string;
+      diagnostics: { message: string; path?: string; actions: string[] }[]; rawDiagnostics: string }
+  | { kind: "taskError"; owner: SessionNotificationOwner; message: string }
+  | { kind: "dismissedJob"; message: string }
+  | { kind: "restoreWarning"; message: string }
+  | { kind: "resumeSettingsChanged"; owner: SessionNotificationOwner; jobId: string; skipSuspect: boolean }
+  | { kind: "closedDuringOperation"; owner: SessionNotificationOwner; operation: string; message: string }
+);
+
+export interface SessionState {
+  version: 1;
+  notifications: SessionNotification[];
+  activeOperation: {
+    requestId: string;
+    operation: string;
+    owner: SessionNotificationOwner;
+    startedAt: string;
+    connection: SessionNotificationConnection;
+  } | null;
+}
+
 export interface CatalogReplacement {
   replaceCatalogs: { libraryId: string; generation: number }[];
   backupPath: string;
@@ -72,6 +109,8 @@ interface AudioLibraryBridge {
   saveDuplicateSelectionProfiles(profiles: DuplicateSelectionProfiles): Promise<DuplicateSelectionProfiles>;
   getFolderScopes(): Promise<FolderScopeStore>;
   saveFolderScope(key: string, excludedFolders: string[]): Promise<FolderScopeStore>;
+  getSessionState(): Promise<{ state: SessionState }>;
+  saveSessionNotifications(notifications: SessionNotification[]): Promise<SessionState>;
   getOperationPaths(libraryPath: string, outputDirectory: string): Promise<{
     catalogDirectory: string;
     reportPath: string;
@@ -130,6 +169,7 @@ interface AudioLibraryBridge {
   openAlbumFolder(albumPath: string): Promise<void>;
   startOperation(request: {
     requestId: string;
+    owner?: SessionNotificationOwner;
     operation: WorkerOperation | "initializeConfig" | "resume" | "retryFailedItems";
     mode?: "preview" | "run";
     parameters: WorkerOperationParameters;
@@ -154,6 +194,7 @@ interface AudioLibraryBridge {
     };
   }) => void): () => void;
   onOperationError(handler: (error: OperationError) => void): () => void;
+  onSessionStateError(handler: (error: { message: string }) => void): () => void;
 }
 
 declare global {

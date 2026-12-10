@@ -80,6 +80,13 @@ notices and saved jobs. New errors and settings-change recovery prompts open the
 Escape collapses it and returns focus to the trigger. Clearing the last notice (including when resuming a job)
 automatically closes the drawer, returning focus only if it was inside; an empty drawer cannot be opened.
 Field validation stays beside the affected control.
+A compact priority alert occupies its own row in the shared status header only while important notices remain.
+It summarizes the first issue with its owning task, an error/warning icon and the important-issue count when multiple
+issues remain. Errors include task/launch exceptions, folder-selection persistence failures and saved-job discovery
+failures; recovery warnings include changed output settings, interrupted/failed/stale jobs and automatic pauses caused
+by storage or failure limits. Routine loading/saving, user-paused jobs, jobs running elsewhere and dismissal confirmations
+stay in the drawer without promoting themselves to the alert. Clicking the alert opens and focuses the same drawer
+without changing pages. Closing the drawer does not dismiss the alert; resolving its last important issue removes it.
 FLAC session-setting sections use full-width disclosure headers with a visible chevron, Expand/Collapse hint,
 hover/focus treatment and a distinct expanded state. Edited counts remain visible while collapsed; opening a
 section changes no setting.
@@ -161,6 +168,14 @@ Exclusions are relative paths, so newly added folders remain included. Empty sel
 Writes are serialized and atomically replace the store; load or save errors stay visible and block starting an operation
 until the saved selection can be read or the pending change retried. Temporary library/collection checkboxes remain
 session-only.
+Session notifications persist separately in versioned `session-state.json` under the same user-data directory.
+The store keeps up to 50 notifications with their details and original backend/configuration connection, and writes
+updates through a serialized atomic replacement. On restart, the Notifications drawer stays closed and the current
+page and other transient UI choices use their defaults; restored notices remain visible in the shared priority alert
+when important. If an operation marker remains after shutdown or a crash, startup adds a recovery notice and clears
+the marker; backend unfinished jobs continue to be recovered by their existing job workflow. Invalid saved state is
+quarantined and reported rather than silently discarded. Persistent Desktop/backend preferences and folder exclusions
+are independent of this session snapshot.
 With no selected source, preview/start is disabled. Ad-hoc sources must be added in Library & paths; Repair retains
 its manual path field.
 Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinary explicit-input request per selected
