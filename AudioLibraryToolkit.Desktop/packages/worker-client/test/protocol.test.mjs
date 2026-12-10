@@ -356,6 +356,10 @@ test("does not send feature-dependent requests to older workers", async () => {
       feature: "source.folder-scope.v1" },
     { operation: "resume", parameters: { jobId: "job", continueOnError: true },
       feature: "jobs.resume-error-policy.v1" },
+    { operation: "repair", parameters: { inputPath: "library", repairPaths: ["album/a.flac"] },
+      feature: "repair.paths.v1" },
+    { operation: "repair", parameters: { inputPath: "library", repairCategories: { metadata: "detect" } },
+      feature: "repair.categories.v1" },
   ]) {
     let requestText = "";
     const spawnWorker = () => {

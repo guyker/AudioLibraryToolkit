@@ -599,6 +599,8 @@ async function exercise() {
 
   button("Repair metadata").click();
   await resolveInventory({ supported: true, collections: [ready] }, "repair inventory");
+  button("Use another folder…").click();
+  await settle();
   const repairInput = document.querySelector('input[placeholder="Path to the audio library"]');
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(repairInput, ready.sourcePath);
   repairInput.dispatchEvent(new Event("input", { bubbles: true }));

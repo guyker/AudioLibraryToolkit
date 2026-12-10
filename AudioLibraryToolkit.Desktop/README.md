@@ -29,7 +29,7 @@ The check shows whether an update is needed; confirm to migrate or cancel to lea
 setting is listed on a Settings tab; select or point at the "?" beside it for what it does and what changes when you
 edit it. **Restore defaults** resets only the selected page after confirmation; review and Save to apply.
 On Library & paths this clears the output root/source list, never the folders themselves.
-Add and name source folders in **Settings > Library & paths**. Convert audio and Build a catalog use that configured
+Add and name source folders in **Settings > Library & paths**. Convert audio, Build a catalog and Repair metadata use that configured
 list rather than a second manual source field. Check one or more **Libraries to process**; initial checks follow
 Settings, but changes (including temporarily checking a disabled source) stay private to this session.
 Folder exclusions selected from the inline **All folders** picker persist separately in Desktop user data, not in the
@@ -140,6 +140,12 @@ files are never overwritten. In the **Database** panel, use the **Export** tab t
 and their available extraction groups, then export selected data as CSV tables or JSON. Optional audio-format and
 finding-code filters use saved catalog values only; source audio is not reopened. Existing export files are never
 overwritten.
+Repair keeps its own session-only library choices; **Use another folder** also allows an ad-hoc repair.
+Conversion/catalog errors and Catalog's **Tracks that could not be read** offer **Quick repair** for failed tracks or
+their albums. Repair opens with those targets and suggested checks; review and adjust them, preview, then confirm
+**Start repair**. Nothing runs automatically. Suggestions may not resolve missing files or access errors.
+Only selected audio is inspected; unchanged companions in repaired folders may be copied. Original libraries stay
+read-only. Targeted repairs require an updated worker advertising `repair.paths.v1`.
 **Repair metadata** can optionally limit its fresh inspection to files with exact finding codes from a ready catalog
 for the same source folder. Catalog findings narrow candidates only; they do not prove a defect or authorize a repair.
 

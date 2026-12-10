@@ -646,7 +646,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
             const bool outputRootExisted = fs::exists(outputRoot, outputRootError);
             const int preparation = AudioRepair::Prepare(inputPath, target, options.overwrite, rules, plan,
                 options.repairJobs, options.repairDryRun, categories,
-                options.preview ? Jobs::JobBinding{} : job, candidateFilter, options.excludedFolders);
+                options.preview ? Jobs::JobBinding{} : job, candidateFilter, options.excludedFolders,
+                options.repairPaths);
             if (preparation == AudioRepair::PausedResult) return PausedExitCode;
             if (preparation != 0) {
                 if (!job.resume && plan.jobRun && plan.jobRun->Active() &&
@@ -672,6 +673,10 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                     [](const AudioRepair::Finding& finding) {
                         return finding.status == "manual-review" || finding.status == "unreadable";
                     });
+                if (!options.repairPaths.empty()) {
+                    std::cout << "Selected repair paths: " << options.repairPaths.size()
+                        << ". Unselected audio is not inspected; unchanged companions may be copied.\n";
+                }
                 std::cout << "Repair preview:\n"
                     << "  " << RepairCategoryOptions::Summary(categories) << '\n'
                     << "  Source: " << pathToUtf8(plan.input) << '\n'

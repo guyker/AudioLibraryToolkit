@@ -3689,6 +3689,21 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                 processedAlbums += albumListPtr->size();
                 for (auto& album : *albumListPtr) {
                     album.scanManifestId = scanManifest.id;
+                    if (publication) {
+                        for (const auto& track : album.trackList) {
+                            const auto& diagnostics = !track.diagnostics.empty() || !track.catalogRecord
+                                ? track.diagnostics : track.catalogRecord->diagnostics;
+                            const auto error = std::ranges::find_if(diagnostics, [](const auto& diagnostic) {
+                                return diagnostic.severity == DiagnosticSeverity::Error;
+                            });
+                            if (error != diagnostics.end()) {
+                                RunLogging::EmitDiagnostic({ "catalog-track-failed",
+                                    error->code + ": " + error->message,
+                                    pathToUtf8(libraryIoPath / album.path.path() / track.trackPath),
+                                    { "Review this track or album in Repair; the source remains read-only." } });
+                            }
+                        }
+                    }
                 }
                 ac.SortAlbums(albumListPtr, { { SortBy::AlbumArtist, true } });
                 if (capturedAlbums != nullptr) {

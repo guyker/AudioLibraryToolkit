@@ -203,6 +203,10 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         return false;
     }
     const auto& params = request["parameters"];
+    if (params.HasMember("repairPaths") && operation != "repair") {
+        error = "repairPaths is supported only for repair.";
+        return false;
+    }
     std::string inputKey;
     if (operation == "convert") {
         options.action = CommandAction::Convert;
@@ -643,6 +647,14 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             !getBool(params, "removeId3v1", options.repairRemoveId3v1, error) ||
             !getBool(params, "recoverFlac", options.recoverFlac, error) ||
             !options.repairCategories.Read(params, "repairCategories", error)) return false;
+        if (params.HasMember("repairPaths")) {
+            if (!params["repairPaths"].IsArray() || params["repairPaths"].Empty() ||
+                params["repairPaths"].Size() > 10000) {
+                error = "repairPaths must contain 1 to 10000 source-relative file or album paths.";
+                return false;
+            }
+            if (!readExcludedFolders(params["repairPaths"], options.repairPaths, error)) return false;
+        }
         if (!getString(params, "catalogLibraryId", options.repairCatalogLibraryId, false, error)) return false;
         if (params.HasMember("catalogFindingCodes")) {
             if (!params["catalogFindingCodes"].IsArray() || params["catalogFindingCodes"].Empty()) {
@@ -659,6 +671,10 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         }
         if (options.repairCatalogLibraryId.empty() != options.repairCatalogFindingCodes.empty()) {
             error = "catalogLibraryId and catalogFindingCodes must be supplied together.";
+            return false;
+        }
+        if (!options.repairPaths.empty() && !options.repairCatalogLibraryId.empty()) {
+            error = "repairPaths cannot be combined with a catalog finding filter.";
             return false;
         }
         if (params.HasMember("jobs")) {
@@ -872,6 +888,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("jobs.resume.v1");
         writer.String("jobs.resume-mass-removal.v1");
         writer.String("jobs.resume-error-policy.v1");
+        writer.String("repair.paths.v1");
         writer.String("catalog.rescan-summary.v1");
         writer.String("catalog.replace.v1");
         writer.String("catalog.replace-scoped.v1");
@@ -1128,7 +1145,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
                 writer.Key("jobId");
                 writer.String(jobId.c_str());
             }
-            if (exitCode != 0 && !paused) {
+            if (!paused && (exitCode != 0 || !diagnostics.empty())) {
                 if (diagnosticsOmitted) diagnostics.push_back({ "additional-errors",
                     "Additional errors were recorded. Open the session log for the remaining details.", {}, {}, false });
                 writer.Key("diagnostics"); writer.StartArray();

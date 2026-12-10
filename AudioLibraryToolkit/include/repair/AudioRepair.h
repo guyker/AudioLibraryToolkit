@@ -97,6 +97,7 @@ struct Plan
     std::unique_ptr<Jobs::ScopedJobActivity> jobActivity;
     bool markerPrepared{ false };
     std::optional<CatalogCandidateFilter> catalogCandidateFilter;
+    SourceFolderScope::Folders selectedPaths;
     std::vector<std::filesystem::path> skippedSuspects;
     // Files verified as installed by an earlier session of the job (status "installed" before Execute).
     std::size_t resumedFiles{ 0 };
@@ -110,7 +111,8 @@ int Prepare(const std::filesystem::path& input, const std::filesystem::path& out
     std::size_t workers = 4, bool dryRun = false, const RepairIntegrity::Categories& categories = {},
     const Jobs::JobBinding& job = {},
     const std::optional<CatalogCandidateFilter>& candidateFilter = std::nullopt,
-    const SourceFolderScope::Folders& excludedFolders = {});
+    const SourceFolderScope::Folders& excludedFolders = {},
+    const SourceFolderScope::Folders& selectedPaths = {});
 bool ReportDestinationConflicts(const Plan& plan);
 int Execute(Plan& plan, std::size_t* repaired = nullptr, std::size_t* copied = nullptr);
 int PrintDryRunReport(const Plan& plan);

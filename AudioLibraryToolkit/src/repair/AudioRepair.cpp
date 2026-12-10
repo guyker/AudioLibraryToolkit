@@ -934,6 +934,19 @@ std::string reportJson(const AudioRepair::Plan& plan, const std::string& status,
     writer.Key("output"); writer.String(utf8(plan.output).c_str());
     writer.Key("status"); writer.String(status.c_str());
     writer.Key("error"); writer.String(error.c_str());
+    if (!plan.selectedPaths.empty()) {
+        writer.Key("inspectionScope"); writer.String("selected-paths");
+        writer.Key("pathSelection"); writer.StartObject();
+        writer.Key("paths"); writer.StartArray();
+        for (const auto& path : plan.selectedPaths) {
+            const auto value = path.generic_u8string();
+            writer.String(reinterpret_cast<const char*>(value.data()),
+                static_cast<rapidjson::SizeType>(value.size()));
+        }
+        writer.EndArray();
+        writer.Key("unselectedFilesInspected"); writer.Bool(false);
+        writer.EndObject();
+    }
     if (plan.catalogCandidateFilter) {
         const auto& selection = *plan.catalogCandidateFilter;
         writer.Key("inspectionScope"); writer.String("catalog-findings");
@@ -1348,6 +1361,12 @@ summary {cursor: pointer} input {font: inherit; width: min(28rem, 95%)} li {marg
     html << "<p>Source: " << escapeHtml(utf8(plan.input)) << "<br>Run status: " << escapeHtml(status) << "</p>";
     html << "<p>Categories: " << RepairIntegrity::Describe(plan.categories)
          << ". Audio integrity fixes change file bytes but never decoded audio.</p>";
+    if (!plan.selectedPaths.empty()) {
+        html << "<p><strong>Partial inspection:</strong> " << plan.selectedPaths.size()
+             << " selected file/album paths; " << plan.inspectedFiles
+             << " audio files freshly inspected. Unselected audio was not inspected. "
+                "Unchanged companions in repaired folders may be copied.</p>";
+    }
     if (plan.catalogCandidateFilter) {
         const auto& selection = *plan.catalogCandidateFilter;
         html << "<p><strong>Partial inspection:</strong> " << selection.paths.size()
@@ -1666,7 +1685,7 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     const std::set<std::string>& rules, Plan& plan, std::size_t workers, bool dryRun,
     const RepairIntegrity::Categories& categories, const Jobs::JobBinding& job,
     const std::optional<CatalogCandidateFilter>& candidateFilter,
-    const SourceFolderScope::Folders& excludedFolders)
+    const SourceFolderScope::Folders& excludedFolders, const SourceFolderScope::Folders& selectedPaths)
 {
     spdlog::info("Repair source folder: '{}'.", utf8(input));
     plan = {};
@@ -1674,6 +1693,11 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     plan.categories = categories;
     plan.workers = workers;
     plan.dryRun = dryRun;
+    plan.selectedPaths = selectedPaths;
+    if (!selectedPaths.empty()) {
+        spdlog::info("Repair scope: {} selected file/album path(s). Unselected audio is not inspected; "
+            "unchanged companion files in repaired folders may be copied.", selectedPaths.size());
+    }
     if (candidateFilter) {
         plan.catalogCandidateFilter = *candidateFilter;
     }
@@ -1700,6 +1724,29 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     if (ec || !fs::is_directory(plan.input, ec) || ec) {
         spdlog::error("Repair input is not a readable directory: '{}'.", utf8(input));
         return -1;
+    }
+    if (!selectedPaths.empty() && candidateFilter) {
+        spdlog::error("Repair path selection cannot be combined with a catalog finding filter.");
+        return -1;
+    }
+    if (std::set<fs::path>(selectedPaths.begin(), selectedPaths.end()).size() != selectedPaths.size()) {
+        spdlog::error("Repair selection contains duplicate paths.");
+        return -1;
+    }
+    for (const auto& relative : selectedPaths) {
+        const auto generic = relative.generic_u8string();
+        if (!SourceFolderScope::IsRelativeFolder(
+            { reinterpret_cast<const char*>(generic.data()), generic.size() })) {
+            spdlog::error("Repair selection must contain source-relative file or album paths.");
+            return -1;
+        }
+        const auto path = plan.input / relative;
+        const auto status = fs::symlink_status(path, ec);
+        if (ec || (!fs::is_directory(status) &&
+            (!fs::is_regular_file(status) || !RepairRules::IsSupportedFile(path)))) {
+            spdlog::error("Selected repair path is missing, linked or unsupported: '{}'.", utf8(path));
+            return -1;
+        }
     }
     if (plan.catalogCandidateFilter) {
         auto& selectedPaths = plan.catalogCandidateFilter->paths;
@@ -1816,6 +1863,7 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     std::vector<fs::path> candidates;
     RepairProgress discovery("discovery", std::nullopt, "entries");
     std::set<fs::path> discoveredSelectedPaths;
+    std::set<fs::path> matchedSelections;
     try {
         for (auto it = fs::recursive_directory_iterator(plan.input);
              it != fs::recursive_directory_iterator(); ++it) {
@@ -1833,6 +1881,17 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
             const auto status = entry.symlink_status();
             if (!fs::is_regular_file(status) || !RepairRules::IsSupportedFile(entry.path())) continue;
             const auto sourcePath = entry.path().lexically_normal();
+            const auto relative = sourcePath.lexically_relative(plan.input);
+            if (!selectedPaths.empty()) {
+                bool selected = false;
+                for (const auto& path : selectedPaths) {
+                    if (SourceFolderScope::Excludes({ path }, relative)) {
+                        matchedSelections.insert(path);
+                        selected = true;
+                    }
+                }
+                if (!selected) continue;
+            }
             if (plan.catalogCandidateFilter &&
                 !plan.catalogCandidateFilter->paths.contains(sourcePath)) continue;
             if (plan.catalogCandidateFilter) discoveredSelectedPaths.insert(sourcePath);
@@ -1847,6 +1906,10 @@ int Prepare(const fs::path& input, const fs::path& output, bool overwrite,
     }
     catch (const fs::filesystem_error& exception) {
         spdlog::error("Cannot inspect repair input: {}", exception.what());
+        return -1;
+    }
+    if (matchedSelections.size() != selectedPaths.size()) {
+        spdlog::error("A selected repair path has no included supported audio files; review folder exclusions.");
         return -1;
     }
     if (plan.catalogCandidateFilter &&

@@ -9,6 +9,7 @@ import type {
   PauseScope,
   UnfinishedWork,
   WorkerEvent,
+  WorkerDiagnostic,
   WorkerOperation,
   WorkerOperationParameters,
   WorkerProgressSnapshot,
@@ -67,6 +68,9 @@ import { subscribeToLogs } from "./logStream.mjs";
 import { mapInSlices } from "./mapInSlices.mjs";
 import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
 import { resumeNeedsAcceptChanges } from "./resumeChanges.mjs";
+import {
+  diagnosticRepairGroups, quickRepairPlan, type QuickRepairPlan, type RepairItem,
+} from "./quickRepair.mjs";
 import {
   resumeErrorPolicyChange, resumeErrorPolicyParameters, type ResumeErrorPolicy, type ResumeErrorPolicyChange,
 } from "./resumeErrorPolicy.mjs";
@@ -424,6 +428,17 @@ function operationParameters(
         rules: typeof options.rules === "string"
           ? options.rules.split(",").map((rule) => rule.trim()).filter(Boolean)
           : [],
+        ...(options.repairMetadataMode || options.repairIntegrityMode || options.repairContainerMode || options.repairDecodeMode
+          ? { repairCategories: {
+            ...(options.repairMetadataMode === "off" || options.repairMetadataMode === "detect" || options.repairMetadataMode === "fix"
+              ? { metadata: options.repairMetadataMode } : {}),
+            ...(options.repairIntegrityMode === "off" || options.repairIntegrityMode === "detect" || options.repairIntegrityMode === "fix"
+              ? { integrity: options.repairIntegrityMode } : {}),
+            ...(options.repairContainerMode === "off" || options.repairContainerMode === "detect"
+              ? { container: options.repairContainerMode } : {}),
+            ...(options.repairDecodeMode === "off" || options.repairDecodeMode === "detect"
+              ? { decode: options.repairDecodeMode } : {}),
+          } } : {}),
         ...catalogFindingParameters({
           libraryId: String(options.catalogLibraryId ?? ""),
           findingCodes: String(options.catalogFindingCodes ?? ""),
@@ -484,6 +499,15 @@ export function App() {
   const [settingsMessage, setSettingsMessage] = useState("");
   const [audioInputPath, setAudioInputPath] = useState("");
   const [sourceOverrides, setSourceOverrides] = useState<Record<string, boolean>>({});
+  const [repairSourceOverrides, setRepairSourceOverrides] = useState<Record<string, boolean>>({});
+  const [repairManualInput, setRepairManualInput] = useState(false);
+  const [quickRepair, setQuickRepair] = useState<QuickRepairPlan | null>(null);
+  const [failureRepairGroups, setFailureRepairGroups] = useState<
+    { sourcePath: string; items: RepairItem[] }[]>([]);
+  const [failureRepairScreen, setFailureRepairScreen] = useState<Screen | null>(null);
+  const repairFailureContextRef = useRef<{ roots: string[]; diagnostics: WorkerDiagnostic[] }>({
+    roots: [], diagnostics: [],
+  });
   const [sourceResolution, setSourceResolution] = useState<{
     context: string; entries: { path: string; resolvedPath?: string; error?: string }[];
   }>({ context: "", entries: [] });
@@ -785,7 +809,8 @@ export function App() {
   const databaseTab = databaseTabFor(screen);
   const usesCatalogInput = selectedOperation === "duplicates" ||
     selectedOperation === "trackDuplicates" || selectedOperation === "exportCatalogCsv";
-  const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "catalog";
+  const usesConfiguredSources = selectedOperation === "convert" || selectedOperation === "catalog" ||
+    selectedOperation === "repair" && !repairManualInput;
   const folderScopeKey = (operation: string, identity: string, root: string) =>
     JSON.stringify([settings.configPath.trim(), operation, identity, root]);
   async function loadFolderScopes() {
@@ -852,7 +877,11 @@ export function App() {
   };
   const sourceLibraries = configuredLibraries(configurationValue(
     configurationSnapshot?.configuration ?? {}, "MediaDirectoryList"));
-  const sourceRows = configuredLibraryRows(sourceLibraries);
+  const sourceRows = configuredLibraryRows(selectedOperation === "repair" && quickRepair && !sourceLibraries.some((library) =>
+    library.mediaPath === quickRepair.sourcePath) ? [...sourceLibraries, {
+      mediaPath: quickRepair.sourcePath, mediaName: "Failed job's library", isActive: false,
+    }] : sourceLibraries);
+  const activeSourceOverrides = selectedOperation === "repair" ? repairSourceOverrides : sourceOverrides;
   const sourceDefaultsKey = JSON.stringify([settings.configPath,
     sourceRows.map(({ key, library }) => [key, library.LibraryId, library.isActive !== false])]);
   const sourceResolutionKey = JSON.stringify([sourceDefaultsKey,
@@ -872,7 +901,7 @@ export function App() {
     [configurationSnapshot, flacSession, flacSessionJson]);
   const selectedRows = sourceRows.filter(({ key, library }) => library.mediaPath?.trim() &&
     sourceSelectionReady && !resolvedSources.get(library.mediaPath)?.error &&
-    (sourceOverrides[key] ?? library.isActive !== false));
+    (activeSourceOverrides[key] ?? library.isActive !== false));
   const selectedSources = selectedRows.map(({ library }) => library.mediaPath!);
   const selectedSourceIds = selectedRows
     .map(({ library }) => library.LibraryId)
@@ -928,7 +957,9 @@ export function App() {
     return folders?.length ? [[id, folders] as const] : [];
   }));
   const hasCatalogFolderExclusions = Object.keys(catalogFolderExclusions).length > 0;
-  const repairFolderExclusions = folderScopes[folderScopeKey("repair", "repair", audioInputPath)] ?? [];
+  const repairFolderExclusions = selectedOperation === "repair" ? repairManualInput
+    ? folderScopes[folderScopeKey("repair", "repair", audioInputPath)] ?? []
+    : inputFolderExclusions[0] ?? [] : [];
   const folderPreviewKey = JSON.stringify([catalogFolderExclusions, repairFolderExclusions]);
   const inputPath = usesCatalogInput ? selectedCatalogIds[0] ?? "" : operationSourcePath;
   const readyCatalogCount = catalogInventory.filter((collection) => collection.status === "ready").length;
@@ -1395,6 +1426,16 @@ export function App() {
         ? [conflict.first, conflict.second] : [conflict.parent, conflict.child]);
       sourceDefaultsRef.current = sourceDefaultsKey;
       setSourceOverrides({ ...overrides, ...Object.fromEntries(unchecked.map((entry) => [entry.key, false])) });
+      if (defaultsChanged) {
+        const initialConflicts = findSourcePathConflicts(sourceRows.filter(({ library }) => library.isActive !== false)
+          .map(({ key, library }) => ({ key, path: library.mediaPath ?? "",
+            resolvedPath: resolved.get(library.mediaPath ?? "")?.resolvedPath })));
+        const initialUnchecked = initialConflicts.flatMap((conflict) => conflict.kind === "same-path"
+          ? [conflict.first, conflict.second] : [conflict.parent, conflict.child]);
+        setRepairSourceOverrides((current) => ({
+          ...current, ...Object.fromEntries(initialUnchecked.map((entry) => [entry.key, false])),
+        }));
+      }
       setSourceResolution({ context: sourceResolutionKey, entries });
       setSourceSelectionMessage([
         ...(unchecked.length ? [`${defaultsChanged && unchecked.every((entry) => entry.enabled)
@@ -1425,9 +1466,16 @@ export function App() {
         setSourceSelectionMessage(`Cannot select "${first.name}" and "${second.name}" together because both include "${conflict.kind === "same-path" ? first.path : second.path}". Deselect the other collection first. Settings were not changed.`);
         return;
       }
+      if (selectedOperation === "repair" && quickRepair && checked &&
+          sourceRows.find((row) => row.key === key)?.library.mediaPath !== quickRepair.sourcePath) {
+        if (!window.confirm("Clear the targeted repair selection and inspect the selected libraries instead?")) return;
+        setQuickRepair(null);
+      }
     }
     setSourceSelectionMessage("");
-    setSourceOverrides((current) => ({ ...current, [key]: checked }));
+    if (selectedOperation === "repair")
+      setRepairSourceOverrides((current) => ({ ...current, [key]: checked }));
+    else setSourceOverrides((current) => ({ ...current, [key]: checked }));
   }
 
   useEffect(() => {
@@ -1549,6 +1597,9 @@ export function App() {
         }
         catalogSummariesRef.current.summaries.push(...event.catalogSummaries);
       }
+      if (event.type === "completed" && event.diagnostics?.length) {
+        repairFailureContextRef.current.diagnostics.push(...event.diagnostics);
+      }
       if (event.type === "pauseRequested") {
         pauseRequestedRef.current = event.scope;
         setPauseRequested(event.scope);
@@ -1571,6 +1622,13 @@ export function App() {
     });
     const unsubscribeResult = window.audioLibrary.onOperationResult((result) => {
       if (result.requestId !== activeRequestRef.current) return;
+      if (["convert", "catalog", "resume", "retryFailedItems"].includes(activeOperationRef.current ?? "")) {
+        const context = repairFailureContextRef.current;
+        setFailureRepairScreen(runOwnerScreenRef.current);
+        setFailureRepairGroups(diagnosticRepairGroups(context.roots, [
+          ...context.diagnostics, ...result.diagnostics ?? [],
+        ]));
+      }
       const timing = activeCatalogTimingRef.current;
       if (timing?.requestId === result.requestId) {
         activeCatalogTimingRef.current = null;
@@ -1749,7 +1807,7 @@ export function App() {
     previewVersionRef.current++;
     setPreviewReady(false);
   }, [screen, inputPath, selectedSourcesKey, folderPreviewKey, outputDirectory, options, tagIssueResolutions, configurationSnapshot,
-    flacOverrideResult]);
+    flacOverrideResult, quickRepair]);
 
   useEffect(() => {
     clearDuplicateResults();
@@ -1818,7 +1876,33 @@ export function App() {
       setExportPreview(null);
     }
   }
-
+  function prepareQuickRepair(sourcePath: string, items: RepairItem[], album = false) {
+    if (activeRequestRef.current || preparingOperationRef.current) {
+      setErrorMessage("Wait for the active operation to finish or pause before preparing a repair.");
+      return;
+    }
+    try {
+      const plan = quickRepairPlan(sourcePath, items, album);
+      const libraries = sourceLibraries.some((library) => library.mediaPath === sourcePath)
+        ? sourceLibraries : [...sourceLibraries, {
+          mediaPath: sourcePath, mediaName: "Failed job's library", isActive: false,
+        }];
+      setRepairSourceOverrides(Object.fromEntries(configuredLibraryRows(libraries)
+        .map(({ key, library }) => [key, library.mediaPath === sourcePath])));
+      setQuickRepair(plan);
+      setRepairManualInput(false);
+      setOptions((current) => ({
+        ...current, rules: "", catalogLibraryId: "", catalogFindingCodes: "", dryRun: false, overwrite: false,
+        removeId3v1: false, repairMetadataMode: plan.recommendation.metadata,
+        repairIntegrityMode: plan.recommendation.integrity, repairContainerMode: plan.recommendation.container,
+        repairDecodeMode: plan.recommendation.decode,
+      }));
+      setPreviewReady(false);
+      setScreen("repair");
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
   function setCatalogGroup(group: "rawTags" | "findings" | "integrity" | "signal", enabled: boolean) {
     setCatalogGroupOverrides((current) => ({
       ...current,
@@ -2178,6 +2262,10 @@ export function App() {
     const findingLibraryId = String(options.catalogLibraryId ?? "").trim();
     const findingCodesText = String(options.catalogFindingCodes ?? "").trim();
     if (selectedOperation === "repair" && (findingLibraryId || findingCodesText)) {
+      if (usesConfiguredSources && selectedRows.length !== 1) {
+        setErrorMessage("Catalog-guided repair requires exactly one selected library.", owner);
+        return;
+      }
       if (catalogInventoryBlocked) {
         setErrorMessage("Wait for the catalog collection list to finish loading before using catalog findings.", owner);
         return;
@@ -2229,8 +2317,13 @@ export function App() {
       if (usesCatalogInput && hasCatalogFolderExclusions) {
         parameters.catalogExcludedFolders = catalogFolderExclusions;
       }
-      if (selectedOperation === "repair" && repairFolderExclusions.length > 0) {
+      if (selectedOperation === "repair" && !usesConfiguredSources && repairFolderExclusions.length > 0) {
         parameters.excludedFolders = repairFolderExclusions;
+      }
+      if (selectedOperation === "repair" && quickRepair) {
+        if (selectedSources.length !== 1 || selectedSources[0] !== quickRepair.sourcePath || !quickRepair.paths.length)
+          throw new Error("Select at least one targeted item in its original library before previewing repair.");
+        parameters.repairPaths = quickRepair.paths;
       }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error), owner);
@@ -2314,6 +2407,9 @@ export function App() {
               "Catalog database: updated (always saved)\n" +
               `Catalog JSON files: ${options.exportJson === true ? "written" : "not written"}\n` +
               `${describeArchive(configurationSnapshot?.configuration ?? null, String(options.archiveFlacMetadata ?? ""))}\n${replacementMessage}\n`
+            : selectedOperation === "repair" && quickRepair
+            ? `Selected repair paths:\n${quickRepair.paths.join("\n")}\n` +
+              "Only selected audio is inspected. Unchanged companions in repaired folders may be copied.\n\n"
             : "") +
           "Sources are not intentionally modified. Existing destinations may be rejected unless overwrite is enabled. Continue?";
       if (!window.confirm(confirmationMessage)) return;
@@ -2335,6 +2431,10 @@ export function App() {
       if (selectedOperation === "exportCatalogCsv") setExportPreview(null);
     }
     setOperationFailure(null);
+    if (selectedOperation === "convert" || selectedOperation === "catalog") {
+      setFailureRepairGroups([]);
+      repairFailureContextRef.current = { roots: [...selectedSources], diagnostics: [] };
+    }
     setRunState("running");
     runProgressRef.current = null;
     setRunProgress(null);
@@ -2838,6 +2938,7 @@ export function App() {
       return;
     }
     setPendingResumePolicy(null);
+    repairFailureContextRef.current = { roots: [work.input], diagnostics: [] };
     const requestId = crypto.randomUUID();
     setErrorMessage("");
     setOperationFailure(null);
@@ -3362,9 +3463,48 @@ export function App() {
           onChooseOutput={() => void chooseRecoveryOutput()} onViewLogs={() => setLogsOpen(true)}
           onConfirmCatalogUpdate={pendingMassRemoval && !isRunning
             ? () => void confirmCatalogMassRemoval() : undefined}
+          repairActions={!isRunning && (operationFailureScreen === "convert" || operationFailureScreen === "catalog")
+            ? failureRepairGroups.map((group) => ({
+              label: `Quick repair ${group.items.length} failed track(s)…`,
+              title: group.sourcePath,
+              run: () => prepareQuickRepair(group.sourcePath, group.items),
+            })) : []}
+          onQuickRepair={!isRunning ? (diagnostic, album) => {
+            const group = failureRepairGroups.find((entry) =>
+              entry.items.some((item) => item.path === diagnostic.path));
+            if (group) prepareQuickRepair(group.sourcePath, [diagnostic], album);
+          } : undefined}
+          canQuickRepair={(diagnostic) => failureRepairGroups.some((group) =>
+            group.items.some((item) => item.path === diagnostic.path))}
+          canRepairAlbum={(diagnostic) => failureRepairGroups.some((group) =>
+            group.items.some((item) => item.path === diagnostic.path && item.relativePath?.includes("/")))}
           onDismiss={() => { setOperationFailure(null); setPendingMassRemoval(null); }} />}
           </section>
         </details>
+        {!isRunning && failureRepairScreen === screen && failureRepairGroups.length > 0 &&
+          (!operationFailure || operationFailureScreen !== screen) && (
+          <OperationFailure operation={pageTitle} completedWithErrors
+            failure={{ message: "Review the reported unreadable tracks. Repair suggestions are not guaranteed fixes; " +
+              "the worker reports a bounded sample. Catalog library also keeps its published failure list.",
+              diagnostics: failureRepairGroups.flatMap((group) => group.items.map((item) => ({
+                code: item.code ?? "track-failed", message: item.message ?? "Track could not be read",
+                path: item.path ?? `${group.sourcePath}\\${item.relativePath}`, actions: [],
+              }))), rawDiagnostics: "", canChooseOutput: false }}
+            repairActions={failureRepairGroups.map((group) => ({
+              label: `Quick repair ${group.items.length} failed track(s)…`, title: group.sourcePath,
+              run: () => prepareQuickRepair(group.sourcePath, group.items),
+            }))}
+            onChooseOutput={() => void chooseRecoveryOutput()} onViewLogs={() => setLogsOpen(true)}
+            onQuickRepair={(diagnostic, album) => {
+              const group = failureRepairGroups.find((entry) =>
+                entry.items.some((item) => item.path === diagnostic.path));
+              if (group) prepareQuickRepair(group.sourcePath, [diagnostic], album);
+            }}
+            canQuickRepair={() => true}
+            canRepairAlbum={(diagnostic) => failureRepairGroups.some((group) =>
+              group.items.some((item) => item.path === diagnostic.path && item.relativePath?.includes("/")))}
+            onDismiss={() => setFailureRepairGroups([])} />
+        )}
         {priorityNotices.length > 0 && (
           <div className="priority-notification" role="status" aria-live="polite">
             <button type="button" className={`priority-notification-button ${priorityIsError ? "is-error" : "is-warning"}`}
@@ -3826,6 +3966,12 @@ export function App() {
                 description={usesConfiguredSources
                   ? "Selected libraries run one at a time. Choices here last for this session only."
                   : "The folder to inspect. It is only read; repaired copies go to the output folder."}>
+              {selectedOperation === "repair" && !quickRepair && (
+                <button type="button" className="quiet-button compact-button" disabled={isRunning}
+                  onClick={() => setRepairManualInput((value) => !value)}>
+                  {repairManualInput ? "Use configured libraries" : "Use another folder…"}
+                </button>
+              )}
               {(usesConfiguredSources || (!usesCatalogInput && sourceLibraries.length > 0)) && (
                 <div className="configured-source-field">
                   {usesConfiguredSources ? (
@@ -3849,7 +3995,7 @@ export function App() {
                       {sourceRows.map(({ library, key }) => {
                         const sourceError = resolvedSources.get(library.mediaPath ?? "")?.error;
                         const unavailable = !library.mediaPath?.trim() || !!sourceError || !sourceSelectionReady;
-                        const checked = !unavailable && (sourceOverrides[key] ?? library.isActive !== false);
+                        const checked = !unavailable && (activeSourceOverrides[key] ?? library.isActive !== false);
                         const estimate = albumEstimates[library.mediaPath ?? ""];
                         const name = library.mediaName || library.mediaPath?.split(/[\\/]/).filter(Boolean).at(-1) || "Unnamed library";
                         return (
@@ -3926,9 +4072,39 @@ export function App() {
                 onBrowse={() => pickDirectory(setAudioInputPath)}
                 browseLabel="Browse"
               />}
-              {selectedOperation === "repair" && inputPath.trim() &&
+              {selectedOperation === "repair" && !usesConfiguredSources && inputPath.trim() &&
                 folderPicker("repair", inputPath, { inputPath: inputPath.trim() })}
               </FormSection>}
+              {selectedOperation === "repair" && quickRepair && (
+                <FormSection title="Quick repair selection"
+                  description="Review the failed files or albums and suggested checks. Nothing starts automatically.">
+                  <p role="status">{quickRepair.recommendation.explanation}</p>
+                  <fieldset className="run-source-list" disabled={isRunning}>
+                    <legend>Files or albums to inspect</legend>
+                    {quickRepair.availablePaths.map((path) => (
+                      <label className="run-source-option" key={path}>
+                        <input type="checkbox" checked={quickRepair.paths.includes(path)}
+                          onChange={(event) => setQuickRepair((current) => current ? {
+                            ...current, paths: event.target.checked ? [...current.paths, path]
+                              : current.paths.filter((selected) => selected !== path),
+                          } : null)} />
+                        <span className="run-source-details"><strong>{path}</strong></span>
+                      </label>
+                    ))}
+                  </fieldset>
+                  <ul>{quickRepair.items.map((item, index) => <li key={index}>
+                    <code>{item.relativePath}</code>: {item.message || item.code || "Reported failure"}
+                  </li>)}</ul>
+                  <p className="field-note">Only selected audio is inspected. Unchanged companion files in repaired
+                    folders may be copied. Preview checks the current files; suggestions are not proof of a safe fix.
+                    Repaired copies go to the output folder, never back to the library.</p>
+                  <button type="button" className="quiet-button compact-button" disabled={isRunning}
+                    onClick={() => {
+                      if (window.confirm("Clear targeted items and inspect the selected library instead?"))
+                        setQuickRepair(null);
+                    }}>Clear targeted selection</button>
+                </FormSection>
+              )}
               {selectedOperation !== "duplicates" && (
                 <FormSection title={selectedOperation === "trackDuplicates" ? "Report" : "Output"}
                   description={selectedOperation === "trackDuplicates"
@@ -4250,7 +4426,8 @@ export function App() {
                     value={repairCatalogCandidates.some((collection) =>
                       collection.libraryId === String(options.catalogLibraryId ?? ""))
                       ? String(options.catalogLibraryId) : ""}
-                    disabled={isRunning || catalogInventoryBlocked}
+                    disabled={isRunning || catalogInventoryBlocked ||
+                      (usesConfiguredSources && selectedSources.length !== 1) || !!quickRepair}
                     onChange={(event) => {
                       setOption("catalogLibraryId", event.target.value);
                       if (!event.target.value) setOption("catalogFindingCodes", "");
@@ -4421,7 +4598,10 @@ export function App() {
                     onPolicyChange={(value) => setOption("catalogErrorPolicy", value)}
                     onLimitChange={(value) => setOption("catalogMaxErrors", value)} />
                   <CatalogFailuresPanel libraryIds={selectedSourceIds} supported={databaseSupported === true}
-                    busy={isRunning} refreshKey={String(databaseRevision)} onRetry={retryUnreadableTracks} />
+                    busy={isRunning} refreshKey={String(databaseRevision)} onRetry={retryUnreadableTracks}
+                    onRepair={(record, failures, album) => prepareQuickRepair(record.sourcePath,
+                      failures.map((failure) => ({ relativePath: failure.path, code: failure.code,
+                        message: failure.message })), album)} />
                 </FormSection>
                 </>
               )}
@@ -4440,6 +4620,24 @@ export function App() {
               {selectedOperation === "repair" && (
                 <>
                 <FormSection title="Repair rules" description="Which problems to fix. Repaired copies are written to the output folder.">
+                  <div className="field-grid">
+                    {[
+                      { key: "repairMetadataMode", label: "Metadata", fix: true },
+                      { key: "repairIntegrityMode", label: "Audio integrity", fix: true },
+                      { key: "repairContainerMode", label: "Container", fix: false },
+                      { key: "repairDecodeMode", label: "Full decode", fix: false },
+                    ].map(({ key, label, fix }) => (
+                      <SelectField key={key} label={label} value={String(options[key] ?? "")} disabled={isRunning}
+                        help={fix ? "Inspect only reports findings. Safe fixes must pass the toolkit's proof and verification; sources remain unchanged."
+                          : "Inspect only checks the current source without changing it."}
+                        onChange={(event) => setOption(key, event.target.value)}>
+                        <option value="">From Settings</option>
+                        <option value="off">Off</option>
+                        <option value="detect">Inspect only</option>
+                        {fix && <option value="fix">Apply safe fixes to output copies</option>}
+                      </SelectField>
+                    ))}
+                  </div>
                   <div className="field">
                     <FieldHeading id="repair-rules" htmlFor="repair-rules" label="Only run these rules"
                       help="Run only the named repair rules, comma-separated, for example flac.duplicate-comments. Use this to target a known issue instead of the default rule set. Leave blank for the normal defaults; an unknown rule is an error." />
@@ -4655,6 +4853,7 @@ export function App() {
               disabled={!folderScopesReady || folderScopeSaving || !!folderScopeError || isRunning ||
               refreshingUnfinishedWork || dismissingWork ||
               (usesConfiguredSources && selectedSources.length === 0) ||
+              (selectedOperation === "repair" && quickRepair !== null && quickRepair.paths.length === 0) ||
               (usesCatalogInput && (duplicateInputsPending || selectedCatalogs.length === 0))}
               onClick={() => void startOperation()}>
               {(selectedOperation === "convert" || selectedOperation === "repair" ||

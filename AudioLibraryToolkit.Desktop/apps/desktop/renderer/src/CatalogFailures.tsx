@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { CatalogFailuresRecord, DatabaseRecord } from "@audio-library/worker-client";
+import type { CatalogFailure, CatalogFailuresRecord, DatabaseRecord } from "@audio-library/worker-client";
 
 const shownFailures = 200;
 
@@ -11,13 +11,14 @@ function errorText(error: unknown) {
  * Lists tracks that the latest catalog run of each selected collection could not read (error policy
  * "continue"), and prepares a quick rescan that re-reads them. Nothing is shown when there are none.
  */
-export function CatalogFailuresPanel({ libraryIds, supported, busy, refreshKey, onRetry }: {
+export function CatalogFailuresPanel({ libraryIds, supported, busy, refreshKey, onRetry, onRepair }: {
   libraryIds: string[];
   supported: boolean;
   busy: boolean;
   /** Reloads when this changes, for example after a run finishes. */
   refreshKey: string;
   onRetry: (libraryIds: string[]) => void;
+  onRepair?: (record: CatalogFailuresRecord, failures: CatalogFailure[], album: boolean) => void;
 }) {
   const [records, setRecords] = useState<CatalogFailuresRecord[]>([]);
   const [message, setMessage] = useState("");
@@ -82,6 +83,12 @@ export function CatalogFailuresPanel({ libraryIds, supported, busy, refreshKey, 
             <strong>{record.name}</strong>
             <span>{record.failed.toLocaleString()} {record.failed === 1 ? "track" : "tracks"}</span>
           </summary>
+          {onRepair && record.failures.some((failure) => /\.(flac|mp3)$/i.test(failure.path)) && (
+            <button type="button" className="quiet-button compact-button" disabled={busy}
+              onClick={() => onRepair(record, record.failures.filter((failure) => /\.(flac|mp3)$/i.test(failure.path)), false)}>
+              Quick repair failed tracks…
+            </button>
+          )}
           <ul>
             {record.failures.slice(0, shownFailures).map((failure) => (
               <li key={failure.path}>
@@ -91,6 +98,14 @@ export function CatalogFailuresPanel({ libraryIds, supported, busy, refreshKey, 
                   {failure.attempts > 1 ? `Failed in ${failure.attempts} runs` : "Failed once"}
                   {failure.hasPreviousRecord ? "; previous record kept" : "; not in the catalog yet"}
                 </small>
+                {onRepair && /\.(flac|mp3)$/i.test(failure.path) && (
+                  <div className="unfinished-actions">
+                    <button type="button" className="quiet-button compact-button" disabled={busy}
+                      onClick={() => onRepair(record, [failure], false)}>Quick repair this track…</button>
+                    {failure.path.includes("/") && <button type="button" className="quiet-button compact-button" disabled={busy}
+                      onClick={() => onRepair(record, [failure], true)}>Inspect this album for repair…</button>}
+                  </div>
+                )}
               </li>
             ))}
           </ul>

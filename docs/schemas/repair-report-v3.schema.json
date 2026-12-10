@@ -9,7 +9,14 @@
     "recoverFlac": {"const": true, "description": "Authenticated FLAC recovery was explicitly enabled for this request."},
     "status": {"enum": ["dry-run", "completed", "completed-with-findings", "no-repairs-needed", "failed"]},
     "error": {"type": "string"},
-    "inspectionScope": {"const": "catalog-findings"},
+    "inspectionScope": {"enum": ["catalog-findings", "selected-paths"]},
+    "pathSelection": {
+      "type": "object", "required": ["paths", "unselectedFilesInspected"],
+      "properties": {
+        "paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "unselectedFilesInspected": {"const": false}
+      }
+    },
     "catalogSelection": {
       "type": "object",
       "required": ["libraryId", "runId", "generation", "findingCodes", "selectedFiles", "unselectedFilesInspected"],

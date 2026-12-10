@@ -38,6 +38,20 @@ test("catalog batches submit each stable library ID as the worker input selector
   assert.equal(result.sourceBatch.completed, libraryIds.length);
 });
 
+test("repair batches preserve scope per library and refuse spreading targeted paths across sources", async () => {
+  const batch = { ...request, operation: "repair", inputFolderExclusions: [["bonus"], ["live"], []],
+    parameters: { ...request.parameters, excludedFolders: ["shared-must-not-leak"] } };
+  assert.deepEqual(sourceBatchPaths(batch), paths);
+  const calls = [];
+  await runSourceBatch(batch, paths, async ({ parameters }) => { calls.push(parameters); return success; }, options());
+  assert.deepEqual(calls.map((parameters) => parameters.inputPath), paths);
+  assert.deepEqual(calls[0].excludedFolders, ["bonus"]);
+  assert.deepEqual(calls[2].excludedFolders, []);
+  assert.throws(() => sourceBatchPaths({ ...batch, parameters: { repairPaths: ["album/a.flac"] } }), /exactly one/);
+  assert.deepEqual(sourceBatchPaths({ ...batch, inputPaths: [paths[0]], inputFolderExclusions: [[]],
+    parameters: { repairPaths: ["album/a.flac"] } }), [paths[0]]);
+});
+
 test("catalog replacement approvals and backups apply only to their corresponding source", async () => {
   const replacement = { replaceCatalogs: [{ libraryId: "old", generation: 4 }],
     backupPath: path.resolve("replacement-backup.sqlite") };

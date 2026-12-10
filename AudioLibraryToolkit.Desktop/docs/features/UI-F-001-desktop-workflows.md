@@ -126,7 +126,8 @@ them per collection (path, message, attempts, whether the previous record was ke
 selects only those collections with Quick rescan and the record-failures policy for the user to start. Unfinished
 work entries with recorded failed files can expand **Review N failed files** before **Retry failed files**.
 **Write an album playlist (.m3u8)** starts from the saved `Playlists` setting. **Metadata sidecars** (None, Binary, JSON or Both) starts from the effective `MetadataSidecars` policy and format for the output format, marked "(from Settings)"; another choice applies to this run only and None is not offered when Settings require sidecars. The output format offers FLAC, MP3, Opus and AAC (.m4a); Opus and AAC show a **Bitrate** starting from `Tools.FFmpeg.Opus`/`Aac.BitrateKbps`. For lossy formats, **Already-lossy sources** (skip, copy unchanged, or transcode) starts from the saved `LossySources` setting and **ReplayGain** (off, track, or track and album) from `ReplayGain`, and **Split single-file albums using their cue sheet** from `SplitCueSheets`; for MP3 only, **Artwork size** (keep original size or fit within N px) starts from `Tools.FFmpeg.Mp3.MaxArtworkSize`. When `Conversion.Presets` has entries, a **Preset** list (Custom by default) fills the output format and its options from the chosen preset, resetting unspecified options to the saved settings; changing any of those options returns the list to Custom. The client sends the resulting explicit options, not the preset name. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
-Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
+Repair uses the same configured-library picker and sequential batching, with independent session-only choices and
+per-library folder exclusions. **Use another folder** retains optional ad-hoc input. Scan tier/archive and MP3 quality defaults follow
 the backend snapshot. Catalog groups its outputs under **Save to**: the **Catalog database (always saved)** is always
 written (shown checked and disabled, required for Find duplicates), **Catalog JSON files** is optional, and
 **Original FLAC metadata archive** (None, Binary, JSON or Both) starts from `Scan.ScanFlacMetadataArchives`, marked
@@ -156,6 +157,12 @@ read-only preview showing match counts, sample tracks and optional-group coverag
 not trigger a rescan; unavailable groups remain unavailable. The worker client checks `duplicates.tracks.v1` and
 `catalog.csv-export.v1` before sending the base operations, and requires `catalog.export-options.v1` for configurable
 export parameters.
+Conversion/catalog failure details and saved unreadable tracks offer Quick repair for supported FLAC/MP3 tracks or
+albums. Handoff selects the original source and exact relative targets, displays the original errors and suggests
+reviewable checks without running work. Unknown errors suggest inspection, not fixes. The user can change categories
+and target checkboxes; an empty targeted selection cannot broaden to a library. Clearing targeted scope requires
+confirmation. Preview and Start repair remain separate reviewed actions. The worker must support `repair.paths.v1`
+and explicit categories; unselected audio is not inspected or repaired, but companions may be copied unchanged.
 Repair may optionally select a ready catalog for the same source folder and enter exact finding codes. The filter only
 narrows candidate files; Repair freshly inspects them and catalog findings never authorize edits. The worker client
 requires `repair.catalog-findings.v1` before sending the filter.
@@ -310,6 +317,9 @@ rather than an invented cause.
   external capabilities, not private backend code.
 
 ## Acceptance checks
+- [x] Conversion error handoff selects only the original failed FLAC/MP3 track without starting work or changing
+      Settings/Convert source choices. Catalog unreadable-track handoff supports album scope and suggested checks.
+      Empty target selection disables preview; reviewed preview/run preserve `repairPaths`.
 - [x] `npm run test:notifications-ui --workspace @audio-library/desktop` checks notification placement,
       owning-task navigation, automatic error display, bounded layout at 1360px and 760px, Close/Escape focus
       return and FLAC disclosure cues without saving settings. It also checks the compact shared priority alert,

@@ -61,6 +61,11 @@ input. This is a candidate filter only: the repair engine re-inspects each selec
 proof and installation rules, and never modifies the source. Preview and JSON/HTML reports identify the catalog run
 and generation, state the selected scope and warn that unselected files were not inspected. New jobs pin the
 generation; resume fails if the catalog changed.
+Worker repair also accepts `repairPaths` (feature `repair.paths.v1`) for individual source-relative FLAC/MP3 files or
+album folders. Selection narrows fresh inspection, not source-tree validation or unchanged companion copying.
+It cannot be combined with the catalog finding filter. Missing, invalid, unsupported, duplicate, empty or fully
+excluded targets fail without widening scope. Preview and JSON/HTML reports identify partial inspection; resume
+retains the selection. A failure message is not repair proof, and selecting a file never authorizes a source edit.
 Live progress identifies discovery, inspection, planning, verified installations and final report/publication phases.
 Parallel details identify a representative latest active file rather than a sequential track. A strict source,
 staged or inspection decode reports the fraction of input bytes read, and a recently measured file remains displayed.
@@ -91,6 +96,9 @@ of terminal control sequences. Phase boundaries are retained in the session log 
 - Knowledge: K-133 explains opt-in FLAC source witnesses; K-081 records MP3 edge-cut proof and gapless limits.
 
 ## Acceptance checks
+- [ ] A worker file selection repairs only that file; its unselected companions are copied byte-identically and
+      unrelated folders are not copied. Album selection inspects included audio in that folder. Resume retains
+      `repairPaths`; invalid or fully excluded targets fail, reports label partial scope, and source bytes never change.
 - [ ] Identical duplicate CDTOC comments are reduced to one in the output; source bytes remain unchanged.
 - [ ] Menu and CLI use `repaired-metadata/<library-name>`; previous `FIXED` output remains untouched.
 - [ ] Fully redundant FLAC leading/trailing tags, valid empty comments, picture MIME/width/height/depth and invalid seek table are fixed; audio bytes unchanged; differing tag values are retained.

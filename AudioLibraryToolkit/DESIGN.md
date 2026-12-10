@@ -150,7 +150,7 @@ restore from a validated backup after a safety backup of the live database (`Cat
 Mutating operations are refused while an unfinished catalog job is registered, and backup/restore paths must be outside
 the live database and every configured or saved source root. None reads or writes source audio.
 
-Failed completions include bounded, request-local typed diagnostics captured from ordinary error logging and explicit
+Non-paused completions may include bounded, request-local typed diagnostics captured from ordinary error logging and explicit
 configuration failures (`RunLogging::SetDiagnosticHandler`, `EmitDiagnostic`, `ReportDiagnostic`).
 Expected file-only decode findings remain in the log/report, not in the operation-failure list.
 Known blockers supply an affected path and actionable guidance; generic errors retain their actual message without
@@ -436,6 +436,12 @@ catalog library whose recorded source root is the repair input. Catalog generati
 and checked on resume. The selected files still undergo the ordinary fresh repair analysis; catalog findings are
 neither repair proof nor authorization. Reports label this partial scope and explicitly state that unselected files
 were not inspected.
+
+Workers with `repair.paths.v1` also accept `repairPaths`: source-relative FLAC/MP3 file or album paths.
+This cannot be combined with catalog candidates. Empty, unsafe, missing, unsupported, duplicate or fully excluded
+selections fail rather than broadening inspection. `AudioRepair::Prepare` still validates the source tree and applies
+fresh analysis and normal proof rules only to selected audio. Companion files in affected folders are copied unchanged,
+not inspected or repaired. JSON/HTML label `selected-paths` scope; the saved invocation preserves it on resume.
 
 **Optional integrity path.** `RepairIntegrity::Categories` is resolved once per request from built-ins, optional
 `RepairCategories` config and per-member CLI/menu/worker overrides. Metadata defaults to `fix`, integrity/container/decode

@@ -5,16 +5,20 @@ export function sourceBatchPaths(request) {
   const hasPaths = request.inputPaths !== undefined;
   const hasLibraryIds = request.inputLibraryIds !== undefined;
   if (!hasPaths && !hasLibraryIds) return null;
-  if (!["convert", "catalog"].includes(request.operation) || hasPaths && hasLibraryIds) {
-    throw new TypeError("Source batches require conversion paths or catalog library IDs.");
+  if (!["convert", "catalog", "repair"].includes(request.operation) || hasPaths && hasLibraryIds) {
+    throw new TypeError("Source batches require conversion/repair paths or catalog library IDs.");
   }
   const inputs = hasPaths ? request.inputPaths : request.inputLibraryIds;
   if (!Array.isArray(inputs) || inputs.length === 0 || inputs.some((input) =>
     typeof input !== "string" || !input.trim() || (hasPaths && !path.isAbsolute(input)) ||
     (hasLibraryIds && request.operation !== "catalog"))) {
     throw new TypeError(hasPaths
-      ? "Source batches require conversion or cataloging and absolute source paths."
+      ? "Source batches require conversion, repair or cataloging and absolute source paths."
       : "Catalog source batches require non-empty library IDs.");
+  }
+  if (request.operation === "repair" && inputs.length > 1 &&
+      (request.parameters?.repairPaths !== undefined || request.parameters?.catalogLibraryId !== undefined)) {
+    throw new TypeError("Targeted repair requires exactly one source library.");
   }
   const exclusions = request.inputFolderExclusions;
   if (exclusions !== undefined && (!Array.isArray(exclusions) || exclusions.length !== inputs.length ||
@@ -66,7 +70,7 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
           ...request.parameters,
           ...(request.inputCatalogReplacements?.[index] ?? {}),
           inputPath,
-          ...(request.inputFolderExclusions?.[index]?.length
+          ...(request.inputFolderExclusions !== undefined
             ? { excludedFolders: request.inputFolderExclusions[index] } : {}),
         },
       }, (event) => onEvent(event, source));

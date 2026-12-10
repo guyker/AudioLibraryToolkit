@@ -7,18 +7,24 @@ export interface OperationFailureDetails {
   canChooseOutput: boolean;
 }
 
-export function OperationFailure({ operation, failure, onChooseOutput, onConfirmCatalogUpdate, onViewLogs, onDismiss }: {
+export function OperationFailure({ operation, failure, onChooseOutput, onConfirmCatalogUpdate, onViewLogs, onDismiss,
+  repairActions = [], onQuickRepair, canQuickRepair, canRepairAlbum, completedWithErrors = false }: {
   operation: string;
   failure: OperationFailureDetails;
   onChooseOutput: () => void;
   onConfirmCatalogUpdate?: () => void;
   onViewLogs: () => void;
   onDismiss: () => void;
+  repairActions?: { label: string; title: string; run: () => void }[];
+  onQuickRepair?: (diagnostic: WorkerDiagnostic, album: boolean) => void;
+  canQuickRepair?: (diagnostic: WorkerDiagnostic) => boolean;
+  canRepairAlbum?: (diagnostic: WorkerDiagnostic) => boolean;
+  completedWithErrors?: boolean;
 }) {
   return (
     <section className="operation-failure" role="alert" aria-label="Operation failure details">
       <div className="section-heading">
-        <h2>{operation} could not complete</h2>
+        <h2>{completedWithErrors ? "Tracks that need attention" : `${operation} could not complete`}</h2>
         <p>{failure.message}</p>
       </div>
       {failure.diagnostics.map((diagnostic, index) => (
@@ -29,6 +35,14 @@ export function OperationFailure({ operation, failure, onChooseOutput, onConfirm
             <strong>How to resolve it</strong>
             <ul>{diagnostic.actions.map((action, i) => <li key={i}>{action}</li>)}</ul>
           </>}
+          {onQuickRepair && canQuickRepair?.(diagnostic) && (
+            <div className="unfinished-actions">
+              <button type="button" className="quiet-button compact-button"
+                onClick={() => onQuickRepair(diagnostic, false)}>Quick repair this track…</button>
+              {canRepairAlbum?.(diagnostic) && <button type="button" className="quiet-button compact-button"
+                onClick={() => onQuickRepair(diagnostic, true)}>Inspect this album for repair…</button>}
+            </div>
+          )}
         </div>
       ))}
       {failure.rawDiagnostics && <details>
@@ -36,6 +50,9 @@ export function OperationFailure({ operation, failure, onChooseOutput, onConfirm
         <pre>{failure.rawDiagnostics}</pre>
       </details>}
       <div className="failure-actions">
+        {repairActions.map((action) => <button key={action.title} type="button" className="quiet-button"
+          title={`Prepare a reviewed repair selection for ${action.title}; no repair starts automatically.`}
+          onClick={action.run}>{action.label}</button>)}
         {failure.canChooseOutput && <button className="primary-button" type="button" onClick={onChooseOutput}>
           Choose another output folder
         </button>}

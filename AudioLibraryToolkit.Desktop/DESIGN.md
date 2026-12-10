@@ -176,8 +176,9 @@ when important. If an operation marker remains after shutdown or a crash, startu
 the marker; backend unfinished jobs continue to be recovered by their existing job workflow. Invalid saved state is
 quarantined and reported rather than silently discarded. Persistent Desktop/backend preferences and folder exclusions
 are independent of this session snapshot.
-With no selected source, preview/start is disabled. Ad-hoc sources must be added in Library & paths; Repair retains
-its manual path field.
+With no selected source, preview/start is disabled. Convert/Catalog ad-hoc sources must be added in Library & paths.
+Repair uses the same configured picker, sequential batching and per-library folder exclusions, with independent
+session-only source choices. **Use another folder** preserves ad-hoc repair without changing Settings.
 Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinary explicit-input request per selected
 source, sequentially, with common options and output root. Conversion previews every selected source before one
 confirmation listing the sources; changing selections/options/configuration invalidates the preview, including
@@ -281,6 +282,16 @@ worker client requires `catalog.csv-export.v1` for the base operation and `catal
 requests. Repair can optionally select a ready catalog whose source
 path matches the repair input and provide exact finding codes; the worker's `repair.catalog-findings.v1` feature is
 required, and catalog findings only narrow the files that receive fresh repair inspection.
+
+Conversion/catalog failure diagnostics capture the original source roots, including each worker in a source batch,
+not the page's subsequently edited selection. Supported track diagnostics and saved catalog failures offer a reviewed
+Quick repair handoff for individual tracks or albums. It opens Repair, selects only the original source and relative
+targets, preserves the original errors, and suggests metadata or integrity/container/decode checks. Unknown errors
+default to inspection; error text never proves an edit safe. Nothing executes on handoff. The user can deselect targets
+and edit categories; clearing all targets disables actions, and changing targets invalidates preview. Clearing the
+targeted scope to inspect a library requires confirmation. Targeted requests require exactly one source and
+`repair.paths.v1`; explicit categories require `repair.categories.v1`. This scope cannot combine with catalog findings.
+The UI explains unchanged companion copying and retains separate Convert/Catalog source choices.
 
 Conversion/repair first request `preview`, display the textual summary, then require execution confirmation.
 Execution sends a fresh request; a preview is not a persisted plan or authorization to bypass backend preflight.

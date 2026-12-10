@@ -84,6 +84,15 @@ void writeConversion(JsonWriter& writer, const CommandLineOptions& options)
 
 void writeRepair(JsonWriter& writer, const CommandLineOptions& options)
 {
+    if (!options.repairPaths.empty()) {
+        writer.Key("repairPaths"); writer.StartArray();
+        for (const auto& path : options.repairPaths) {
+            const auto value = path.generic_u8string();
+            writer.String(reinterpret_cast<const char*>(value.data()),
+                static_cast<rapidjson::SizeType>(value.size()));
+        }
+        writer.EndArray();
+    }
     writer.Key("overwrite"); writer.Bool(options.overwrite);
     writer.Key("removeId3v1"); writer.Bool(options.repairRemoveId3v1);
     if (options.recoverFlac) { writer.Key("recoverFlac"); writer.Bool(true); }

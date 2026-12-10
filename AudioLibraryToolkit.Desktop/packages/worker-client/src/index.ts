@@ -48,6 +48,7 @@ export const CATALOG_CSV_EXPORT_FEATURE = "catalog.csv-export.v1";
 export const CATALOG_EXPORT_OPTIONS_FEATURE = "catalog.export-options.v1";
 /** Workers advertising this feature support catalog-guided repair candidate selection. */
 export const REPAIR_CATALOG_FINDINGS_FEATURE = "repair.catalog-findings.v1";
+export const REPAIR_PATHS_FEATURE = "repair.paths.v1";
 export const RESUME_MASS_REMOVAL_FEATURE = "jobs.resume-mass-removal.v1";
 /** Workers advertising this feature accept a session-only `continueOnError`/`maxErrors` on `resume`. */
 export const RESUME_ERROR_POLICY_FEATURE = "jobs.resume-error-policy.v1";
@@ -452,6 +453,8 @@ export interface WorkerOperationParameters {
   removeId3v1?: boolean;
   jobs?: number;
   rules?: string[];
+  /** Repair only: source-relative FLAC/MP3 file or album paths. Requires REPAIR_PATHS_FEATURE. */
+  repairPaths?: string[];
   repairCategories?: {
     metadata?: "off" | "detect" | "fix";
     integrity?: "off" | "detect" | "fix";
@@ -886,6 +889,16 @@ export class WorkerClient {
                 !(event.features ?? []).includes(RESUME_ERROR_POLICY_FEATURE)) {
               throw new WorkerClientError(
                 `Backend does not advertise support for feature "${RESUME_ERROR_POLICY_FEATURE}".`, stderr);
+            }
+            if (request.parameters.repairPaths !== undefined &&
+                !(event.features ?? []).includes(REPAIR_PATHS_FEATURE)) {
+              throw new WorkerClientError(
+                `Backend does not advertise support for feature "${REPAIR_PATHS_FEATURE}".`, stderr);
+            }
+            if (request.parameters.repairCategories !== undefined &&
+                !(event.features ?? []).includes("repair.categories.v1")) {
+              throw new WorkerClientError(
+                'Backend does not advertise support for feature "repair.categories.v1".', stderr);
             }
             if (cancelled) {
               child.stdin.end();

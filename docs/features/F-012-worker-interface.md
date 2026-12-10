@@ -38,6 +38,9 @@ without writing. Execution re-prepares before writing. Repair clients can negoti
 and supply per-request categories; older requests work unchanged. With `integrity: "fix"`, the existing repair
 category selection enables proof-gated MP3 edge-junk removal without adding a wire field or changing protocol v1.
 Clients offering opt-in FLAC recovery check `repair.flac-recovery.v1` before sending `recoverFlac: true` (F-011).
+Clients targeting failed tracks or album folders check `repair.paths.v1` before sending `repairPaths`.
+The selection is validated, freshly inspected and retained on resume without widening scope; it cannot combine with
+catalog finding selection (F-011). Category restrictions remain independently feature-negotiated.
 Configurable catalog export clients check `catalog.export-options.v1`; the base operation remains advertised as
 `catalog.csv-export.v1`.
 Clients supply explicit MP3 tag choices and album paths for confirmed duplicate quarantine copies. Duplicate review
@@ -55,7 +58,9 @@ not a timer, and reserve 100% for successful request completion. The public prot
 Resumed requests use the original operation's stage weights. Long stages emit heartbeats; a finished stage, encoded
 track or staged database record is not installed-operation success.
 Catalog inventory reports inspected collections and batch-scoped album-record progress without rescanning audio.
-Failed completions include optional typed diagnostics with the actual error, affected path and known remediation.
+Non-paused completions include optional typed diagnostics with the actual error, affected path and known remediation.
+Conversion/catalog track failures identify the actual source file, allowing reviewed repair handoffs even when a
+continue-on-error run completes; the bounded diagnostic sample is not a full failure inventory.
 Configuration errors retain their ordinary CLI stderr text and also become worker diagnostics. The public protocol
 owns the additive schema; clients need not parse log wording. Recovery hints authorize only selecting a different
 output root followed by a fresh preview, never deleting or moving source/output content.

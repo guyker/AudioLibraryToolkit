@@ -33,7 +33,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | `pruneCatalog` | `libraryId`, `generation`; `backupPath` for `run` | `configPath` |
 | `restoreDatabase` | `restorePath`, `backupPath` (safety backup of the live database) | `configPath` |
 | `exportCatalogCsv` | `libraryIds` (non-empty array of committed library IDs) | `format` (`csv` or `json`), `fields` (array containing `technical`, `normalizedTags`, `rawTags`, `structure`, `findings`, `verification`), `audioFormat` (`all` or an exact format), `findingCodes` (array of exact codes, OR-matched), `outputDirectory`, `configPath` |
-| `repair` | `inputPath` | `repairCategories`, `recoverFlac`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
+| `repair` | `inputPath` | `repairPaths`, `repairCategories`, `recoverFlac`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
 | `initializeDefaultConfig` | none | `configPath` |
 | `readConfiguration` | none | `configPath` |
@@ -188,6 +188,15 @@ remove unframed edge bytes, and only after exact frame-boundary, byte-preservati
 recognized trailing ID3v1/APE tags are retained, and a leading Xing/Info/VBRI carrier is review-only. This adds no
 worker field and does not change protocol version. Source and installation safety apply to both.
 
+Workers advertising `repair.paths.v1` accept `repairPaths` on repair preview/run: 1-10000 source-relative
+FLAC/MP3 file or album paths, using `/` separators. Absolute paths, traversal, duplicates, missing/unsupported
+targets and selections containing no included supported audio are errors. The field is rejected on other operations
+and cannot be combined with `catalogLibraryId`/`catalogFindingCodes`. Selected audio receives fresh inspection;
+unselected companions in repaired folders may be copied unchanged. Source-tree safety checks still apply.
+Reports add `inspectionScope: "selected-paths"` and `pathSelection: {paths, unselectedFilesInspected: false}`.
+The job invocation retains paths on resume. Clients must check this feature before sending a targeted request,
+and separately check `repair.categories.v1` when depending on category restrictions.
+
 Workers advertising `repair.flac-recovery.v1` accept `recoverFlac: true` for a single preview or run.
 Clients must check this feature before sending the field. Integrity must also be `detect` (report only)
 or `fix` (allow verified copies). The request is preserved on resume, not saved to configuration.
@@ -332,7 +341,7 @@ emit `error` with a message and do not start an operation. Every subsequent even
 `completed.status` is `succeeded` or `failed`, with the command's `exitCode`. Workers advertising
 `operation.pause.v1` may also report `paused` (exit code 3) and add the run's `jobId`; see
 [Pause and unfinished work](#pause-and-unfinished-work).
-Failed completions may additionally carry `diagnostics`, an array of
+Non-paused completions may additionally carry `diagnostics`, an array of
 `{code, message, path?, actions: string[], recovery?}`. These are request-local backend error details,
 not text parsed from logs. `path` identifies the affected location; it grants no filesystem access.
 `recovery: "chooseOutput"` means a client can ask the user to select another output root and then request a

@@ -2250,6 +2250,10 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         std::lock_guard lock(sharedMutex);
         record.status = "failed";
         record.errorType = type.empty() ? "FAILED" : type;
+        RunLogging::EmitDiagnostic({ "conversion-file-failed",
+            "Conversion failed (" + record.errorType + ").",
+            CommonUtils::path_to_utf8(record.file->source),
+            { "Review the source file. Repair can inspect supported FLAC/MP3 files without changing the source." } });
         ++failedFiles;
         if (!plan.continueOnError) {
             if (firstFailure.empty()) firstFailure = record.errorType;

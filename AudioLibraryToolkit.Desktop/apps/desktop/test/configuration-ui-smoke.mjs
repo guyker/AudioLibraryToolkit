@@ -7,7 +7,7 @@ import { app, BrowserWindow } from "electron";
 import { defaultDuplicateSelectionProfiles } from "../desktop/duplicate-selection-profiles.mjs";
 
 function installBridge(profiles, repeatedSources = false, tooltipFixture = false, overlappingSources = false,
-  selectionFixture = "", slowRecovery = false) {
+  selectionFixture = "", slowRecovery = false, quickRepairFixture = false) {
   let operationResult;
   let operationEvent;
   const flacSettings = (extraEncoderOptions) => ({
@@ -131,11 +131,18 @@ function installBridge(profiles, repeatedSources = false, tooltipFixture = false
     listSourceFolders: async (_source, parent) => parent === "" ? ["Album", "Other",
       ...(window.longFolderFixture ? ["Very long folder name ".repeat(12)] : [])] :
       parent === "Album" ? ["Bonus"] : [],
-    listCatalogCollections: async () => ({ supported: tooltipFixture, collections: tooltipFixture ? [{
+    listCatalogCollections: async () => ({ supported: tooltipFixture || quickRepairFixture,
+      databaseSupported: quickRepairFixture, collections: tooltipFixture || quickRepairFixture ? [{
       libraryId: "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", name: "First",
       sourcePath: "C:\\fixture\\First", catalogPath: "C:\\generated-output\\catalog.sqlite",
       status: "ready", contentKey: "fixture:1", albumCount: 12, trackCount: 120,
     }] : [] }),
+    runDatabaseAction: async (_id, request) => ({ records: quickRepairFixture && request.action === "catalogFailures"
+      ? [{ type: "catalogFailures", libraryId: "f48c8cc2-4e8d-4c54-9ab8-0ad4a51e0841", name: "First",
+        sourcePath: "C:\\fixture\\First", failed: 1, truncated: false, failures: [
+          { path: "Album/failed.flac", code: "flac.duplicate-comments", message: "Duplicate comments",
+            attempts: 1, hasPreviousRecord: true },
+        ] }] : [] }),
     saveSettings: async (settings) => {
       window.desktopSettings = structuredClone(settings);
       return structuredClone(settings);
@@ -1327,6 +1334,81 @@ async function exerciseFlacSession() {
     keptWhenReturning, restoredValues, restoredParameters, saves: window.saveCount };
 }
 
+async function exerciseQuickRepair() {
+  const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error(`Quick repair UI timed out: ${document.body.innerText}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  await until(() => button("Preview plan") && !button("Preview plan").disabled);
+  const originalSources = [...document.querySelectorAll('.run-source-list input[name="operation-source"]:checked')]
+    .map((input) => input.value);
+  window.holdOperation = true;
+  button("Preview plan").click();
+  await until(() => window.operation?.operation === "convert");
+  const source = window.operation.inputPaths[0];
+  window.emitEvent({ type: "completed", status: "succeeded", exitCode: 0, diagnostics: [
+    { code: "conversion-file-failed", message: "CRC mismatch in audio frame",
+      path: `${source}\\Album\\failed.flac`, actions: [] },
+  ] });
+  window.completeOperation();
+  await until(() => button("Quick repair this track…"));
+  const count = window.operations.length;
+  button("Quick repair this track…").click();
+  await until(() => document.body.innerText.includes("Quick repair selection") &&
+    button("Preview plan") && !button("Preview plan").disabled);
+  if (window.operations.length !== count) throw Error("Repair handoff started work without review");
+  const selected = [...document.querySelectorAll('.run-source-list input[name="operation-source"]:checked')]
+    .map((input) => input.value);
+  if (selected.length !== 1 || selected[0] !== source) throw Error("Repair changed the original source scope");
+  const target = [...document.querySelectorAll('fieldset input[type="checkbox"]')]
+    .find((input) => input.closest("label")?.textContent.includes("Album/failed.flac"));
+  target.click();
+  await until(() => button("Preview plan").disabled);
+  target.click();
+  await until(() => !button("Preview plan").disabled);
+  button("Preview plan").click();
+  await until(() => window.operations.length === count + 1);
+  const preview = window.operation;
+  if (preview.operation !== "repair" || preview.parameters.repairPaths?.[0] !== "Album/failed.flac" ||
+      preview.parameters.repairCategories.integrity !== "detect" ||
+      preview.parameters.repairCategories.decode !== "detect")
+    throw Error(`Incorrect reviewed repair request: ${JSON.stringify(preview)}`);
+  window.completeOperation();
+  await until(() => button("Start repair") && !button("Start repair").disabled);
+  button("Start repair").click();
+  await until(() => window.operations.length === count + 2);
+  if (window.operation.mode !== "run" || window.operation.parameters.repairPaths[0] !== "Album/failed.flac")
+    throw Error("Repair run lost the selected file");
+  window.completeOperation();
+  button("Convert audio").click();
+  await until(() => button("Preview plan") && !button("Preview plan").disabled);
+  const restored = [...document.querySelectorAll('.run-source-list input[name="operation-source"]:checked')]
+    .map((input) => input.value);
+  if (JSON.stringify(restored) !== JSON.stringify(originalSources)) throw Error("Repair changed conversion selection");
+  if (window.saveCount !== 0) throw Error("Quick repair changed saved settings");
+  button("Catalog library").click();
+  await until(() => document.querySelector(".catalog-failures"));
+  document.querySelector(".catalog-failures-collection summary").click();
+  await until(() => button("Inspect this album for repair…"));
+  const beforeAlbum = window.operations.length;
+  button("Inspect this album for repair…").click();
+  await until(() => document.body.innerText.includes("Quick repair selection") &&
+    button("Preview plan") && !button("Preview plan").disabled);
+  if (window.operations.length !== beforeAlbum) throw Error("Catalog failure handoff started repair");
+  button("Preview plan").click();
+  await until(() => window.operations.length === beforeAlbum + 1);
+  if (JSON.stringify(window.operation.parameters.repairPaths) !== '["Album"]' ||
+      window.operation.parameters.repairCategories.metadata !== "fix")
+    throw Error("Catalog failure album handoff lost scope or recommendations");
+  window.completeOperation();
+  return true;
+}
+
 async function exerciseTooltips() {
   const until = async (probe, detail = "") => {
     const start = performance.now();
@@ -1820,6 +1902,17 @@ app.whenReady().then(async () => {
   const timing = await timingWindow.webContents.executeJavaScript(`(${exerciseCatalogTiming})()`);
   assert.ok(Object.values(timing).every(Boolean), JSON.stringify(timing));
   timingWindow.destroy();
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles(), false, false, false, "", false, true])}
+  });`);
+  const repairWindow = new BrowserWindow({ show: false, width: 1360, height: 900,
+    webPreferences: { preload, partition: "quick-repair-smoke", backgroundThrottling: false } });
+  await repairWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  assert.ok(await repairWindow.webContents.executeJavaScript(`(${exerciseQuickRepair})()`));
+  repairWindow.destroy();
+  writeFileSync(preload, `require("electron").contextBridge.executeInMainWorld({
+    func: ${installBridge}, args: ${JSON.stringify([defaultDuplicateSelectionProfiles()])}
+  });`);
   const folderWindow = new BrowserWindow({ show: false, width: 760, height: 700,
     webPreferences: { preload, partition: "folder-picker-layout-smoke", backgroundThrottling: false } });
   await folderWindow.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));

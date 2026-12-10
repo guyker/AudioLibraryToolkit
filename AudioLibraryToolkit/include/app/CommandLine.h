@@ -66,6 +66,7 @@ struct CommandLineOptions
     std::vector<std::string> catalogLibraries;
     std::vector<CatalogReplacementApproval> replacementCatalogs;
     std::set<std::string> repairRules;
+    SourceFolderScope::Folders repairPaths;
     std::string repairCatalogLibraryId;
     std::vector<std::string> repairCatalogFindingCodes;
     std::optional<std::uint64_t> repairCatalogGeneration;

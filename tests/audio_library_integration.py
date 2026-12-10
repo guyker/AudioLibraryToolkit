@@ -2127,6 +2127,89 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual({path.relative_to(self.source): path.read_bytes()
                           for path in self.source.rglob("*") if path.is_file()}, before)
 
+    def test_worker_file_errors_identify_source_paths_for_quick_repair(self):
+        library = self.work / "failed sources"
+        library.mkdir()
+        failed_track = library / "broken.flac"
+        failed_track.write_bytes(b"invalid FLAC audio")
+        before = failed_track.read_bytes()
+        for operation in ("convert", "catalog"):
+            parameters = {"inputPath": str(library), "configPath": str(self.config),
+                          "outputDirectory": str(self.work / (operation + "-errors")), "continueOnError": True,
+                          "jobs": 1}
+            if operation == "convert":
+                parameters["target"] = "flac"
+            request = {"protocolVersion": 1, "requestId": "failed-tracks", "type": "run",
+                       "operation": operation, "parameters": parameters}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(request) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8", timeout=180,
+                                    env=self.job_environment())
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            completed = next(e for e in events if e["type"] == "completed")
+            self.assertTrue(any(d["code"] == ("conversion-file-failed" if operation == "convert" else "catalog-track-failed")
+                                and Path(d["path"]).resolve() == failed_track.resolve()
+                                for d in completed.get("diagnostics", [])), events)
+        self.assertEqual(failed_track.read_bytes(), before)
+
+    def test_worker_repair_paths_select_files_and_albums_and_survive_resume(self):
+        library = self.work / "selected repair"
+        album = library / "album"
+        unrelated = library / "other"
+        album.mkdir(parents=True)
+        unrelated.mkdir()
+        data = add_vorbis_comments(self.repair_fixture.read_bytes(), ["CDTOC=A+96+1234", "CDTOC=A+96+1234"])
+        for path in (album / "first.flac", album / "second.flac", unrelated / "third.flac"):
+            path.write_bytes(data)
+        (library / "unsupported.wav").write_bytes(b"unsupported selected file")
+        before = {p: p.read_bytes() for p in library.rglob("*") if p.is_file()}
+
+        def request(parameters, mode="run", environment=None):
+            payload = {"protocolVersion": 1, "requestId": "selected", "type": mode, "operation": "repair",
+                       "parameters": {"inputPath": str(library), "configPath": str(self.config),
+                                      "outputDirectory": str(self.output), "jobs": 1, **parameters}}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8", timeout=180,
+                                    env=environment or self.job_environment())
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            terminal = next(e for e in events if e.get("requestId") == "selected" and e["type"] in ("error", "completed"))
+            return events, terminal
+
+        for repair_paths in ([], ["../outside.flac"], ["album\\first.flac"], ["missing.flac"],
+                             [str(album / "first.flac")], ["unsupported.wav"],
+                             ["album/first.flac", "album/first.flac"]):
+            _, terminal = request({"repairPaths": repair_paths}, "preview")
+            self.assertTrue(terminal["type"] == "error" or terminal["status"] == "failed", terminal)
+        _, terminal = request({"repairPaths": ["album"], "excludedFolders": ["album"]}, "preview")
+        self.assertEqual(terminal["status"], "failed", terminal)
+        events, terminal = request({"repairPaths": ["album/first.flac"]})
+        self.assertEqual(terminal["status"], "succeeded", events)
+        self.assertIn("repair.paths.v1", events[0]["features"])
+        target = self.output / "repaired-metadata" / library.name
+        report = json.loads((target / "repair-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["inspectedFiles"], 1)
+        self.assertEqual(report["pathSelection"], {"paths": ["album/first.flac"], "unselectedFilesInspected": False})
+        self.assertIn("selected file/album paths", (target / "repair-summary.html").read_text(encoding="utf-8"))
+        self.assertEqual((target / "album" / "second.flac").read_bytes(), data, "unselected companion is not repaired")
+        self.assertFalse((target / "other").exists())
+        self.assertEqual(vorbis_comments(target / "album" / "first.flac")[0].count(("CDTOC", "A+96+1234")), 1)
+
+        output = self.work / "selected-album-output"
+        _, terminal = request({"repairPaths": ["album"], "outputDirectory": str(output)},
+                              environment=self.job_environment(PAUSE_AFTER_ITEMS=1))
+        self.assertEqual(terminal["status"], "paused", terminal)
+        env = self.job_environment()
+        [record] = self.job_records(env)
+        self.assertEqual(record["invocation"]["parameters"]["repairPaths"], ["album"])
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        album_report = json.loads((output / "repaired-metadata" / library.name / "repair-report.json")
+                                  .read_text(encoding="utf-8"))
+        self.assertEqual(album_report["inspectedFiles"], 2)
+        self.assertFalse((output / "repaired-metadata" / library.name / "other").exists())
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file()}, before)
+
     def test_repair_removes_only_identical_cdtoc_comments_without_reencoding(self):
         toc = "CDTOC=C+96+14AD7+1EE3E+2547E"
         self.track.write_bytes(add_vorbis_comments(
