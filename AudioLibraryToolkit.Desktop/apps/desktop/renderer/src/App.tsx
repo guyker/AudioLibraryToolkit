@@ -68,6 +68,9 @@ import { mapInSlices } from "./mapInSlices.mjs";
 import { conversionPresets, describePreset, presetFormOptions, presetOptionKeys } from "./conversionPresets.mjs";
 import { resumeNeedsAcceptChanges } from "./resumeChanges.mjs";
 import {
+  resumeErrorPolicyChange, resumeErrorPolicyParameters, type ResumeErrorPolicy, type ResumeErrorPolicyChange,
+} from "./resumeErrorPolicy.mjs";
+import {
   massRemovalConfirmation, massRemovalResumeRequest, massRemovalRetryRequest,
   type MassRemovalRetry, type MassRemovalSubmittedRequest,
 } from "./catalogMassRemoval.mjs";
@@ -664,9 +667,15 @@ export function App() {
   const unfinishedRefreshSequence = useRef(0);
   const [dismissingWork, setDismissingWork] = useState(false);
   const [pendingResumeChanges, setPendingResumeChanges] = useState<{
+    work: UnfinishedWork; skipSuspect: boolean; errorPolicy?: ResumeErrorPolicy;
+  } | null>(null);
+  const activeResumeRef = useRef<{
+    work: UnfinishedWork; skipSuspect: boolean; errorPolicy?: ResumeErrorPolicy;
+  } | null>(null);
+  // Resume waiting for the user to choose between the page's error policy and the job's saved one.
+  const [pendingResumePolicy, setPendingResumePolicy] = useState<{
     work: UnfinishedWork; skipSuspect: boolean;
   } | null>(null);
-  const activeResumeRef = useRef<{ work: UnfinishedWork; skipSuspect: boolean } | null>(null);
   const activeCatalogSubmissionRef = useRef<MassRemovalSubmittedRequest | null>(null);
   // The confirmed retry is valid only for the backend, configuration, output and database state that refused it.
   const [pendingMassRemoval, setPendingMassRemoval] =
@@ -1035,6 +1044,8 @@ export function App() {
   }, new Map<SessionNotificationOwner, number>())];
   const pageResumeChanges = pendingResumeChanges && workScreen(pendingResumeChanges.work) === screen
     ? pendingResumeChanges : null;
+  const pageResumePolicy = pendingResumePolicy && workScreen(pendingResumePolicy.work) === screen &&
+    pageUnfinishedWork.some((work) => work.jobId === pendingResumePolicy.work.jobId) ? pendingResumePolicy : null;
   const notificationsRef = useRef<HTMLDetailsElement>(null);
   const notificationsDrawerId = useId();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -2790,13 +2801,43 @@ export function App() {
     }
   }
 
+  // Resume replays the job's saved request; only its error policy may follow this page, and only after review.
+  function errorPolicyChangeFor(work: UnfinishedWork) {
+    return work.operation === "convert"
+      ? resumeErrorPolicyChange(work, options.convertErrorPolicy, options.convertMaxErrors)
+      : work.operation === "catalog"
+        ? resumeErrorPolicyChange(work, options.catalogErrorPolicy, options.catalogMaxErrors) : null;
+  }
+
+  function requestResume(work: UnfinishedWork, skipSuspect = false) {
+    const change = errorPolicyChangeFor(work);
+    if (change) {
+      setPendingResumePolicy({ work, skipSuspect });
+      return;
+    }
+    void continueUnfinishedWork(work, "resume", skipSuspect);
+  }
+
+  function resumeWithSavedErrorPolicy(pending: { work: UnfinishedWork; skipSuspect: boolean;
+    change: ResumeErrorPolicyChange }) {
+    const saved = pending.change.saved;
+    if (saved) {
+      const convert = pending.work.operation === "convert";
+      setOption(convert ? "convertErrorPolicy" : "catalogErrorPolicy", saved.policy);
+      if (saved.policy === "limit") setOption(convert ? "convertMaxErrors" : "catalogMaxErrors", saved.limit);
+    }
+    setPendingResumePolicy(null);
+    void continueUnfinishedWork(pending.work, "resume", pending.skipSuspect);
+  }
+
   async function continueUnfinishedWork(work: UnfinishedWork, operation: "resume" | "retryFailedItems",
-    skipSuspect = false, acceptChanges = false) {
+    skipSuspect = false, acceptChanges = false, errorPolicy?: ResumeErrorPolicy) {
     if (refreshingUnfinishedWork || dismissingWork) return;
     if (activeRequest) {
       setErrorMessage("Wait for the current operation to finish, or pause it, before resuming other work.");
       return;
     }
+    setPendingResumePolicy(null);
     const requestId = crypto.randomUUID();
     setErrorMessage("");
     setOperationFailure(null);
@@ -2822,7 +2863,8 @@ export function App() {
     activeSourceRef.current = 0;
     activeModeRef.current = "run";
     activeOperationRef.current = operation;
-    activeResumeRef.current = operation === "resume" ? { work, skipSuspect } : null;
+    activeResumeRef.current = operation === "resume"
+      ? { work, skipSuspect, ...(errorPolicy ? { errorPolicy } : {}) } : null;
     setPendingResumeChanges(null);
     pendingFind.current = null;
     activeReportPathRef.current = "";
@@ -2836,6 +2878,7 @@ export function App() {
           jobId: work.jobId,
           ...(skipSuspect ? { skipSuspect: true } : {}),
           ...(acceptChanges ? { acceptChanges: true } : {}),
+          ...(operation === "resume" && errorPolicy ? resumeErrorPolicyParameters(errorPolicy) : {}),
         },
       });
     } catch (error) {
@@ -3210,14 +3253,14 @@ export function App() {
                     ) : work.status !== "stale" && work.status !== "running" && (
                       <>
                         <button className="quiet-button compact-button" type="button" disabled={refreshingUnfinishedWork || dismissingWork}
-                          title="Continue this saved job using its original sources and settings."
-                          onClick={() => void continueUnfinishedWork(work, "resume")}>
+                          title="Continue this saved job using its original sources and settings. If this page's error policy differs from the job's, you are asked which one to use."
+                          onClick={() => requestResume(work)}>
                           Resume
                         </button>
                         {work.suspects.length > 0 && (
                           <button className="quiet-button compact-button" type="button" disabled={refreshingUnfinishedWork || dismissingWork}
                             title="Resume, recording the files the run kept stopping on as failed instead of trying them again."
-                            onClick={() => void continueUnfinishedWork(work, "resume", true)}>
+                            onClick={() => requestResume(work, true)}>
                             Resume, skip problem files
                           </button>
                         )}
@@ -3234,6 +3277,48 @@ export function App() {
                 </li>
               ))}
             </ul>
+            {pageResumePolicy && errorPolicyChangeFor(pageResumePolicy.work) && (() => {
+              const { work } = pageResumePolicy;
+              const change = errorPolicyChangeFor(work)!;
+              const kind = work.operation === "convert" ? "convert" : "catalog";
+              const describe = (policy: ResumeErrorPolicy) =>
+                describeErrorPolicy(kind, policy.policy, policy.policy === "limit" ? policy.limit : undefined);
+              return (
+                <div className="unfinished-warning" role="alert" aria-label="Error policy changed since the job started">
+                  <strong>Error policy changed since this job started</strong>
+                  <p>
+                    Resuming replays the job's saved settings. Only the error policy can follow this page, and
+                    only for this session; the job keeps its saved policy for later resumes.
+                  </p>
+                  <p>
+                    Job's saved policy: {change.saved ? describe(change.saved)
+                      : "the configured ContinueOnError default when the job started"}.
+                    <br />This page: {describe(change.page)}.
+                  </p>
+                  <div className="unfinished-actions">
+                    <button className="quiet-button compact-button" type="button"
+                      disabled={refreshingUnfinishedWork || dismissingWork}
+                      title="Resume using this page's error policy for this session."
+                      onClick={() => void continueUnfinishedWork(work, "resume", pageResumePolicy.skipSuspect,
+                        false, change.page)}>
+                      Resume with this page's policy
+                    </button>
+                    <button className="quiet-button compact-button" type="button"
+                      disabled={refreshingUnfinishedWork || dismissingWork}
+                      title={change.saved
+                        ? "Set this page's error policy back to the job's saved policy, then resume."
+                        : "Resume with the job's saved request; this page is not changed."}
+                      onClick={() => resumeWithSavedErrorPolicy({ ...pageResumePolicy, change })}>
+                      {change.saved ? "Revert to job's policy and resume" : "Resume with job's policy"}
+                    </button>
+                    <button className="quiet-button compact-button" type="button"
+                      onClick={() => setPendingResumePolicy(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
             {pageResumeChanges && (
               <div className="unfinished-warning" role="alert">
                 <strong>Output-shaping settings changed</strong>
@@ -3250,7 +3335,7 @@ export function App() {
                       "Resume with the current output-shaping settings?\n\n" +
                       "This can mix outputs made with different settings. The worker will record the current " +
                       "settings for this job. Continue only if that is acceptable.")) return;
-                    void continueUnfinishedWork(pending.work, "resume", pending.skipSuspect, true);
+                    void continueUnfinishedWork(pending.work, "resume", pending.skipSuspect, true, pending.errorPolicy);
                   }}>
                     Resume with current settings…
                   </button>

@@ -269,6 +269,25 @@ int resumeJob(const CommandLineOptions& options)
     resumed.acceptJobChanges = options.acceptJobChanges;
     // One-off authorization for this session only; the saved invocation keeps its original value.
     if (resumed.action == CommandAction::Catalog && options.allowMassRemoval) resumed.allowMassRemoval = true;
+    // Session-only error policy; it is not part of the job fingerprint and the saved invocation keeps its own.
+    if (options.resumeContinueOnError) {
+        if (resumed.action == CommandAction::Convert) {
+            resumed.conversion.continueOnError = *options.resumeContinueOnError;
+            resumed.conversion.maxErrors = options.resumeMaxErrors;
+        }
+        else if (resumed.action == CommandAction::Catalog) {
+            resumed.catalogContinueOnError = *options.resumeContinueOnError;
+            resumed.maxErrors = options.resumeMaxErrors;
+        }
+        else {
+            return jobFailure("Job " + record->id + " is a " + record->operation +
+                " job; an error policy can be changed only when resuming convert or catalog jobs.");
+        }
+        spdlog::info("Job {}: this session uses error policy {}{}.", record->id,
+            *options.resumeContinueOnError ? "continue" : "stop",
+            options.resumeMaxErrors && *options.resumeMaxErrors > 0
+                ? " (pause after " + std::to_string(*options.resumeMaxErrors) + " failures)" : std::string());
+    }
     resumed.interactiveCatalogResume = options.interactiveCatalogResume;
     resumed.logLevel = options.logLevel;
     if (options.resumeJobs != -1) {

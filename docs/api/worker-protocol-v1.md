@@ -42,7 +42,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | `validateConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
 | `saveConfiguration` | `configRevision`, `configurationPatch` (JSON object encoded as a string) | `configPath` |
 | `listUnfinishedWork` | none | `includeStale`, `configPath` |
-| `resume` | `jobId` | `skipSuspect`, `acceptChanges`, `allowMassRemoval` (catalog jobs; feature `jobs.resume-mass-removal.v1`), `configPath` |
+| `resume` | `jobId` | `skipSuspect`, `acceptChanges`, `allowMassRemoval` (catalog jobs; feature `jobs.resume-mass-removal.v1`), `continueOnError` and `maxErrors` (convert and catalog jobs; feature `jobs.resume-error-policy.v1`), `configPath` |
 | `dismissUnfinishedWork` | `jobId` | `configPath` |
 | `retryFailedItems` | `jobId` | `configPath` |
 
@@ -456,7 +456,12 @@ that was active when the job stopped is processed again. `skipSuspect` leaves ou
 `acceptChanges` allows resuming after the output-shaping configuration changed (otherwise it fails).
 `allowMassRemoval` authorizes a resumed catalog job's reconciliation above the safety threshold for that session only;
 the saved request keeps its original value, so a later resume asks again. Workers advertise it with
-`jobs.resume-mass-removal.v1`; clients must not send it to workers that do not advertise the feature. `retryFailedItems`
+`jobs.resume-mass-removal.v1`; clients must not send it to workers that do not advertise the feature.
+With feature `jobs.resume-error-policy.v1`, `continueOnError` (and, only when it is `true`, `maxErrors`) replaces a
+resumed convert or catalog job's whole error policy for that session; omitting `maxErrors` means no limit. Like
+`allowMassRemoval`, the saved request keeps its original policy, and a later resume uses it unless overridden
+again. The error policy is not part of the output-shaping check, so it never requires `acceptChanges`. Repair jobs
+reject the fields. `retryFailedItems`
 reruns only failed items of a `failed-items` job in update mode. `dismissUnfinishedWork` forgets the job state only; it
 does not touch partial output or its marker. A `running` job cannot be resumed or dismissed.
 

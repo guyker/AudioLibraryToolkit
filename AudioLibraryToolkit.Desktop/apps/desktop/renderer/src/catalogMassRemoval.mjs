@@ -1,3 +1,5 @@
+import { resumeErrorPolicyParameters } from "./resumeErrorPolicy.mjs";
+
 export const massRemovalDiagnosticCode = "catalog-mass-removal-required";
 
 const countsPattern = /would remove (\d+) of (\d+) currently present files/i;
@@ -59,6 +61,7 @@ export function massRemovalResumeRequest(resume, result) {
       parameters: {
         jobId: resume.work.jobId,
         ...(resume.skipSuspect ? { skipSuspect: true } : {}),
+        ...(resume.errorPolicy ? resumeErrorPolicyParameters(resume.errorPolicy) : {}),
         allowMassRemoval: true,
       },
     },

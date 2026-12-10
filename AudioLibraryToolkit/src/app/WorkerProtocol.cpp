@@ -424,6 +424,13 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             if (!getBool(params, "skipSuspect", options.skipSuspect, error) ||
                 !getBool(params, "acceptChanges", options.acceptJobChanges, error) ||
                 !getBool(params, "allowMassRemoval", options.allowMassRemoval, error)) return false;
+            if (params.HasMember("continueOnError")) {
+                bool continueOnError = false;
+                if (!getBool(params, "continueOnError", continueOnError, error)) return false;
+                options.resumeContinueOnError = continueOnError;
+            }
+            if (!getMaxErrors(params, options.resumeContinueOnError.value_or(false),
+                    options.resumeMaxErrors, error)) return false;
         }
         else {
             options.action = CommandAction::Jobs;
@@ -864,6 +871,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("convert.flac-settings.v1");
         writer.String("jobs.resume.v1");
         writer.String("jobs.resume-mass-removal.v1");
+        writer.String("jobs.resume-error-policy.v1");
         writer.String("catalog.rescan-summary.v1");
         writer.String("catalog.replace.v1");
         writer.String("catalog.replace-scoped.v1");

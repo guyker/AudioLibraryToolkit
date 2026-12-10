@@ -721,6 +721,43 @@ class ConversionTests(unittest.TestCase):
         self.assert_converted_library(library, sources)
         self.assertEqual(self.job_records(env, "--all"), [])
 
+    def test_job_worker_resume_overrides_error_policy_for_the_session(self):
+        library, sources = self.job_library(albums=2, tracks=2)
+        broken = sorted(library.rglob("*.flac"))[:2]
+        for source in broken:
+            source.write_bytes(b"invalid FLAC source")
+        env = self.job_environment()
+        limited = self.job_convert(library, env, "--continue-on-error", "--max-errors", "1")
+        self.assertEqual(limited.returncode, 3, limited.stdout + limited.stderr)
+        [record] = self.job_records(env)
+        self.assertEqual((record["status"], record["pauseReason"]), ("paused", "error-limit"), record)
+
+        def resume(request_id, parameters):
+            payload = {"protocolVersion": 1, "requestId": request_id, "type": "run", "operation": "resume",
+                       "parameters": {"jobId": record["jobId"], **parameters}}
+            result = subprocess.run([str(ARGS.converter), "--worker"], input=json.dumps(payload) + "\n",
+                                    capture_output=True, text=True, encoding="utf-8", env=env, timeout=300)
+            events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+            return events, result
+
+        events, result = resume("bad", {"maxErrors": 5})
+        ready = next(event for event in events if event["type"] == "ready")
+        self.assertIn("jobs.resume-error-policy.v1", ready["features"])
+        self.assertTrue(any(event["type"] == "error" and "continueOnError" in event.get("message", "")
+                            for event in events), result.stdout + result.stderr)
+
+        events, result = resume("continue", {"continueOnError": True})
+        completed = next(event for event in events if event["type"] == "completed")
+        self.assertEqual(completed["status"], "failed", result.stdout + result.stderr)
+        [after] = self.job_records(env)
+        self.assertEqual(after["status"], "failed-items", after)
+        self.assertEqual(len(after["failedItems"]), 2, after)
+        self.assertEqual(after["invocation"]["parameters"].get("maxErrors"), 1, after)
+        converted = list((self.output / "converted-mp3" / library.name).rglob("*.mp3"))
+        self.assertEqual(len(converted), 2)
+        self.assertEqual({p: p.read_bytes() for p in library.rglob("*") if p.is_file() and p not in broken},
+                         {p: data for p, data in sources.items() if p not in broken})
+
     def test_job_retry_replaces_failed_destination_instead_of_skipping_it(self):
         library, sources = self.job_library(albums=1, tracks=1)
         source = next(library.rglob("*.flac"))

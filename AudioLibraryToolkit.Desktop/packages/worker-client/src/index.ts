@@ -49,6 +49,8 @@ export const CATALOG_EXPORT_OPTIONS_FEATURE = "catalog.export-options.v1";
 /** Workers advertising this feature support catalog-guided repair candidate selection. */
 export const REPAIR_CATALOG_FINDINGS_FEATURE = "repair.catalog-findings.v1";
 export const RESUME_MASS_REMOVAL_FEATURE = "jobs.resume-mass-removal.v1";
+/** Workers advertising this feature accept a session-only `continueOnError`/`maxErrors` on `resume`. */
+export const RESUME_ERROR_POLICY_FEATURE = "jobs.resume-error-policy.v1";
 export const CATALOG_RESCAN_SUMMARY_FEATURE = "catalog.rescan-summary.v1";
 export const CATALOG_REPLACE_FEATURE = "catalog.replace.v1";
 /** Workers advertising this feature support the unfinished-work operations. */
@@ -419,6 +421,8 @@ export interface WorkerOperationParameters {
   /**
    * Convert: record a failed file and convert the rest instead of stopping. Catalog (with
    * `ERROR_POLICY_FEATURE`): publish readable tracks and record unreadable ones for review and retry.
+   * Resume of a convert or catalog job (with `RESUME_ERROR_POLICY_FEATURE`): replaces the saved error policy,
+   * together with `maxErrors`, for this session only.
    */
   continueOnError?: boolean;
   /**
@@ -877,6 +881,11 @@ export class WorkerClient {
                 `Backend does not advertise support for feature "${requiredFeature}".`,
                 stderr,
               );
+            }
+            if (request.operation === "resume" && request.parameters.continueOnError !== undefined &&
+                !(event.features ?? []).includes(RESUME_ERROR_POLICY_FEATURE)) {
+              throw new WorkerClientError(
+                `Backend does not advertise support for feature "${RESUME_ERROR_POLICY_FEATURE}".`, stderr);
             }
             if (cancelled) {
               child.stdin.end();

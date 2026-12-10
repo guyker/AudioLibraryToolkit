@@ -423,6 +423,13 @@ A macOS window can be reopened; operation events target the current main rendere
 If Resume is rejected because output-shaping configuration changed, the unfinished-work panel offers a separate
 **Resume with current settings…** action. It requires confirmation before sending `acceptChanges`; the ordinary
 Resume path never accepts changed settings implicitly.
+Resume replays the job's saved request; page settings do not apply, except the error policy. When the page's convert
+or catalog error policy differs from the job's saved one, Resume first shows an alert with both policies and offers
+**Resume with this page's policy** (sends a session-only `continueOnError`/`maxErrors`, worker feature
+`jobs.resume-error-policy.v1`), **Revert to job's policy and resume** (sets the page back to the saved policy and
+sends no override) or Cancel. The chosen policy is kept for an `acceptChanges` or mass-removal retry of that resume.
+A convert job started without an explicit policy followed the configured default, so it is shown as such and the
+page is not changed when resuming with it.
 Failed operations show an `OperationFailure` panel with validated backend diagnostics, full affected paths and known
 resolution steps instead of only a generic status. Older workers fall back to retained stderr/stdout; no log wording
 is parsed into an error code or recovery authorization. Startup/protocol failures keep their real message and raw

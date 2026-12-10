@@ -440,6 +440,32 @@ async function exercisePauseSettings() {
     message.includes("mix outputs made with different settings"));
   window.completeOperation();
   await until(() => button("Resume"));
+  const catalogErrorPolicy = () => [...document.querySelectorAll("select")]
+    .find((select) => [...select.options].some((option) => option.textContent === "Keep the previous catalog unchanged"));
+  const choose = (select, value) => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  choose(catalogErrorPolicy(), "continue");
+  await until(() => catalogErrorPolicy().value === "continue");
+  button("Resume").click();
+  const policyAlert = await until(() =>
+    document.querySelector('[aria-label="Error policy changed since the job started"]'));
+  const policyAlertExplains = window.operation?.parameters?.continueOnError === undefined &&
+    policyAlert.textContent.includes("Job's saved policy: keep the previous catalog unchanged") &&
+    policyAlert.textContent.includes("This page: publish the readable tracks");
+  button("Resume with this page's policy").click();
+  await until(() => window.operation?.operation === "resume" && window.operation.parameters.continueOnError === true);
+  window.completeOperation();
+  await until(() => button("Resume"));
+  button("Resume").click();
+  await until(() => button("Revert to job's policy and resume"));
+  button("Revert to job's policy and resume").click();
+  await until(() => window.operation?.operation === "resume" && !button("Resume"));
+  const resumePolicyReviewed = policyAlertExplains &&
+    window.operation.parameters.continueOnError === undefined && catalogErrorPolicy().value === "stop";
+  window.completeOperation();
+  await until(() => button("Resume"));
   document.querySelector(".settings-link").click();
   await until(() => button("Backend connection"));
   button("Backend connection").click();
@@ -516,7 +542,7 @@ async function exercisePauseSettings() {
   await until(() => !document.querySelector('[aria-label="Unfinished work"]'));
   return { activeTaskOffPage, pauseErrorOffPage, draftOnly, singlePause, savedTrackPolicy, librarySaveWasIsolated, configDraftPreserved,
     flacOverridePreserved, acceptChangesWasConfirmed, rejectionIsExplicit, pendingSurvivesProgress,
-    previewNotPausable, scanResumeExplained, hiddenDuringResume, restoredAfterLaunchFailure };
+    previewNotPausable, scanResumeExplained, hiddenDuringResume, restoredAfterLaunchFailure, resumePolicyReviewed };
 }
 
 function assertSettingsTabsFit(layout) {

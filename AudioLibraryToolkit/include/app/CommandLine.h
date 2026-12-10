@@ -111,6 +111,9 @@ struct CommandLineOptions
     bool skipSuspect{ false };
     bool acceptJobChanges{ false };
     int resumeJobs{ -1 };
+    // Resume only: error policy for this session of a convert or catalog job; the saved request keeps its own.
+    std::optional<bool> resumeContinueOnError;
+    std::optional<std::size_t> resumeMaxErrors;
     // Job-replay only: output library folder name when it differs from the input folder name
     // (menu libraries named by mediaName). Not a CLI or worker parameter.
     std::string outputName;

@@ -354,6 +354,8 @@ test("does not send feature-dependent requests to older workers", async () => {
       feature: "source.folder-scope.v1" },
     { operation: "duplicates", parameters: { libraryIds: ["library"], catalogExcludedFolders: { library: ["omit"] } },
       feature: "source.folder-scope.v1" },
+    { operation: "resume", parameters: { jobId: "job", continueOnError: true },
+      feature: "jobs.resume-error-policy.v1" },
   ]) {
     let requestText = "";
     const spawnWorker = () => {

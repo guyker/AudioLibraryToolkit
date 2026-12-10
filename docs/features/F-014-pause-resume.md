@@ -56,7 +56,9 @@ written to source libraries. Job state has two parts:
   stopped is processed again, so at most one item per active worker is redone. Resume refuses a changed
   output-shaping configuration unless `--accept-changes` is given, refuses a marker whose `run.json` names another
   job, and refuses a job whose output lost its in-progress marker (`stale`). `--jobs` overrides parallelism for the
-  resumed session.
+  resumed session. Worker `resume` can likewise replace a convert or catalog job's error policy
+  (`continueOnError`/`maxErrors`, feature `jobs.resume-error-policy.v1`) for that session only; the saved request
+  keeps the original policy. The desktop asks before applying a page policy that differs from the job's.
   Catalog resume does not accept extraction-setting changes. Restore the original settings to resume, or
   dismiss the job before starting over. New catalog fingerprints exclude encoder settings; an older job
   first needs to match its original fingerprint before it can switch to the narrower check.
@@ -95,6 +97,8 @@ written to source libraries. Job state has two parts:
       source tree hashes unchanged.
 - [ ] A killed conversion is listed as `interrupted`; resume redoes only the item that was active and keeps the rest.
 - [ ] Resume after changing an output-shaping setting fails unless `--accept-changes` is given.
+- [ ] A job paused by its error limit and resumed through the worker with `continueOnError: true` runs to completion
+      with recorded failed files; the saved request still carries the original `maxErrors`.
 - [ ] A paused scan leaves the previous catalog JSON byte-for-byte unchanged until the resumed scan completes.
 - [ ] With the default batch threshold (1000), a scan paused while reading/decoding stops before unclaimed tracks;
       album scope finishes the active album. Repeated pause/resume publishes every track exactly once.

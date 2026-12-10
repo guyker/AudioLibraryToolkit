@@ -1158,6 +1158,9 @@ Inventory remains read-only and does not recreate views or migrate the catalog.
   Catalog job fingerprints include FFmpeg probe and analysis settings, not encoder settings. Older catalog
   jobs can upgrade the fingerprint after their original settings are verified; an incompatible job must
   restore its settings or be dismissed before a new run can claim its reservation.
+  Fingerprints exclude parallelism and the error policy (`jobs`, `continueOnError`, `maxErrors`), so `resumeJob` can
+  override them for one session (`--jobs`; worker `continueOnError`/`maxErrors` for convert and catalog jobs)
+  without `acceptChanges`; the saved invocation is not rewritten.
   Job discovery derives status from the registry and ownership lock. Gracefully paused/failed sessions do not
   replay per-track journals just to list jobs, check reservations or dismiss them. Suspect detection replays
   history only for an interrupted job with at least two sessions; actual resume still validates and replays

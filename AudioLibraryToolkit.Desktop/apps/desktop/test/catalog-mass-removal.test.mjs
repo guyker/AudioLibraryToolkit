@@ -65,6 +65,10 @@ test("resumes the refused catalog job with one-off authorization", () => {
     request: { operation: "resume", mode: "run",
       parameters: { jobId: "catalog-1", skipSuspect: true, allowMassRemoval: true } },
   });
+  assert.deepEqual(massRemovalResumeRequest({ work: { jobId: "catalog-1", operation: "catalog" }, skipSuspect: false,
+    errorPolicy: { policy: "limit", limit: 4 } }, refused).request.parameters,
+  { jobId: "catalog-1", continueOnError: true, maxErrors: 4, allowMassRemoval: true },
+  "the retry keeps the session's chosen error policy");
   assert.equal(massRemovalResumeRequest(
     { work: { jobId: "convert-1", operation: "convert" }, skipSuspect: false }, refused), null);
   assert.equal(massRemovalResumeRequest(null, refused), null);

@@ -86,7 +86,9 @@ after reconnecting storage, use **Refresh unfinished work**. Dismiss preserves o
 in-progress marker can still block a new run into the same folder. The panel hides during an active run and reappears
 if work remains after completion or launch failure. Scan entries explain the repeated inventory check and reuse of saved results. If Resume reports
 that output-shaping settings changed, Desktop offers **Resume with current settings…** as a separate confirmed
-action; ordinary Resume never sends `acceptChanges` silently. Before a window closes or the app quits during work,
+action; ordinary Resume never sends `acceptChanges` silently. Other page settings do not affect Resume, except the
+error policy: if the page's policy differs from the job's saved one, Resume alerts with both and offers to resume with
+the page's policy for this session, revert the page to the job's policy and resume, or cancel. Before a window closes or the app quits during work,
 Desktop requests the saved pause policy, waits up to 20 seconds, then stops the worker and waits up to five seconds
 if needed. If the operation cannot be made safe within those bounds, the window stays open. macOS can reopen the
 main window, and operation events target the current renderer.
@@ -350,6 +352,9 @@ rather than an invented cause.
       and macOS window recreation.
 - [x] A changed output-shaping configuration exposes a separately confirmed Resume path that sends `acceptChanges`;
       the renderer helper and configuration UI smoke cover the detection and request.
+- [x] A page error policy that differs from the saved job's is reviewed before Resume: applying it sends a
+      session-only `continueOnError`/`maxErrors`; reverting restores the page and sends no override. Covered by
+      `resume-error-policy.test.mjs` and the configuration UI smoke.
 - [ ] Pausing a conversion shows Paused; after restarting the app, Unfinished work lists it and Resume completes it.
 - [ ] The real-executable `test:pause-ui` harness passes conversion/catalog Pause and Resume, forced-stop recovery,
       and saving the pause policy through the actual renderer/preload/main IPC path.

@@ -1,4 +1,5 @@
 import type { CatalogReplacement } from "./bridge";
+import type { ResumeErrorPolicy } from "./resumeErrorPolicy.mjs";
 
 export declare const massRemovalDiagnosticCode: "catalog-mass-removal-required";
 
@@ -35,6 +36,8 @@ export interface MassRemovalRetry extends MassRemovalRefusal {
 export interface MassRemovalResumeContext {
   work: { jobId: string; operation: string; input?: string };
   skipSuspect: boolean;
+  /** Session-only error policy chosen for the refused resume; the retry keeps it. */
+  errorPolicy?: ResumeErrorPolicy;
 }
 
 export declare function catalogMassRemovalRefusal(result: unknown): MassRemovalRefusal | null;
