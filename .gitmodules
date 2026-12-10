@@ -4,3 +4,7 @@
 [submodule "external/CLI11"]
 	path = external/CLI11
 	url = https://github.com/CLIUtils/CLI11.git
+[submodule "external/test-data/flac-test-files"]
+	path = external/test-data/flac-test-files
+	url = https://github.com/ietf-wg-cellar/flac-test-files.git
+	branch = main
