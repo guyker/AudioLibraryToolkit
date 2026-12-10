@@ -27,6 +27,10 @@ target_link_libraries(decode_analyzer_test PRIVATE AudioLibraryToolkitCore)
 add_executable(flac_frame_scanner_test flac_frame_scanner.cpp)
 target_link_libraries(flac_frame_scanner_test PRIVATE AudioLibraryToolkitCore)
 add_test(NAME flac-frame-scanner COMMAND "$<TARGET_FILE:flac_frame_scanner_test>")
+add_test(NAME flac-repair-corpus
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/flac_repair_corpus.py"
+        "$<TARGET_FILE:AudioLibraryToolkit>" "${PROJECT_SOURCE_DIR}/external/test-data/flac-test-files")
+set_tests_properties(flac-repair-corpus PROPERTIES TIMEOUT 480)
 add_executable(mp3_frame_scanner_test mp3_frame_scanner.cpp)
 target_link_libraries(mp3_frame_scanner_test PRIVATE AudioLibraryToolkitCore)
 afc_stage_ffmpeg_runtime(mp3_frame_scanner_test)

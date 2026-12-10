@@ -3,7 +3,8 @@ id: K-080
 kind: decision
 title: "Keep stream inspection opt-in and prove FLAC edits before publication"
 area: [AudioLibraryToolkit]
-status: active
+status: superseded
+superseded_by: K-133
 created: 2026-11-28
 reviewed: 2026-11-29
 cites:

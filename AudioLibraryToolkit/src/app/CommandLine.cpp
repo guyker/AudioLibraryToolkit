@@ -376,6 +376,8 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
             options.repairCategories.modes[i] = mode;
         }, "Override RepairCategories." + std::string(field.key) + " for this run: " + field.Choices() + ".");
     }
+    repair->add_flag("--recover-flac", options.recoverFlac,
+        "Opt in to additional FLAC header and metadata recovery with original PCM authentication; requires integrity detect or fix.");
     std::string ruleHelp = "Comma-separated filter within enabled categories; never enables a category. Rules:";
     for (const auto& rule : RepairRules::Catalog()) {
         ruleHelp += "\n    " + rule.id + (rule.canFix ? " [fix]: " : " [report]: ") + rule.description;
@@ -403,7 +405,8 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
         "  AudioLibraryToolkit repair \"D:\\Music\" --output-dir \"E:\\Repaired\"\n"
         "  AudioLibraryToolkit repair \"D:\\Music\" --rules flac.duplicate-comments,mp3.redundant-id3v1\n"
         "  AudioLibraryToolkit repair \"D:\\Music\" --integrity-mode fix --rules flac.trailing-data --dry-run\n"
-        "  AudioLibraryToolkit repair \"D:\\Music\" --integrity-mode fix --rules mp3.leading-data,mp3.trailing-data"));
+        "  AudioLibraryToolkit repair \"D:\\Music\" --integrity-mode fix --rules mp3.leading-data,mp3.trailing-data\n"
+        "  AudioLibraryToolkit repair \"D:\\Music\" --output-dir \"E:\\Repaired\" --integrity-mode fix --recover-flac"));
     repair->callback([&options] {
         options.action = CommandAction::Repair;
         if (options.repairCatalogLibraryId.empty() != options.repairCatalogFindingCodes.empty()) {

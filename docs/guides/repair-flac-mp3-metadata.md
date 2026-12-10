@@ -38,15 +38,25 @@ Review `repair-report.json` and the printed `repair-summary.html` path for insta
 In default metadata mode the inferred audio bytes are verified unchanged, but that does not guarantee every player's metadata compatibility. Redundant
 MP3 ID3v1 tags are kept by default for older players.
 
-For an interactive HTML preview before repair, run `AudioLibraryToolkit` without arguments and choose menu option 7;
+For an interactive HTML preview before repair, run `AudioLibraryToolkit` without arguments and choose menu option 4;
 the preview requires a separate `RUN` confirmation before repair output is written.
 
 ## 4. Check the stream itself
 
-Enter `CATEGORIES` in option 7 or use `--integrity-mode detect --container-mode detect` for structural inspection.
+Enter `CATEGORIES` in option 4 or use `--integrity-mode detect --container-mode detect` for structural inspection.
 Add `--decode-mode detect` for an expensive full decode. To repair only a proven FLAC suffix, use
 `--integrity-mode fix --rules flac.trailing-data`. A suffix is not located by counting zeros backwards: repair must
 parse every complete frame and verify the decoded PCM before installing anything. Truncation, CRC errors,
 unrecognized metadata, and inconsistent PCM hashes are not fixed by deleting bytes or re-encoding.
+
+To try additional lossless FLAC header and metadata recovery, run:
+
+```text
+AudioLibraryToolkit repair "D:\Music" --output-dir "E:\Repaired" --integrity-mode fix --recover-flac --dry-run
+```
+
+In the menu, choose **Create repaired copies**, then enter `RECOVERY` at the overwrite prompt to enable it for
+this run. Remove `--dry-run` on the CLI or confirm `RUN` in the menu to install verified copies. The option
+does not recreate missing STREAMINFO, import raw streams, or change compressed audio frames.
 
 See the [repair feature reference](../features/F-011-metadata-repair.md) for supported rules and limitations.

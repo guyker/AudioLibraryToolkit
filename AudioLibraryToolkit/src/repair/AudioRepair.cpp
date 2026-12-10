@@ -920,6 +920,7 @@ std::string reportJson(const AudioRepair::Plan& plan, const std::string& status,
         mode("container", plan.categories.container);
         mode("decode", plan.categories.decode);
         writer.EndObject();
+        if (plan.categories.recoverFlac) { writer.Key("recoverFlac"); writer.Bool(true); }
         writer.Key("decodeChecks"); writer.StartArray();
         for (const auto& [source, decoded] : plan.decoded) {
             writer.StartObject();
@@ -1121,6 +1122,11 @@ std::string_view issueTitle(std::string_view rule)
         { "flac.picture-descriptor", "FLAC: incorrect cover-art description" },
         { "flac.invalid-seektable", "FLAC: invalid seek table" },
         { "flac.missing-md5", "FLAC: missing audio checksum (MD5)" },
+        { "flac.recover-streaminfo-format", "FLAC: incorrect channel count or bit depth in STREAMINFO" },
+        { "flac.recover-streaminfo-order", "FLAC: misplaced STREAMINFO block" },
+        { "flac.recover-comment-count", "FLAC: incorrect Vorbis comment count" },
+        { "flac.recover-comment-length", "FLAC: incorrect Vorbis comment block length" },
+        { "flac.stream-parameters", "FLAC: sample parameters change within the stream" },
         { "mp3.duplicate-id3v2", "MP3: more than one ID3v2 tag" },
         { "mp3.duplicate-frames", "MP3: duplicate tag fields" },
         { "mp3.empty-frames", "MP3: empty tag fields" },
@@ -2605,6 +2611,17 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
                         finding.status = "informational";
                         finding.proofStatus = "passed";
                         finding.detail += " The source failed; removing the verified suffix resolved the error in the installed output.";
+                    }
+                    else if (result.edit->stream && result.edit->stream->authenticatedRecovery &&
+                        file.proof.status == "passed" &&
+                        ((finding.rule == "container.unsupported" && result.edit->stream->recoveredEnvelope) ||
+                         (finding.rule == "decode.strict" && file.proof.source && !file.proof.source->clean) ||
+                         (finding.rule == "flac.invalid-comments" && std::ranges::any_of(file.fixes,
+                             [](const auto& fix) { return fix.first == "flac.recover-comment-count"; }) &&
+                             finding.detail.starts_with("Vorbis comment block is malformed") && finding.count == 1))) {
+                        finding.status = "informational";
+                        finding.proofStatus = "passed";
+                        finding.detail += " This finding describes the original only; the installed FLAC passed recovery verification.";
                     }
                 }
                 if (repaired) ++*repaired;

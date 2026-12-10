@@ -190,7 +190,24 @@ public:
 };
 
 struct Format { unsigned rate, channels, bits; };
-struct Frame { unsigned block, crc, headerCrc; bool variable; U64 number, numberEnd, headerCrcAt, end; };
+struct Frame {
+    unsigned block, crc, headerCrc;
+    bool variable;
+    U64 number, numberEnd, headerCrcAt, end;
+    Format format;
+};
+
+bool sameFormat(const Format& a, const Format& b)
+{
+    return a.rate == b.rate && a.channels == b.channels && a.bits == b.bits;
+}
+
+unsigned le32(Input& in, U64 pos);
+Bytes bigEndian(U64 value, unsigned n);
+void add(Inspection& result, Issue issue);
+void compareField(Inspection& result, std::string rule, std::string detail, U64 at, unsigned n,
+    U64 stored, U64 measured);
+
 
 U64 codedNumber(FrameReader& r, bool variable)
 {
@@ -259,7 +276,8 @@ void subframe(FrameReader& r, unsigned block, unsigned width)
     residual(r, block, order);
 }
 
-Frame readFrame(Input& input, U64 pos, const Format& fmt, U64 end, U64 limit = 32u << 20)
+Frame readFrame(Input& input, U64 pos, const Format& fmt, U64 end, U64 limit = 32u << 20,
+    bool allowDifferentFormat = false)
 {
     FrameReader r(input, pos, end, limit);
     const unsigned first = r.header(), second = r.header();
@@ -290,7 +308,7 @@ Frame readFrame(Input& input, U64 pos, const Format& fmt, U64 end, U64 limit = 3
     constexpr unsigned widths[] = {0, 8, 12, 0, 16, 20, 24, 32};
     const unsigned bits = depthCode ? widths[depthCode] : fmt.bits;
     const unsigned channels = assignment <= 7 ? assignment + 1 : 2;
-    if (rate != fmt.rate || bits != fmt.bits || channels != fmt.channels)
+    if (!allowDifferentFormat && !sameFormat({rate, channels, bits}, fmt))
         unsupported("Frame sample interpretation differs from STREAMINFO", pos + 2);
     for (unsigned ch = 0; ch < channels; ++ch)
     {
@@ -303,15 +321,64 @@ Frame readFrame(Input& input, U64 pos, const Format& fmt, U64 end, U64 limit = 3
     storedFrame |= r.byte();
     if (calculatedFrame != storedFrame) stop("flac.frame-crc", "FLAC frame CRC-16 mismatch", r.pos - 2, 2,
         hex(calculatedFrame, 4), hex(storedFrame, 4));
-    return {block, storedFrame, stored, variable, number, numberEnd, headerCrcAt, r.pos};
+    return {block, storedFrame, stored, variable, number, numberEnd, headerCrcAt, r.pos, {rate, channels, bits}};
 }
 
 struct Metadata
 {
     U64 info = 0, audio = 0, seek = 0, seekLength = 0;
-    bool malformedSeek = false;
+    bool malformedSeek = false, misplacedInfo = false;
     Format format{};
 };
+
+constexpr U64 RecoveryMetadataLimit = 1u << 20;
+
+Bytes beforeImage(Input& in, U64 begin, U64 end);
+
+std::optional<U64> commentEntriesEnd(Input& in, U64 pos, U64 end, bool useDeclaredCount,
+    U64& countAt, U64& count)
+{
+    const auto length = [&](U64& value) {
+        if (end - pos < 4) return false;
+        value = le32(in, pos);
+        pos += 4;
+        return value <= end - pos;
+    };
+    const auto validUtf8 = [&](U64 from, U64 to) {
+        const auto bytes = beforeImage(in, from, to);
+        return ValidUtf8(bytes.data(), bytes.size());
+    };
+    U64 size;
+    if (!length(size) || !validUtf8(pos, pos + size)) return {};
+    pos += size;
+    if (end - pos < 4) return {};
+    countAt = pos;
+    const U64 declared = le32(in, pos);
+    pos += 4;
+    count = 0;
+    while (useDeclaredCount ? count < declared : pos < end)
+    {
+        if (count == 65536 || !length(size) || size < 2) return {};
+        U64 key = 0;
+        while (key < size && in.at(pos + key) != '=')
+        {
+            const auto c = in.at(pos + key++);
+            if (c < 0x20 || c > 0x7d) return {};
+        }
+        if (!key || key == size || !validUtf8(pos + key + 1, pos + size)) return {};
+        pos += size;
+        ++count;
+    }
+    return pos;
+}
+
+Bytes beforeImage(Input& in, U64 begin, U64 end)
+{
+    Bytes bytes;
+    bytes.reserve(static_cast<std::size_t>(end - begin));
+    for (auto pos = begin; pos < end; ++pos) bytes.push_back(in.at(pos));
+    return bytes;
+}
 
 std::optional<U64> synchsafe(Input& in, U64 pos)
 {
@@ -349,7 +416,7 @@ bool id3Frames(Input& in, U64 pos, U64 end, unsigned version, bool footer)
     return true;
 }
 
-Metadata metadata(Input& in, Inspection& result)
+Metadata metadata(Input& in, Inspection& result, bool recover, bool inferCommentLength)
 {
     U64 pos = 0;
     for (unsigned count = 0; in.match(pos, "ID3"); ++count)
@@ -374,16 +441,53 @@ Metadata metadata(Input& in, Inspection& result)
     }
     if (!in.match(pos, "fLaC")) unsupported("No native FLAC marker at the established boundary", pos);
     pos += 4;
+    const auto first = pos;
     Metadata m;
+    U64 previous = first;
+    bool lengthInferred = false;
+    unsigned commentBlocks = 0;
     for (unsigned count = 0;; ++count)
     {
         if (count >= 65536 || in.size - pos < 4) unsupported("Incomplete or excessive FLAC metadata blocks", pos);
+        const auto headerAt = pos;
         const auto header = in.at(pos);
         const unsigned type = header & 127;
-        const U64 size = in.be(pos + 1, 3);
+        if (type == 4) ++commentBlocks;
+        U64 size = in.be(pos + 1, 3);
         pos += 4;
+        if (type == 4 && recover && size <= RecoveryMetadataLimit)
+        {
+            U64 countAt = 0, actualCount = 0;
+            if (inferCommentLength && !lengthInferred && !(header & 128))
+            {
+                const auto end = commentEntriesEnd(in, pos, pos + std::min(in.size - pos, RecoveryMetadataLimit),
+                    true, countAt, actualCount);
+                // Only shorten a block when its own counted entries end at an intact padding header.
+                if (end && *end - pos < size && in.size - *end >= 4 && in.at(*end) == 0x81)
+                {
+                    compareField(result, "flac.recover-comment-length", "Vorbis comment block length from its counted entries",
+                        headerAt + 1, 3, size, *end - pos);
+                    size = *end - pos;
+                    lengthInferred = true;
+                }
+            }
+            if (!inferCommentLength && size <= in.size - pos)
+            {
+                const auto end = commentEntriesEnd(in, pos, pos + size, false, countAt, actualCount);
+                const auto declared = end ? le32(in, countAt) : 0;
+                if (end && actualCount && declared > actualCount)
+                {
+                    auto replacement = bigEndian(actualCount, 4);
+                    std::reverse(replacement.begin(), replacement.end());
+                    add(result, {"flac.recover-comment-count", "Vorbis comment count exceeds complete entries in this block",
+                        countAt, 4, std::to_string(actualCount), std::to_string(declared), false,
+                        Patch{countAt, beforeImage(in, countAt, countAt + 4), std::move(replacement)}});
+                }
+            }
+        }
         if (size > in.size - pos || type >= 7) unsupported("Unsupported or incomplete FLAC metadata block", pos - 4);
-        if ((count == 0) != (type == 0)) unsupported("First and only STREAMINFO is required", pos - 4);
+        if ((count == 0 && type != 0 && !recover) || (type == 0 && m.info))
+            unsupported("First and only STREAMINFO is required", pos - 4);
         if (type == 0)
         {
             if (size != 34) unsupported("Invalid STREAMINFO length", pos - 4);
@@ -396,6 +500,20 @@ Metadata metadata(Input& in, Inspection& result)
             result.declaredSamples = packed & MaxSamples;
             if (!in.zeros(pos + 18, pos + 34))
                 for (U64 i = pos + 18; i < pos + 34; ++i) result.md5 += hex(in.at(i), 2);
+            if (count != 0)
+            {
+                if (pos + size - first > RecoveryMetadataLimit)
+                    unsupported("Misplaced STREAMINFO exceeds the bounded recovery prefix", headerAt);
+                auto before = beforeImage(in, first, pos + size);
+                Bytes reordered(before.begin() + static_cast<std::ptrdiff_t>(headerAt - first), before.end());
+                reordered[0] = 0;
+                reordered.insert(reordered.end(), before.begin(), before.begin() + static_cast<std::ptrdiff_t>(headerAt - first));
+                if (header & 128) reordered[38 + static_cast<std::size_t>(previous - first)] |= 128;
+                add(result, {"flac.recover-streaminfo-order", "Unique STREAMINFO block must precede all other metadata blocks",
+                    first, before.size(), "STREAMINFO first", "STREAMINFO after other metadata", false,
+                    Patch{first, std::move(before), std::move(reordered)}});
+                m.misplacedInfo = true;
+            }
         }
         if (type == 3)
         {
@@ -413,7 +531,17 @@ Metadata metadata(Input& in, Inspection& result)
             unsupported("Malformed FLAC padding or application block", pos - 4);
         pos += size;
         if (header & 128) break;
+        previous = headerAt;
     }
+    if (!m.info) unsupported("Missing required STREAMINFO block; original PCM cannot be authenticated", first);
+    if (inferCommentLength && !lengthInferred)
+        unsupported("No bounded, count-derived Vorbis comment boundary for recovery", first);
+    if (commentBlocks > 1)
+        std::erase_if(result.issues, [](const auto& issue) {
+            return issue.rule == "flac.recover-comment-count" || issue.rule == "flac.recover-comment-length";
+        });
+    if (lengthInferred && commentBlocks > 1)
+        unsupported("Multiple Vorbis blocks prevent a unique comment length recovery", first);
     m.audio = pos;
     return m;
 }
@@ -424,6 +552,7 @@ struct Walk
     U64 frames = 0, lastStart = 0;
     unsigned nominal = 0, minNonfinal = 65536, maxBlock = 0;
     U64 minFrame = std::numeric_limits<U64>::max(), maxFrame = 0;
+    bool sampleNumbered = false, differentBlockSizes = false;
 };
 
 std::string witnesses(const Walk& w, const Inspection& result)
@@ -531,7 +660,7 @@ std::optional<U64> trailerStart(Input& in, U64 afterFrame)
 
 Frame physicalFrame(Input& in, U64 pos, const Format& format)
 {
-    try { return readFrame(in, pos, format, in.size); }
+    try { return readFrame(in, pos, format, in.size, 32u << 20, true); }
     catch (const Problem&)
     {
         // Never shorten a valid frame on the basis of tag magic inside its payload.
@@ -539,7 +668,7 @@ Frame physicalFrame(Input& in, U64 pos, const Format& format)
         const auto end = trailerStart(in, pos);
         if (end && *end < in.size && pos < *end)
         {
-            try { readFrame(in, pos, format, *end); }
+            try { readFrame(in, pos, format, *end, 32u << 20, true); }
             catch (const Problem& bounded)
             {
                 if (bounded.issue.rule == "flac.truncated-frame")
@@ -657,13 +786,13 @@ public:
 void blockBounds(Input& in, Inspection& result, const Metadata& m, const Walk& w)
 {
     const U64 min = in.be(m.info, 2), max = in.be(m.info + 2, 2);
-    if (!w.last.variable && w.frames > 1)
+    if (!w.sampleNumbered && w.frames > 1)
     {
         compareField(result, "flac.block-bounds", "Minimum block size vs fixed nonfinal block", m.info, 2, min, w.nominal);
         compareField(result, "flac.block-bounds", "Maximum block size vs fixed nonfinal block", m.info + 2, 2, max, w.nominal);
         return;
     }
-    if (!w.last.variable)
+    if (!w.sampleNumbered)
     {
         if (min != max || min < 16 || max < w.maxBlock)
             add(result, {"flac.block-bounds", "A lone final block does not prove a nominal fixed block size", m.info, 4,
@@ -725,9 +854,10 @@ void streamFields(Input& in, Inspection& result, const Metadata& m, const Walk& 
         m.info + 7, 3, maxFrame, w.maxFrame);
 }
 
-void inspect(Input& in, Inspection& result)
+void inspect(Input& in, Inspection& result, bool recover, bool inferCommentLength = false)
 {
-    const Metadata m = metadata(in, result);
+    const Metadata m = metadata(in, result, recover, inferCommentLength);
+    result.streamStart = m.audio;
     if (result.md5.empty())
     {
         Issue issue{"flac.fill-md5", "STREAMINFO MD5 is absent (permitted); a proven fill describes the current PCM, not its provenance",
@@ -754,7 +884,7 @@ void inspect(Input& in, Inspection& result)
                 const bool zeros = in.zeros(pos, end);
                 const bool countMatches = result.declaredSamples && result.declaredSamples == result.samples;
                 const auto next = zeros ? std::optional<U64>{} :
-                    laterFrame(in, pos, end, m.format, w.last.variable, w.last.variable ? result.samples : w.frames);
+                    laterFrame(in, pos, end, m.format, w.last.variable, w.sampleNumbered ? result.samples : w.frames);
                 const bool internal = next || (!zeros && result.declaredSamples > result.samples);
                 Issue issue{internal ? "flac.lost-sync" : "flac.trailing-data",
                     internal ? "Expected another frame before the declared end; remainder unverified"
@@ -776,21 +906,39 @@ void inspect(Input& in, Inspection& result)
             break;
         }
         Frame frame = physicalFrame(in, pos, m.format);
-        const U64 expected = frame.variable ? result.samples : w.frames;
+        if (!w.frames)
+        {
+            w.sampleNumbered = frame.variable;
+            if (!sameFormat(frame.format, m.format))
+            {
+                if (!recover || frame.format.rate != m.format.rate)
+                    unsupported("Frame sample interpretation differs from STREAMINFO", pos + 2);
+                result.bits = static_cast<int>(frame.format.bits);
+            }
+        }
+        else if (!sameFormat(frame.format, w.last.format))
+            stop("flac.stream-parameters", "Valid frame changes sample rate, channel count or precision; "
+                "fixed-format PCM proof cannot verify this stream", pos + 2, 2);
+        // Pre-1.2 variable blocking can put sample offsets under the fixed-strategy bit.
+        if (w.frames == 1 && !frame.variable && !w.last.variable && frame.number != 1 &&
+            frame.number == result.samples && in.be(m.info, 2) >= 16 && in.be(m.info, 2) < in.be(m.info + 2, 2))
+            w.sampleNumbered = true;
+        const U64 expected = w.sampleNumbered ? result.samples : w.frames;
         if (w.frames && frame.variable != w.last.variable)
             stop("flac.number-discontinuity", "Frame blocking strategy changed", pos + 1, 1,
                 w.last.variable ? "variable" : "fixed", frame.variable ? "variable" : "fixed");
         if (frame.number != expected)
-            stop("flac.number-discontinuity", frame.variable ? "Nonconsecutive sample number" : "Nonconsecutive frame number",
+            stop("flac.number-discontinuity", w.sampleNumbered ? "Nonconsecutive sample number" : "Nonconsecutive frame number",
                 pos + 4, frame.numberEnd - pos - 4, std::to_string(expected), std::to_string(frame.number));
         if (w.frames)
         {
-            if (w.last.block < 16 || (!frame.variable && w.last.block != w.nominal))
+            if (w.last.block < 16 || (!w.sampleNumbered && w.last.block != w.nominal))
                 stop("flac.block-bounds", "Nonfinal frame violates blocking strategy", w.lastStart, w.last.end - w.lastStart);
+            w.differentBlockSizes |= w.last.block != w.nominal;
             w.minNonfinal = std::min(w.minNonfinal, w.last.block);
         }
         else w.nominal = frame.block;
-        if (!frame.variable && frame.block > w.nominal)
+        if (!w.sampleNumbered && frame.block > w.nominal)
             stop("flac.block-bounds", "Fixed-strategy block exceeds the observed nominal size", pos, frame.end - pos);
         if (result.samples > MaxSamples - frame.block) unsupported("Sample count exceeds 36-bit inspection limit", pos);
         targets.observe(in, result, result.samples, pos - m.audio, frame.block);
@@ -804,19 +952,58 @@ void inspect(Input& in, Inspection& result)
         pos = frame.end;
     }
     if (!w.frames) stop("flac.truncated-frame", "No FLAC frame follows metadata", pos);
+    if (w.sampleNumbered && !w.last.variable &&
+        (!w.differentBlockSizes || !result.declaredSamples || result.declaredSamples != result.samples || result.md5.empty()))
+        stop("flac.number-discontinuity", "Legacy sample-offset numbering lacks corroborating block and program evidence",
+            m.audio);
     targets.finish(in, result);
-    streamFields(in, result, m, w);
+    if (!m.misplacedInfo) {
+        streamFields(in, result, m, w);
+        if (!sameFormat(w.last.format, m.format))
+        {
+            const auto at = m.info + 10;
+            const U64 packed = in.be(at, 8);
+            const U64 formatMask = U64{255} << 36;
+            const U64 actual = (U64{w.last.format.channels - 1} << 41) | (U64{w.last.format.bits - 1} << 36);
+            const U64 after = (packed & ~formatMask) | actual;
+            const auto observed = (packed >> 32) & 0xffff, expected = (after >> 32) & 0xffff;
+            const auto length = (observed & 255) == (expected & 255) ? 1u : 2u;
+            if (length == 2 && result.declaredSamples && result.declaredSamples != result.samples)
+                unsupported("Cannot combine this format correction with a contradictory sample count", at + 3);
+            compareField(result, "flac.recover-streaminfo-format", "STREAMINFO channel count or bit depth differs from every frame",
+                at + 2, length, observed >> (length == 1 ? 8 : 0), expected >> (length == 1 ? 8 : 0));
+        }
+    }
+    else if (!sameFormat(w.last.format, m.format))
+        unsupported("Reordering STREAMINFO cannot be combined with a frame format discrepancy", m.info);
     result.complete = true;
 }
 }
 
-Inspection ScanFlac(const std::filesystem::path& path)
+Inspection ScanFlac(const std::filesystem::path& path, bool recover)
 {
     Inspection result;
     try
     {
         Input input(path);
-        inspect(input, result);
+        try { inspect(input, result, recover); }
+        catch (Problem& original)
+        {
+            if (recover && !result.streamStart && original.issue.rule == "flac.unsupported-stream")
+            {
+                Inspection candidate;
+                try {
+                    inspect(input, candidate, true, true);
+                    if (candidate.complete && std::none_of(candidate.issues.begin(), candidate.issues.end(),
+                            [](const Issue& issue) { return !issue.informational && !issue.patch; }))
+                        return candidate;
+                }
+                catch (const Problem&) {
+                    // Report the original structural failure if the bounded alternate walk cannot prove an envelope.
+                }
+            }
+            throw;
+        }
     }
     catch (Problem& p)
     {

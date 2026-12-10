@@ -2752,6 +2752,22 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("Repair installation: 4/4 verified files installed (100%)", result.stdout)
         self.assertNotIn("\x1b", result.stdout)
 
+    def test_manual_repair_can_opt_in_to_flac_recovery(self):
+        data = bytearray(self.plain)
+        self.assertEqual(data[:4], b"fLaC")
+        # Advertise an incompatible channel count without changing frames or their PCM witness.
+        data[20] ^= 0x02
+        self.track.write_bytes(data)
+        libraries = [{"isActive": True, "mediaPath": str(self.source), "mediaName": "Library"}]
+        result = self.legacy(libraries, "4\n2\nRECOVERY\n\n\nRUN\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        target = self.output / "repaired-metadata" / "Library"
+        report = json.loads((target / "repair-report.json").read_bytes())
+        self.assertTrue(report["recoverFlac"])
+        self.assertEqual(report["repairedFiles"], 1)
+        self.assertEqual((target / self.track.name).read_bytes(), self.plain)
+        self.assertEqual(self.track.read_bytes(), data)
+
     def test_manual_repair_preparation_progress_before_cancellation(self):
         self.track.write_bytes(add_vorbis_comments(
             self.repair_fixture.read_bytes(), ["CDTOC=A", "CDTOC=A"]))

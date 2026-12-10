@@ -24,6 +24,15 @@ overlap each other or another library's source; the run fails before installing 
 symlinks/junctions that redirect destinations are rejected and checked again before staging and installation. The
 source root and every discovered source entry must also be free of symlinks and reparse points, including
 regular-file links; a link fails preparation rather than being followed or copied.
+
+An additional, **off-by-default** FLAC recovery choice is available with `--recover-flac` or menu option 4
+(`RECOVERY` after choosing **Create repaired copies**). It can correct eligible STREAMINFO block bounds, channel
+count or precision, move a unique misplaced STREAMINFO to the front, and repair an overstated comment count or
+a comment length corroborated by the final padding block. It preserves all compressed frames and requires the
+original nonzero PCM MD5, original sample count, a complete CRC-checked frame walk and strict staged decoding.
+No new digest is accepted as evidence. Run ordinary metadata cleanup separately if a recovery edit takes precedence.
+Integrity `detect` can report recovery candidates without editing audio files. Missing STREAMINFO, raw frame
+streams, midstream format changes and invalid block sizes that require rewriting frames remain review-only.
 `repair-report.json` records findings, risk labels, separate unchanged/fix risk descriptions, file installation status,
 and whether audio or metadata changed. It marks rules as planned until successfully installed, then as applied.
 Open the printed `repair-summary.html` path to filter by issue, album folder, track or change. "Issues by severity"
@@ -68,8 +77,9 @@ of terminal control sequences. Phase boundaries are retained in the session log 
 - Enter `CATEGORIES` before the menu overwrite/ID3v1 choices, or pass `--metadata-mode`, `--integrity-mode`,
   `--container-mode`, `--decode-mode` to `repair`. Config `RepairCategories` and worker v1 `repairCategories` use
   the same members. Metadata and integrity support `off/detect/fix`; container and decode support `off/detect`.
-  Built-ins are `fix/off/off/off`. Rule filters narrow modes; they do not enable a disabled category.
-- `repair <input> [--output-dir <directory>] [--overwrite] [--rules <ids>] [--remove-id3v1] [--dry-run] [--jobs <1-16>]` → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RunWithArgumentsImpl`
+  Built-ins are `fix/off/off/off`. `--recover-flac` requires integrity `detect` or `fix`. The equivalent
+  run-only worker field is `recoverFlac` (`repair.flac-recovery.v1`). Rule filters narrow modes; they do not enable a disabled category.
+- `repair <input> [--output-dir <directory>] [--overwrite] [--rules <ids>] [--remove-id3v1] [--recover-flac] [--dry-run] [--jobs <1-16>]` → `AudioLibraryToolkit/src/app/AudioLibraryToolkitMain.cpp#RunWithArgumentsImpl`
   → `AudioLibraryToolkit/src/repair/AudioRepair.cpp#AudioRepair::Prepare`, `AudioLibraryToolkit/src/repair/AudioRepair.cpp#AudioRepair::Execute`
 - Optional catalog candidate filter: `repair <input> --catalog-library-id <id> --catalog-finding <code> [...]`
   → `AudioLibraryToolkit/src/app/ApplicationServices.cpp#resolveRepairCatalogCandidates` → `AudioRepair::Prepare`;
@@ -78,7 +88,7 @@ of terminal control sequences. Phase boundaries are retained in the session log 
 
 ## Design and knowledge
 - DESIGN: `AudioLibraryToolkit/DESIGN.md` → Metadata repair; rules in `AudioLibraryToolkit/src/repair/RepairRules.cpp#RepairRules::Analyze`
-- Knowledge: K-080 explains FLAC source witnesses; K-081 records MP3 edge-cut proof and gapless limits.
+- Knowledge: K-133 explains opt-in FLAC source witnesses; K-081 records MP3 edge-cut proof and gapless limits.
 
 ## Acceptance checks
 - [ ] Identical duplicate CDTOC comments are reduced to one in the output; source bytes remain unchanged.
@@ -116,6 +126,9 @@ of terminal control sequences. Phase boundaries are retained in the session log 
       The source remains unchanged; a missing or contradictory PCM witness never authorizes a failing-source trim.
 - [ ] STREAMINFO and seek corrections retain the complete compressed frames; metadata detect mode does not silently
       apply a tag change during an integrity repair. Only a strictly verified installation lists applied rules.
+- [ ] The pinned FLAC corpus checks default, detection and opt-in repair outcomes. Recovered files retain their
+      original compressed program and authenticated PCM and pass reinspection; missing or contradictory witnesses
+      refuse installation. Valid legacy Flake numbering and AVIF artwork are not reported as corruption.
 - [ ] MP3 leading/trailing unframed bytes are removed only when frame parsing fixes the exact edit range and strict
       PCM proof passes; ID3v1/APE trailers remain byte-identical, and a leading Xing/Info/VBRI carrier is refused.
       Mid-stream gaps, truncated frames, CRC errors and VBR-header inconsistencies remain detection-only. A structural-only
@@ -141,8 +154,9 @@ Each integrity edit requires an exact edit map, comparison of every unchanged by
 with matching PCM and sample count. Without an original FLAC MD5 both whole files must decode cleanly and match.
 For MP3, a failed strict source decode is eligible only when its rejected packet intersects the exact edge bytes being
 removed and its partial PCM SHA-256/sample count matches the complete strict output; otherwise the fix is refused.
-For FLAC, the only exception is independently proven suffix fill with original nonzero MD5 and declared count matching
-the complete retained program. Default JSON stays schema 2. Non-default runs use
+For ordinary FLAC integrity repair, the only exception is independently proven suffix fill with original nonzero MD5
+and declared count matching the complete retained program. Explicit recovery additionally permits bounded declaration
+or envelope fixes with those original witnesses and unchanged complete compressed frames. Default JSON stays schema 2. Non-default runs use
 [schema 3](../schemas/repair-report-v3.schema.json), separating detections, pending/refused proofs and installed changes.
 Both HTML views show the selected categories. Detect-only is not an edit; no structural finding is not a PCM certificate.
 
@@ -152,6 +166,9 @@ Both HTML views show the selected categories. Detect-only is not an edit; no str
   no VBR header insertion, CRC regeneration, re-encoding, sample insertion or deletion. Unknown or ambiguous data
   stays for review.
 - Metadata-only mode intentionally does not parse FLAC frames or certify the stream. Enable integrity explicitly.
+- Markerless streams, missing STREAMINFO, variable-format PCM transitions and invalid in-frame block sizes are not
+  recovered by the byte-preserving repair operation. AVIF identification preserves the image as supplied; its
+  dimensions, depth and palette are not inferred.
 - Output staging uses held directory handles and no-follow file operations where supported; output paths are revalidated
   during preparation, staging, installation and reporting. A separate same-permission process deliberately moving
   directories between checks can still race ordinary filesystem operations.

@@ -72,6 +72,7 @@ struct CommandLineOptions
     std::string repairCatalogDatabasePath;
     std::string repairCatalogRunId;
     RepairCategoryOptions::Overrides repairCategories;
+    bool recoverFlac = false;
     std::vector<std::string> duplicateQuarantinePaths;
     std::size_t repairJobs{ 4 };
     bool repairDryRun{ false };

@@ -391,7 +391,7 @@ records the effective `metadataSidecars` value.
 overwriting), then the audio; on audio failure it restores or removes the sidecar and leaves the temporary in place
 (K-041).
 
-### Metadata repair (menu 7, `repair`)
+### Metadata repair (menu 4, `repair`)
 
 `AudioRepair::Prepare` recursively inspects `.flac` and `.mp3` files with `RepairRules::AnalyzeSelected`,
 which delegates to `RepairRules::Analyze` for the default metadata-only selection. `RepairRules::Catalog` lists
@@ -444,6 +444,16 @@ to `off`. `detect` never contributes an edit. Structural parsing is independent 
 `ScanMp3`. New IDs must never enter metadata defaults via the old empty-set-means-all convention. Container checks
 identify content; a file suffix or a tag signature alone never authorizes a writer.
 
+The run-only `--recover-flac` / worker `recoverFlac` / menu `RECOVERY` choice enables additional bounded FLAC
+recovery under integrity `detect` or `fix`. It is not a config default and is recorded in the job invocation for
+resume. A complete CRC and continuity walk can corroborate an incorrect block bound or a single constant
+channel count/precision; metadata recovery can move a unique initial-run STREAMINFO, correct an overstated
+Vorbis count from complete entries, or shorten a comment block to its counted entries followed by terminal
+padding. All ranges stay outside compressed frames. Unknown envelopes, missing STREAMINFO, format transitions,
+invalid blocks and ambiguous boundaries remain review-only. Legacy sample-offset numbering is recognized only
+with variable block evidence, a complete CRC walk and matching original sample count; AVIF-brand recognition
+does not authorize an artwork descriptor rewrite.
+
 FLAC parsing consumes header, subframes, residual partitions, alignment and CRC footer from the known frame start;
 it never locates the last frame by scanning backwards for nonzero bytes. The repairable suffix is a bounded fill
 region *outside* a fully parsed program, not any zero run. Frame CRC, numbering, discontinuities, unknown tags and
@@ -465,11 +475,14 @@ digest mismatch fails the file. MP3 proofs always decode the source again becaus
 Every stream edit requires strict decode of the held staged file, checking sample count, precision and the original
 nonzero FLAC MD5 (signed little-endian interleaved original-width PCM); absent a stored digest, both complete files
 must decode strictly with matching sample interpretation, count and SHA-256. A digest computed during repair cannot
-authorize a suffix trim from a failing original. The strict-source-failure exceptions are independently proven FLAC
+authorize a suffix trim from a failing original. The ordinary strict-source-failure exceptions are independently proven FLAC
 suffix fill with original nonzero MD5 and declared count matching all retained frames, or an MP3 edge cut whose
 rejected packet is attributed to the exact removed range and whose already-decoded PCM hash/sample count matches the
 complete strict output. A packet can also contain a valid frame: the frame boundary, not the packet start, determines
-what is removed. An unattributed, I/O or setup failure is not an exception. There is no
+what is removed. Opt-in FLAC recovery can additionally use the original sample count and nonzero PCM MD5 to
+authenticate strict staged PCM after a bitstream failure or independently bounded invalid metadata envelope.
+The frame sequence must be complete and unchanged; a failed witness does not publish the staged file.
+An unattributed I/O or setup failure is not authority for recovery. There is no
 re-encoding, concealment, remuxing or repair of compressed samples.
 
 Default category selections retain JSON schema 2. Non-default runs use [repair report schema 3](../docs/schemas/repair-report-v3.schema.json):

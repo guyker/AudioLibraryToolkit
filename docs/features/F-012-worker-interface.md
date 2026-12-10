@@ -37,6 +37,7 @@ previews; catalog export preview reads committed snapshots and reports filters/c
 without writing. Execution re-prepares before writing. Repair clients can negotiate the `repair.categories.v1` feature
 and supply per-request categories; older requests work unchanged. With `integrity: "fix"`, the existing repair
 category selection enables proof-gated MP3 edge-junk removal without adding a wire field or changing protocol v1.
+Clients offering opt-in FLAC recovery check `repair.flac-recovery.v1` before sending `recoverFlac: true` (F-011).
 Configurable catalog export clients check `catalog.export-options.v1`; the base operation remains advertised as
 `catalog.csv-export.v1`.
 Clients supply explicit MP3 tag choices and album paths for confirmed duplicate quarantine copies. Duplicate review
@@ -82,7 +83,7 @@ without deleting them (F-001, F-003).
 - [x] MP3 worker conversion validates explicit tag-issue choices; supported choices are applied, while invalid values
       return an explicit request error.
 - [x] CTest `worker-protocol` (`tests/worker_protocol.py`) verifies request validation, initial config creation/refusal to overwrite,
-      successful dry-run repair, and acceptance of MP3 edge rules through the existing integrity category field.
+      successful dry-run repair, acceptance of MP3 edge rules, and validation of the opt-in FLAC recovery field.
 - [x] Worker configuration read/validate/save verifies missing-file defaults without creation, validation failures,
       comment/unknown-key preservation (including inside merged nested objects), backup creation when replacing an
       existing file, and stale-revision refusal.

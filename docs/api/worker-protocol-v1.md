@@ -33,7 +33,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | `pruneCatalog` | `libraryId`, `generation`; `backupPath` for `run` | `configPath` |
 | `restoreDatabase` | `restorePath`, `backupPath` (safety backup of the live database) | `configPath` |
 | `exportCatalogCsv` | `libraryIds` (non-empty array of committed library IDs) | `format` (`csv` or `json`), `fields` (array containing `technical`, `normalizedTags`, `rawTags`, `structure`, `findings`, `verification`), `audioFormat` (`all` or an exact format), `findingCodes` (array of exact codes, OR-matched), `outputDirectory`, `configPath` |
-| `repair` | `inputPath` | `repairCategories`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
+| `repair` | `inputPath` | `repairCategories`, `recoverFlac`, `overwrite`, `dryRun`, `removeId3v1`, `jobs` (1-16), `rules` (string array), `outputDirectory`, `configPath` |
 | `initializeConfig` | `libraryPath`, `outputDirectory` | `configPath` |
 | `initializeDefaultConfig` | none | `configPath` |
 | `readConfiguration` | none | `configPath` |
@@ -187,6 +187,13 @@ default categories retain schema 2. With `integrity: "fix"`, only `mp3.leading-d
 remove unframed edge bytes, and only after exact frame-boundary, byte-preservation and strict PCM checks pass;
 recognized trailing ID3v1/APE tags are retained, and a leading Xing/Info/VBRI carrier is review-only. This adds no
 worker field and does not change protocol version. Source and installation safety apply to both.
+
+Workers advertising `repair.flac-recovery.v1` accept `recoverFlac: true` for a single preview or run.
+Clients must check this feature before sending the field. Integrity must also be `detect` (report only)
+or `fix` (allow verified copies). The request is preserved on resume, not saved to configuration.
+Schema-3 reports mark the opt-in with `recoverFlac: true`; an installed proof can use
+`original-streaminfo-md5-and-complete-unchanged-frames` when the original cannot be strictly decoded.
+The option never re-encodes audio, and ambiguous or unauthenticated files are not changed.
 
 Feature `repair.catalog-findings.v1` advertises optional catalog-guided candidate selection. Supply both
 `catalogLibraryId` and a non-empty `catalogFindingCodes` array to `repair`; codes match exactly. The selected

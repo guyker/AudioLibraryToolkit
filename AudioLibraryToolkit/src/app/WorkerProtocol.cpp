@@ -634,6 +634,7 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
         if (!getBool(params, "overwrite", options.overwrite, error) ||
             !getBool(params, "dryRun", options.repairDryRun, error) ||
             !getBool(params, "removeId3v1", options.repairRemoveId3v1, error) ||
+            !getBool(params, "recoverFlac", options.recoverFlac, error) ||
             !options.repairCategories.Read(params, "repairCategories", error)) return false;
         if (!getString(params, "catalogLibraryId", options.repairCatalogLibraryId, false, error)) return false;
         if (params.HasMember("catalogFindingCodes")) {
@@ -848,6 +849,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.Key("features");
         writer.StartArray();
         writer.String("repair.categories.v1");
+        writer.String("repair.flac-recovery.v1");
         writer.String("progress.structured.v1");
         writer.String("duplicates.libraryIds.v1");
         writer.String("catalogs.inventory.v1");

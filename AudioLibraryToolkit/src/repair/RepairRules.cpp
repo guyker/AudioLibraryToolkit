@@ -59,6 +59,11 @@ const std::vector<RuleInfo> kCatalog{
     { "flac.fill-md5", "flac", true, "Establish a previously missing STREAMINFO PCM digest." },
     { "flac.seek-target", "flac", true, "Seek point inconsistent with actual target frame." },
     { "flac.unsupported-stream", "flac", false, "Cannot establish exact FLAC frame structure." },
+    { "flac.stream-parameters", "flac", false, "Frame format changes cannot be verified with fixed-format PCM proof." },
+    { "flac.recover-streaminfo-format", "flac", true, "Opt-in: correct consistent frame precision or channel count in STREAMINFO." },
+    { "flac.recover-streaminfo-order", "flac", true, "Opt-in: move the unique STREAMINFO block to the front of the metadata envelope." },
+    { "flac.recover-comment-count", "flac", true, "Opt-in: correct an overstated Vorbis comment count when the complete entries account for the entire block." },
+    { "flac.recover-comment-length", "flac", true, "Opt-in: correct a bounded Vorbis comment length when counted entries and the following padding establish its boundary." },
     { "mp3.leading-data", "mp3", true, "Unframed prefix removed only after strict PCM identity is proved; leading VBR carriers are review-only." },
     { "mp3.trailing-data", "mp3", true, "Unframed suffix removed only after strict PCM identity is proved; recognized trailing tags are preserved." },
     { "mp3.truncated-frame", "mp3", false, "Incomplete final Layer III frame." },
@@ -197,28 +202,6 @@ std::string joined(const std::set<std::string>& values)
     return result;
 }
 
-bool validUtf8(const std::uint8_t* data, std::size_t size)
-{
-    std::size_t index = 0;
-    while (index < size) {
-        const auto lead = data[index];
-        std::size_t length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xe ? 3 :
-            (lead >> 3) == 0x1e ? 4 : 0;
-        if (length == 0 || length > size - index) return false;
-        char32_t code = length == 1 ? lead : lead & (0x7f >> length);
-        for (std::size_t next = 1; next < length; ++next) {
-            if ((data[index + next] & 0xc0) != 0x80) return false;
-            code = (code << 6) | (data[index + next] & 0x3f);
-        }
-        if ((length == 2 && code < 0x80) || (length == 3 && code < 0x800) || (length == 4 && code < 0x10000) ||
-            code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-            return false;
-        }
-        index += length;
-    }
-    return true;
-}
-
 void appendUtf8(std::string& output, char32_t code)
 {
     if (code < 0x80) output.push_back(static_cast<char>(code));
@@ -316,7 +299,7 @@ std::optional<std::vector<std::string>> id3Strings(std::uint8_t encoding, const 
             values.push_back(std::move(*text));
         }
         else if (encoding == 3) {
-            if (!validUtf8(data + start, end - start)) return false;
+            if (!RepairIntegrity::ValidUtf8(data + start, end - start)) return false;
             values.emplace_back(reinterpret_cast<const char*>(data + start), end - start);
         }
         else {
@@ -360,6 +343,21 @@ std::string imageMime(const Bytes& data, std::size_t offset)
     }
     if (remaining >= 14 && p[0] == 'B' && p[1] == 'M') return "image/bmp";
     return {};
+}
+
+bool avifPicture(const Bytes& data, std::size_t offset, std::string_view mime)
+{
+    if (mime != "image/avif" || data.size() - offset < 16) return false;
+    const auto box = [&](std::size_t at) {
+        return std::string_view(reinterpret_cast<const char*>(data.data() + at), 4);
+    };
+    const auto length = be32(data, offset);
+    if (length < 16 || length % 4 || length > data.size() - offset || box(offset + 4) != "ftyp") return false;
+    const auto avifBrand = [&](std::size_t at) { return box(at) == "avif" || box(at) == "avis"; };
+    if (avifBrand(offset + 8)) return true;
+    for (auto at = offset + 16; at < offset + length; at += 4)
+        if (avifBrand(at)) return true;
+    return false;
 }
 
 struct ImageDescriptor
@@ -794,7 +792,7 @@ std::optional<TagValues> apeValues(const Bytes& tag)
         if (valueSize > footer - offset) return std::nullopt;
         const auto mapped = keys.find(lower(key));
         if (mapped == keys.end() || ((flags >> 1) & 3) != 0 || (flags & 1) != 0 ||
-            !validUtf8(tag.data() + offset, valueSize)) {
+            !RepairIntegrity::ValidUtf8(tag.data() + offset, valueSize)) {
             result.unmapped.insert(printable(key));
         }
         else {
@@ -1037,8 +1035,8 @@ Analysis analyzeFlac(Reader& reader, const std::set<std::string>& enabled)
         for (const auto& entry : block.entries) {
             const auto key = commentKey(entry);
             const auto value = commentValue(entry);
-            if (!key || !validCommentKey(*key) || !validUtf8(value.data(), value.size())) ++invalid;
-            const bool validEntry = key && validCommentKey(*key) && validUtf8(value.data(), value.size());
+            const bool validEntry = key && validCommentKey(*key) && RepairIntegrity::ValidUtf8(value.data(), value.size());
+            if (!validEntry) ++invalid;
             if (key && !key->empty() && value.empty() && context.On("flac.empty-comments")) {
                 if (validEntry) {
                     ++empties;
@@ -1081,7 +1079,7 @@ Analysis analyzeFlac(Reader& reader, const std::set<std::string>& enabled)
                     std::all_of(block->second.entries.begin(), block->second.entries.end(), [](const Bytes& entry) {
                         const auto key = commentKey(entry);
                         const auto value = commentValue(entry);
-                        return key && validCommentKey(*key) && validUtf8(value.data(), value.size());
+                        return key && validCommentKey(*key) && RepairIntegrity::ValidUtf8(value.data(), value.size());
                     });
                 if (validEntries && std::all_of(block->second.entries.begin(), block->second.entries.end(),
                         [&](const Bytes& entry) { return known.contains(normalizedComment(entry)); }) &&
@@ -1103,6 +1101,7 @@ Analysis analyzeFlac(Reader& reader, const std::set<std::string>& enabled)
     }
 
     std::size_t pictureFixes = 0, badPictures = 0;
+    std::size_t unrecognizedPictures = 0;
     std::set<std::string> pictureChanges;
     for (auto& block : blocks) {
         if (block.type != 6 || !context.On("flac.picture-descriptor")) continue;
@@ -1114,7 +1113,8 @@ Analysis analyzeFlac(Reader& reader, const std::set<std::string>& enabled)
         if (picture->mime == "-->") continue;
         const auto detected = imageMime(block.data, picture->dataOffset);
         if (detected.empty()) {
-            ++badPictures;
+            if (picture->dataOffset == block.data.size()) ++badPictures;
+            else if (!avifPicture(block.data, picture->dataOffset, picture->mime)) ++unrecognizedPictures;
             continue;
         }
         bool changed = false;
@@ -1148,7 +1148,9 @@ Analysis analyzeFlac(Reader& reader, const std::set<std::string>& enabled)
         "Corrected PICTURE descriptor fields to match the image bytes (image data unchanged): " +
             joined(pictureChanges) + ".");
     context.Add("flac.picture-descriptor", false, badPictures,
-        "PICTURE block is malformed, empty or not a recognized image format; unchanged.");
+        "PICTURE block is malformed or empty; unchanged.");
+    context.Add("flac.picture-descriptor", false, unrecognizedPictures,
+        "PICTURE image format could not be verified; artwork is preserved, not assumed malformed.");
 
     const auto& info = blocks.front().data;
     const std::uint64_t totalSamples = (static_cast<std::uint64_t>(info[13] & 0x0f) << 32) | be32(info, 14);
@@ -1718,6 +1720,10 @@ bool Verify(const fs::path& source, const fs::path& output, const Edit& edit,
             std::uint64_t from = 0, to = 0;
             for (const auto& patch : edit.stream->patches) {
                 const auto removed = patch.removeSize ? patch.removeSize : patch.before.size();
+                if (edit.stream->authenticatedRecovery &&
+                    (patch.offset > edit.stream->sourceFrameOffset ||
+                        removed > edit.stream->sourceFrameOffset - patch.offset || patch.after.size() != removed))
+                    throw std::runtime_error("FLAC recovery must preserve the frame boundary and all compressed bytes.");
                 if (patch.offset < from || patch.offset > sourceSize || removed > sourceSize - patch.offset ||
                     patch.offset - from > outputSize - to ||
                     !compareRange(original, from, staged, to, patch.offset - from))
@@ -1730,8 +1736,10 @@ bool Verify(const fs::path& source, const fs::path& output, const Edit& edit,
             }
             if (sourceSize - from != outputSize - to || !compareRange(original, from, staged, to, sourceSize - from))
                 throw std::runtime_error("Staged length or unchanged trailing bytes differ.");
-            const auto checked = edit.stream->flac ? RepairIntegrity::ScanFlac(output) :
+            const auto checked = edit.stream->flac ? RepairIntegrity::ScanFlac(output, edit.stream->authenticatedRecovery) :
                 RepairIntegrity::ScanMp3(output);
+            if (edit.stream->authenticatedRecovery && checked.streamStart != edit.stream->sourceFrameOffset)
+                throw std::runtime_error("Staged FLAC recovery changed the established frame boundary.");
             if (!checked.complete || std::any_of(checked.issues.begin(), checked.issues.end(),
                 [&](const auto& issue) {return !issue.informational && (!issue.patch || enabled.contains(issue.rule));}))
                 throw std::runtime_error("Staged native audio did not pass frame reinspection.");

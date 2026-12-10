@@ -11,9 +11,32 @@ extern "C" {
 
 namespace RepairIntegrity
 {
+bool ValidUtf8(const std::uint8_t* data, std::size_t size)
+{
+    std::size_t index = 0;
+    while (index < size) {
+        const auto lead = data[index];
+        const std::size_t length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xe ? 3 :
+            (lead >> 3) == 0x1e ? 4 : 0;
+        if (length == 0 || length > size - index) return false;
+        char32_t code = length == 1 ? lead : lead & (0x7f >> length);
+        for (std::size_t next = 1; next < length; ++next) {
+            if ((data[index + next] & 0xc0) != 0x80) return false;
+            code = (code << 6) | (data[index + next] & 0x3f);
+        }
+        if ((length == 2 && code < 0x80) || (length == 3 && code < 0x800) || (length == 4 && code < 0x10000) ||
+            code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+            return false;
+        }
+        index += length;
+    }
+    return true;
+}
+
 bool Categories::Legacy() const
 {
-    return metadata == Mode::Fix && integrity == Mode::Off && container == Mode::Off && decode == Mode::Off;
+    return metadata == Mode::Fix && integrity == Mode::Off && container == Mode::Off && decode == Mode::Off &&
+        !recoverFlac;
 }
 
 bool ParseMode(std::string_view text, Mode& mode)
@@ -34,7 +57,8 @@ std::string Describe(const Categories& c)
 {
     return "Metadata=" + std::string(ModeName(c.metadata)) + ", audio/stream integrity=" +
         std::string(ModeName(c.integrity)) + ", format/container=" + std::string(ModeName(c.container)) +
-        ", strict full decode=" + std::string(ModeName(c.decode));
+        ", strict full decode=" + std::string(ModeName(c.decode)) +
+        (c.recoverFlac ? ", authenticated FLAC recovery=on" : "");
 }
 
 std::string_view CategoryOf(std::string_view rule)
@@ -59,8 +83,11 @@ std::set<std::string> EffectiveRules(const Categories& c, const std::set<std::st
         throw std::invalid_argument("Container and strict decode support off or detect, not fix.");
     if (id3 && c.metadata != Mode::Fix)
         throw std::invalid_argument("Removing ID3v1 requires metadata fix mode.");
+    if (c.recoverFlac && c.integrity == Mode::Off)
+        throw std::invalid_argument("FLAC recovery requires integrity detect or fix mode.");
     const auto enabled = [&](const std::string& id) {
         const auto cat = CategoryOf(id);
+        if (id.starts_with("flac.recover-") && !c.recoverFlac) return false;
         return (cat == "metadata" ? c.metadata : cat == "container" ? c.container :
             cat == "decode" ? c.decode : c.integrity) != Mode::Off;
     };
@@ -163,6 +190,7 @@ std::string EditDigest(const Edit::StreamEdit& edit)
     number(edit.samples); number(edit.declaredSamples); number(edit.bits);
     number(edit.sourceFrameOffset); number(edit.outputFrameOffset);
     number(edit.flac); number(edit.needsMd5); number(edit.suffixOnly); number(edit.mp3EdgeOnly);
+    if (edit.authenticatedRecovery) { number(1); number(edit.recoveredEnvelope); }
     number(edit.md5.size());
     av_hash_update(raw, reinterpret_cast<const std::uint8_t*>(edit.md5.data()), edit.md5.size());
     for (const auto& patch : edit.patches) {
@@ -224,7 +252,7 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
     }
     Inspection scan;
     if (!wrongContainer && (integrity || (flac && rules.contains("flac.md5-mismatch"))))
-        scan = flac ? ScanFlac(path) : ScanMp3(path);
+        scan = flac ? ScanFlac(path, c.recoverFlac) : ScanMp3(path);
     const bool wantsDecode = rules.contains("decode.strict") || (flac && rules.contains("flac.md5-mismatch"));
     bool blocked = !type.complete;
     if (wantsDecode && type.complete) {
@@ -248,10 +276,28 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
     edits.declaredSamples = scan.declaredSamples;
     edits.md5 = scan.md5;
     edits.flac = flac;
-    edits.sourceFrameOffset = scan.streamStart;
-    edits.outputFrameOffset = scan.streamStart;
     const bool unsafeStream = !scan.complete || std::any_of(scan.issues.begin(), scan.issues.end(),
         [](const Issue& i) {return !i.patch && !i.informational;});
+    const bool recoveryRequested = flac && c.recoverFlac && scan.complete &&
+        std::any_of(scan.issues.begin(), scan.issues.end(), [&](const auto& issue) {
+            return issue.patch && rules.contains(issue.rule) &&
+                (issue.rule.starts_with("flac.recover-") || issue.rule == "flac.block-bounds");
+        });
+    const bool authenticatedRecovery = recoveryRequested && presentMd5(scan.md5) &&
+        scan.declaredSamples && scan.declaredSamples == scan.samples &&
+        std::all_of(scan.issues.begin(), scan.issues.end(), [&](const auto& issue) {
+            return issue.informational || (issue.patch && rules.contains(issue.rule) &&
+                (issue.rule.starts_with("flac.recover-") || issue.rule == "flac.block-bounds" ||
+                    issue.rule == "flac.frame-sizes" || issue.rule == "flac.seek-target"));
+        });
+    // Keep ordinary FLAC edit digests compatible with previously prepared jobs.
+    if (!flac || authenticatedRecovery)
+        edits.sourceFrameOffset = edits.outputFrameOffset = scan.streamStart;
+    const bool recoveredEnvelope = authenticatedRecovery && !type.complete &&
+        std::any_of(scan.issues.begin(), scan.issues.end(), [](const auto& issue) {
+            return issue.patch && (issue.rule == "flac.recover-streaminfo-order" ||
+                issue.rule == "flac.recover-comment-length");
+        });
     for (const auto& issue : scan.issues) {
         if (!integrity || !rules.contains(issue.rule)) continue;
         std::string relatedRule;
@@ -266,8 +312,11 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
         const bool leadingVbrRisk = issue.rule == "mp3.leading-data" && scan.hasVbrCarrier;
         const bool exceptional = suffix && type.complete && a.decoded && !a.decoded->clean &&
             scan.declaredSamples == scan.samples && presentMd5(scan.md5);
+        const bool recoveryRule = issue.rule.starts_with("flac.recover-");
+        const bool allowRecovery = recoveredEnvelope || (authenticatedRecovery && a.decoded &&
+            !a.decoded->clean && a.decoded->invalidBitstream);
         const bool fix = candidate && !unsafeStream && !leadingVbrRisk &&
-            (!blocked || exceptional || mp3Edge);
+            (!recoveryRule || authenticatedRecovery) && (!blocked || exceptional || mp3Edge || allowRecovery);
         auto f = observation(issue, fix);
         f.detectionOnly = c.integrity == Mode::Detect && issue.patch.has_value();
         if (leadingVbrRisk) {
@@ -275,7 +324,11 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
             f.detail += " Not removed because the leading Xing/Info/VBRI carrier may change gapless presentation.";
         }
         if (!relatedRule.empty()) f.detail += " Also identified by " + relatedRule + ".";
-        if (candidate && !fix && !leadingVbrRisk) f.proofStatus = "refused";
+        if (candidate && !fix && !leadingVbrRisk) {
+            f.proofStatus = "refused";
+            if (recoveryRule && !authenticatedRecovery)
+                f.detail += " Recovery needs a complete, uniquely bounded program and its original MD5 and sample count.";
+        }
         a.findings.push_back(std::move(f));
         if (fix) {
             edits.patches.push_back(*issue.patch);
@@ -317,9 +370,21 @@ Analysis AnalyzeSelected(const std::filesystem::path& path, const std::set<std::
             });
         });
     edits.mp3EdgeOnly = mp3EdgeOnly && scan.complete;
-    if (blocked && !edits.suffixOnly && !(mp3EdgeOnly && scan.complete)) {
+    edits.authenticatedRecovery = authenticatedRecovery;
+    edits.recoveredEnvelope = recoveredEnvelope;
+    if (blocked && !edits.suffixOnly && !(mp3EdgeOnly && scan.complete) &&
+        !recoveredEnvelope && !(edits.authenticatedRecovery && a.decoded &&
+            !a.decoded->clean && a.decoded->invalidBitstream)) {
         refuse("A strict source error prevents a combined repair.");
         return a;
+    }
+    if (edits.authenticatedRecovery && a.edit) {
+        a.edit.reset();
+        for (auto& f : a.findings) if (f.fix && CategoryOf(f.rule) == "metadata") {
+            f.fix = false;
+            f.proofStatus = "refused";
+            f.detail = ProposedWording(f.detail) + " Run ordinary metadata repair separately after FLAC recovery.";
+        }
     }
     if (a.edit) {
         for (const auto& f : a.findings)
@@ -370,7 +435,10 @@ bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& e, Proo
                         ? patch.offset - decoded.errorOffset.value() < decoded.errorPacketSize.value()
                         : decoded.errorOffset.value() - patch.offset < patch.removeSize);
                 });
-        if (e.flac && (!suffixPacket || !presentMd5(e.md5) || e.samples == 0 || e.declaredSamples != e.samples)) {
+        const bool authenticatedHeader = e.authenticatedRecovery && presentMd5(e.md5) && e.samples &&
+            e.declaredSamples == e.samples && (e.recoveredEnvelope || decoded.invalidBitstream);
+        if (e.flac && !authenticatedHeader &&
+            (!suffixPacket || !presentMd5(e.md5) || e.samples == 0 || e.declaredSamples != e.samples)) {
             p.error = "Source strict decode failed: " + decoded.error;
             return false;
         }
@@ -378,7 +446,8 @@ bool PrepareProof(const std::filesystem::path& source, Edit::StreamEdit& e, Proo
             p.error = "Source strict decode failed outside a proven MP3 edge edit: " + decoded.error;
             return false;
         }
-        p.method = e.flac ? "original-streaminfo-md5-and-complete-frame-prefix" :
+        p.method = authenticatedHeader ? "original-streaminfo-md5-and-complete-unchanged-frames" :
+            e.flac ? "original-streaminfo-md5-and-complete-frame-prefix" :
             "strict-output-matches-source-pcm-before-edge-error";
     } else {
         if ((e.flac && (decoded.samples != e.samples || decoded.bits != e.bits)) ||

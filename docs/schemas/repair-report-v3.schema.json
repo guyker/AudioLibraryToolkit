@@ -6,6 +6,7 @@
   "properties": {
     "schemaVersion": {"enum": [3]},
     "source": {"type": "string"}, "output": {"type": "string"},
+    "recoverFlac": {"const": true, "description": "Authenticated FLAC recovery was explicitly enabled for this request."},
     "status": {"enum": ["dry-run", "completed", "completed-with-findings", "no-repairs-needed", "failed"]},
     "error": {"type": "string"},
     "inspectionScope": {"const": "catalog-findings"},

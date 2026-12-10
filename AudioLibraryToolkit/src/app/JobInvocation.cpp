@@ -86,6 +86,7 @@ void writeRepair(JsonWriter& writer, const CommandLineOptions& options)
 {
     writer.Key("overwrite"); writer.Bool(options.overwrite);
     writer.Key("removeId3v1"); writer.Bool(options.repairRemoveId3v1);
+    if (options.recoverFlac) { writer.Key("recoverFlac"); writer.Bool(true); }
     bool categories = false;
     for (std::size_t i = 0; i < RepairCategoryOptions::Fields.size(); ++i) {
         if (!options.repairCategories.modes[i]) continue;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -14,6 +15,7 @@ enum class Mode { Off, Detect, Fix };
 struct Categories
 {
     Mode metadata = Mode::Fix, integrity = Mode::Off, container = Mode::Off, decode = Mode::Off;
+    bool recoverFlac = false;
     bool Legacy() const;
 };
 bool ParseMode(std::string_view text, Mode& mode);
@@ -24,6 +26,7 @@ std::set<std::string> EffectiveRules(const Categories& categories, const std::se
     bool removeId3v1);
 
 using Bytes = std::vector<std::uint8_t>;
+bool ValidUtf8(const std::uint8_t* data, std::size_t size);
 struct Patch
 {
     std::uint64_t offset;
@@ -52,7 +55,7 @@ struct Inspection
     bool hasVbrCarrier = false;
     bool complete = false;
 };
-Inspection ScanFlac(const std::filesystem::path& path);
+Inspection ScanFlac(const std::filesystem::path& path, bool recover = false);
 Inspection ScanMp3(const std::filesystem::path& path);
 Inspection ScanContainer(const std::filesystem::path& path, bool namedFlac);
 }

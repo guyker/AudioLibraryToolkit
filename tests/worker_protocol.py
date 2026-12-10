@@ -173,6 +173,12 @@ def test_repair_selection(executable, root, env):
         request("id3-detect", repairCategories={"metadata": "detect"}, rules=["mp3.redundant-id3v1"]),
         request("id3-conflict", repairCategories={"metadata": "detect"}, removeId3v1=True, dryRun=False),
         request("disabled-rule", repairCategories=defaults, rules=["flac.trailing-data"], dryRun=False),
+        request("bad-recovery", recoverFlac="true"),
+        request("disabled-recovery", repairCategories=defaults, recoverFlac=True),
+        request("unselected-recovery-rule", rules=["flac.recover-comment-count"]),
+        request("recovery-detect", repairCategories={"integrity": "detect"}, recoverFlac=True,
+                rules=["flac.recover-comment-count"]),
+        request("recovery-off", repairCategories=defaults, recoverFlac=False),
         request("all-off", repairCategories={"integrity": "off", "metadata": "off"}, dryRun=False),
         request("protected-library", inputPath=str(root / "input"), outputDirectory=str(source), dryRun=False),
     ])
@@ -181,6 +187,7 @@ def test_repair_selection(executable, root, env):
     assert result.returncode == 0, result.stderr
     events = [json.loads(line) for line in result.stdout.splitlines()]
     assert "repair.categories.v1" in events[0]["features"] and "repair" in events[0]["capabilities"]
+    assert "repair.flac-recovery.v1" in events[0]["features"]
 
     def replies(name):
         return [e for e in events if e["requestId"] == name]
@@ -192,15 +199,20 @@ def test_repair_selection(executable, root, env):
         assert replies(name)[-1].get("exitCode") == 0, (replies(name), result.stderr)
         return json.loads(text(name))
 
-    for name in (*invalid_requests, "duplicate-mode", "unknown-rule"):
+    for name in (*invalid_requests, "duplicate-mode", "unknown-rule", "bad-recovery"):
         assert [e["type"] for e in replies(name)] == ["error"], (name, replies(name))
-    for name in ("id3-conflict", "disabled-rule", "all-off", "protected-library"):
+    for name in ("id3-conflict", "disabled-rule", "all-off", "protected-library", "disabled-recovery",
+                 "unselected-recovery-rule"):
         reply = replies(name)[-1]
         assert reply["type"] == "error" or reply.get("status") == "failed", (name, reply)
     legacy_report = report("legacy")
     assert legacy_report == report("legacy-inherited") and legacy_report["schemaVersion"] == 2
     assert "categories" not in legacy_report and "flac.trailing-data" not in legacy_report["rules"]
     assert "mp3.redundant-id3v1" not in legacy_report["rules"]
+    assert report("recovery-off") == legacy_report
+    recovered = report("recovery-detect")
+    assert recovered["schemaVersion"] == 3 and recovered["recoverFlac"] is True
+    assert recovered["rules"] == ["flac.recover-comment-count"]
     assert report("configured")["categories"] == {**defaults, "integrity": "detect"}
     selected = report("override")
     assert selected["schemaVersion"] == 3 and selected["rules"] == ["flac.trailing-data"], selected

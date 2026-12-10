@@ -454,6 +454,7 @@ AudioLibraryToolkit repair "D:\Music" --dry-run --jobs 2
 AudioLibraryToolkit repair "D:\Music" --remove-id3v1
 AudioLibraryToolkit repair "D:\Music" --metadata-mode off --integrity-mode detect --container-mode detect --dry-run
 AudioLibraryToolkit repair "D:\Music" --integrity-mode fix --rules flac.trailing-data
+AudioLibraryToolkit repair "D:\Music" --integrity-mode fix --recover-flac
 AudioLibraryToolkit repair "D:\Music" --integrity-mode fix --rules mp3.leading-data,mp3.trailing-data
 ```
 

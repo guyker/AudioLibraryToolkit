@@ -599,7 +599,8 @@ int ApplicationServices::Run(const CommandLineOptions& options)
                 return 1;
             }
             AudioRepair::Plan plan;
-            const auto categories = options.repairCategories.Resolve(settings->RepairCategories);
+            auto categories = options.repairCategories.Resolve(settings->RepairCategories);
+            categories.recoverFlac = options.recoverFlac;
             const auto rules = RepairIntegrity::EffectiveRules(categories, options.repairRules, options.repairRemoveId3v1);
             const auto target = OutputLayout::Repair(outputRoot,
                 options.outputName.empty() ? name : pathFromUtf8(options.outputName));

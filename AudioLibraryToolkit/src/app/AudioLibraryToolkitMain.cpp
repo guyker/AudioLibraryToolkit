@@ -2478,6 +2478,7 @@ Jobs::JobBinding MenuRepairJob(const AudioRepair::Plan& plan, const fs::path& ou
     request.overwrite = overwrite;
     request.outputName = pathToUtf8(plan.output.filename());
     request.repairRemoveId3v1 = removeId3v1;
+    request.recoverFlac = categories.recoverFlac;
     request.repairJobs = plan.workers;
     for (std::size_t i = 0; i < RepairCategoryOptions::Fields.size(); ++i) {
         request.repairCategories.modes[i] = categories.*RepairCategoryOptions::Fields[i].member;
@@ -2902,14 +2903,28 @@ int RepairConfiguredLibraries(const std::vector<MediaDirectoryElement>& librarie
     }
 
     bool overwrite = false;
+    auto integrityBeforeRecovery = categories.integrity;
     for (; !inspectOnly;) {
         std::string response;
         const auto choice = ReadManualSetting(
-            "Overwrite existing repair output [NO] (YES/NO), or type CATEGORIES to change checks first: ", response);
+            "Overwrite existing repair output [NO] (YES/NO), CATEGORIES to change checks, or RECOVERY for FLAC recovery: ",
+            response);
         if (choice != MenuConfirmation::Run) return cancelledMenuResult(choice);
         if (response == "CATEGORIES") {
             const auto selection = ConfigureRepairCategories(categories);
             if (selection != MenuConfirmation::Run) return cancelledMenuResult(selection);
+            if (categories.integrity == RepairIntegrity::Mode::Off) categories.recoverFlac = false;
+            std::cout << "  " << RepairCategoryOptions::Summary(categories) << '\n';
+            continue;
+        }
+        if (response == "RECOVERY") {
+            categories.recoverFlac = !categories.recoverFlac;
+            if (categories.recoverFlac) {
+                integrityBeforeRecovery = categories.integrity;
+                categories.integrity = RepairIntegrity::Mode::Fix;
+            } else if (categories.integrity == RepairIntegrity::Mode::Fix) {
+                categories.integrity = integrityBeforeRecovery;
+            }
             std::cout << "  " << RepairCategoryOptions::Summary(categories) << '\n';
             continue;
         }
@@ -2918,7 +2933,7 @@ int RepairConfiguredLibraries(const std::vector<MediaDirectoryElement>& librarie
             overwrite = true;
             break;
         }
-        std::cout << "Invalid selection. Enter YES, NO or CATEGORIES.\n";
+        std::cout << "Invalid selection. Enter YES, NO, CATEGORIES or RECOVERY.\n";
     }
     bool removeId3v1 = false;
     if (!inspectOnly && categories.metadata != RepairIntegrity::Mode::Fix) {

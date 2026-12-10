@@ -54,6 +54,7 @@ struct Edit
         int bits{};
         std::string md5;
         bool flac{true}, suffixOnly{}, mp3EdgeOnly{}, needsMd5{};
+        bool authenticatedRecovery{}, recoveredEnvelope{};
         std::set<std::string> metadataFixes;
     };
     std::optional<StreamEdit> stream;
