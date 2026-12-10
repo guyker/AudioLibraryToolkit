@@ -1017,6 +1017,13 @@ export function App() {
       Number(Boolean(dismissedWorkNotice)) + Number(refreshingUnfinishedWork || dismissingWork) +
       Number(Boolean(pendingResumeChanges)) : 0);
   useEffect(() => {
+    const center = notificationsRef.current;
+    if (notificationCount !== 0 || !center?.open) return;
+    const restoreFocus = center.contains(document.activeElement);
+    center.open = false;
+    if (restoreFocus) center.querySelector("summary")?.focus();
+  }, [notificationCount]);
+  useEffect(() => {
     if (notificationsRef.current &&
         (operationFailure || errorMessage || folderScopeError || unfinishedMessage || pendingResumeChanges)) {
       notificationsRef.current.open = true;
@@ -2834,7 +2841,10 @@ export function App() {
             event.currentTarget.querySelector("summary")?.focus();
           }
         }}>
-          <summary className="notification-trigger">
+          <summary className="notification-trigger" aria-disabled={notificationCount === 0}
+            onClick={(event) => {
+              if (notificationCount === 0) event.preventDefault();
+            }}>
             Notifications <span className="notification-count" role="status">{notificationCount}</span>
             {refreshingUnfinishedWork && <span className="notification-checking">Checking saved jobs…</span>}
           </summary>

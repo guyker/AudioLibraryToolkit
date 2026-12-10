@@ -387,10 +387,13 @@ async function exercisePauseSettings() {
     !document.querySelector(".unfinished-global");
   if (!unfinishedScopedAway || !unfinishedOnOwner)
     throw Error("Unfinished work must show its job only on the owning page and link there from other pages");
+  const notifications = document.querySelector(".notification-center");
+  if (!notifications.open) notifications.querySelector("summary").click();
   const scanResumeExplained = document.body.innerText.includes("checks the folder and track inventory again");
   button("Resume").click();
   await until(() => window.operation.operation === "resume" &&
     !document.querySelector('[aria-label="Unfinished work"]'));
+  await until(() => !notifications.open);
   window.emitEvent({ type: "started" });
   await until(() => document.body.innerText.includes("Loading saved progress"));
   const resumeBar = await until(() => document.querySelector(".run-status .progress-track.indeterminate"));
@@ -1430,6 +1433,14 @@ async function exerciseNotifications() {
     throw Error("Escape failed to close notifications and return focus");
   if (document.querySelector(".page-head").getBoundingClientRect().top !== before)
     throw Error("Opening notifications moved the page title");
+  button("Convert audio").click();
+  const dismiss = await until(() => document.querySelector(".task-global-notice button[aria-label^='Dismiss']"));
+  center.querySelector("summary").click();
+  dismiss.click();
+  await until(() => center.querySelector(".notification-count").textContent === "0" && !center.open);
+  center.querySelector("summary").click();
+  if (center.open || center.querySelector("summary").getAttribute("aria-disabled") !== "true")
+    throw Error("Empty notifications can still be opened");
   if (window.saveCount !== 0) throw Error("Reviewing notifications or FLAC sections saved configuration");
   return { width: innerWidth, notificationCount: center.querySelector(".notification-count").textContent };
 }

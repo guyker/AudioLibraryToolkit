@@ -77,7 +77,9 @@ moving the page title or controls. App-wide folder-selection state, saved-job ch
 task errors live there instead of stacking below page titles. Full job cards and failure details remain scoped
 to their owning page; elsewhere the drawer identifies their task and links to it. Its count includes outstanding
 notices and saved jobs. New errors and settings-change recovery prompts open the drawer automatically; Close or
-Escape collapses it and returns focus to the trigger. Field validation stays beside the affected control.
+Escape collapses it and returns focus to the trigger. Clearing the last notice (including when resuming a job)
+automatically closes the drawer, returning focus only if it was inside; an empty drawer cannot be opened.
+Field validation stays beside the affected control.
 FLAC session-setting sections use full-width disclosure headers with a visible chevron, Expand/Collapse hint,
 hover/focus treatment and a distinct expanded state. Edited counts remain visible while collapsed; opening a
 section changes no setting.

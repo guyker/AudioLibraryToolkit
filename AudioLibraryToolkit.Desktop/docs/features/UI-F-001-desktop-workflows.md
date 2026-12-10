@@ -96,7 +96,8 @@ disabling buttons. **Notifications** beside the global status strip contains sav
 and task errors in a bounded drawer outside the page scroller. Each job card appears there only when its owning
 task is selected; other pages show a compact notice with **View** that opens that task. Opening notifications does
 not move the page title or form; Close or Escape returns focus to the trigger. New errors open the drawer
-automatically, and its count keeps outstanding notices discoverable when collapsed.
+automatically, and its count keeps outstanding notices discoverable when collapsed. Clearing the last notice,
+including by resuming a job, closes the drawer automatically; it cannot be opened while empty.
 Refresh updates status only. Resume shows that saved progress is loading before processing continues.
 The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
