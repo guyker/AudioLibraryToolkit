@@ -257,6 +257,23 @@ void checkStructuredProgress()
             events.back().completed == 0 && events.back().overallFraction < 1,
             "Finishing nested work completed its unfinished parent.");
     }
+    RunLogging::ConfigureOperationProgress("convert", false, 0, .6);
+    {
+        RunLogging::PhaseProgress discovery("Discovery", std::nullopt, "entries", "", "conversion.discovery");
+        require(events.back().overallFraction > .50 && events.back().overallFraction < .52,
+            "A resumed job restarted its overall progress at zero.");
+        discovery.Finish();
+        require(events.back().overallFraction > .50 && events.back().overallFraction < .52,
+            "Repeated resume discovery moved the overall progress backwards or past the saved work.");
+    }
+    {
+        RunLogging::PhaseProgress execution("Conversion overall", 10, "files", "", "conversion.execution");
+        execution.AddResumed(6);
+        execution.Finish(false);
+        require(events.back().completed == 6 && events.back().total == 10 &&
+            events.back().overallFraction > .55 && events.back().overallFraction < .57,
+            "Resumed items were not counted against the original total.");
+    }
     RunLogging::SetProgressEventHandler({});
     const auto count = events.size();
     {

@@ -61,7 +61,10 @@ namespace RunLogging
     void SetCatalogSummaryHandler(std::function<void(CatalogRescanSummary)> handler);
     void EmitCatalogSummary(CatalogRescanSummary summary);
     void SetProgressEventHandler(std::function<void(std::string, ProgressSnapshot)> handler);
-    void ConfigureOperationProgress(const std::string& operation, bool preview = false, std::size_t quarantineAlbums = 0);
+    // resumedFraction: share of a resumed job's items finished by earlier sessions; the overall
+    // progress starts from it so a resume continues the original task instead of restarting at 0%.
+    void ConfigureOperationProgress(const std::string& operation, bool preview = false, std::size_t quarantineAlbums = 0,
+        double resumedFraction = 0);
     void SetFileLevel(spdlog::level::level_enum level);
     // File-only diagnostics; returns false when logging at the requested level is unavailable or disabled.
     bool RecordError(const std::string& message);
@@ -86,6 +89,12 @@ namespace RunLogging
 
         void Advance(std::size_t count = 1) { _completed.fetch_add(count, std::memory_order_relaxed); }
         void AdvanceSecondary(std::size_t count = 1) { _secondary.fetch_add(count, std::memory_order_relaxed); }
+        // Items finished by earlier sessions of a resumed job: counted as completed, excluded from the ETA rate.
+        void AddResumed(std::size_t count)
+        {
+            _resumed.fetch_add(count, std::memory_order_relaxed);
+            _completed.fetch_add(count, std::memory_order_relaxed);
+        }
         // Only used while the total is unknown; values are clamped to [0,1] and never decrease.
         void SetEstimatedFraction(double fraction);
         void SetDetail(std::string detail);
@@ -108,6 +117,7 @@ namespace RunLogging
         std::string _secondaryUnit;
         std::atomic_size_t _completed{ 0 };
         std::atomic_size_t _secondary{ 0 };
+        std::atomic_size_t _resumed{ 0 };
         std::atomic<double> _estimate{ -1.0 };
         std::chrono::steady_clock::time_point _started{ std::chrono::steady_clock::now() };
         bool _finished = false;

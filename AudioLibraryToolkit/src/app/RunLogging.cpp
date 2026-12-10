@@ -397,7 +397,8 @@ void RunLogging::SetProgressEventHandler(std::function<void(std::string, Progres
     progressEventHandler = std::move(handler);
 }
 
-void RunLogging::ConfigureOperationProgress(const std::string& operation, bool preview, std::size_t quarantineAlbums)
+void RunLogging::ConfigureOperationProgress(const std::string& operation, bool preview, std::size_t quarantineAlbums,
+    double resumedFraction)
 {
     std::lock_guard lock(progressHandlerMutex);
     progressWeights.clear();
@@ -431,6 +432,14 @@ void RunLogging::ConfigureOperationProgress(const std::string& operation, bool p
                 {"repair.planning", .19}}
             : std::map<std::string, double>{{"repair.discovery", .05}, {"repair.inspection", .35},
                 {"repair.planning", .1}, {"repair.installation", .45}, {"repair.finalization", .04}};
+    }
+    // Discovery and planning repeat on resume, so the floor covers only the per-item work phase. Once that
+    // phase counts the earlier items again its weighted value exceeds the floor and progress keeps rising.
+    static const std::map<std::string, std::string> itemPhases{
+        {"convert", "conversion.execution"}, {"catalog", "scan.metadata"}, {"repair", "repair.installation"}};
+    if (const auto phase = itemPhases.find(operation); !preview && phase != itemPhases.end() &&
+        std::isfinite(resumedFraction) && resumedFraction > 0) {
+        overallProgress = (std::min)(std::clamp(resumedFraction, 0.0, 1.0) * progressWeights[phase->second], 0.99);
     }
 }
 
@@ -673,9 +682,11 @@ void RunLogging::PhaseProgress::Emit(std::string state) const
     snapshot.state = std::move(state);
     snapshot.phaseElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - _started).count();
-    if (_total && snapshot.completed > 0 && snapshot.completed < *_total && snapshot.phaseElapsedMs >= 5000) {
+    const auto sessionCompleted = snapshot.completed - (std::min)(snapshot.completed,
+        _resumed.load(std::memory_order_relaxed));
+    if (_total && sessionCompleted > 0 && snapshot.completed < *_total && snapshot.phaseElapsedMs >= 5000) {
         snapshot.etaMs = static_cast<std::uint64_t>(
-            static_cast<long double>(snapshot.phaseElapsedMs) * (*_total - snapshot.completed) / snapshot.completed);
+            static_cast<long double>(snapshot.phaseElapsedMs) * (*_total - snapshot.completed) / sessionCompleted);
     }
     if (const auto estimate = _estimate.load(std::memory_order_relaxed); !_total && estimate >= 0) {
         snapshot.estimatedFraction = estimate;
@@ -742,9 +753,10 @@ std::string RunLogging::PhaseProgress::Message() const
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - _started).count();
     message += ", " + formatElapsed(elapsed);
-    if (_total && count > 0 && count < *_total && elapsed >= 5) {
+    const auto sessionCount = count - (std::min)(count, _resumed.load(std::memory_order_relaxed));
+    if (_total && sessionCount > 0 && count < *_total && elapsed >= 5) {
         const auto remaining = static_cast<long long>(
-            static_cast<long double>(elapsed) * (*_total - count) / count);
+            static_cast<long double>(elapsed) * (*_total - count) / sessionCount);
         message += ", ETA " + formatElapsed(remaining);
     }
     else if (!_total && estimate > 0 && estimate < 1 && elapsed >= 5) {

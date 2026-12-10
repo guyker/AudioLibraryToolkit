@@ -29,6 +29,11 @@ written to source libraries. Job state has two parts:
   inventory walk, metadata reads and decode claims. Pausing during discovery publishes nothing; resume repeats
   the inventory walk, then reuses valid checkpointed track records. Resume progress uses the original
   operation's stage weights.
+- **Resume progress continues the original task.** A worker resume starts its overall estimate from the share of
+  items the saved job record already completed (scaled to the per-item stage budget), so a resumed job never appears
+  to restart at 0%. Conversion and repair item counters include files verified by earlier sessions in both the
+  completed count and the original total; their ETA uses only this session's rate. Repeated discovery, planning
+  and inventory work does not move the estimate backwards.
   Restoring saved records reports progress before discovery. Journal records are restored in one pass without
   constructing and reparsing another JSON copy of every track; older batch checkpoints remain compatible.
 - **Automatic pause.** Before claiming each item the run pauses when the output folder is unreachable (drive removed)
@@ -104,6 +109,8 @@ written to source libraries. Job state has two parts:
       journal; two consecutive abnormal stops still report suspect files.
 - [ ] Streaming scan-journal restoration keeps the latest track version, rejects bad-CRC/torn entries, and
       preserves session/interruption evidence without retaining serialized scan records (`job-journal` CTest).
+- [ ] A worker resume of a job saved at 60% starts its overall estimate near 60% of the item-stage budget, not 0%;
+      resumed conversion/repair counters show the original total (`run-logging` CTest covers the estimate).
 
 ## Known limitations
 - Catalog extraction is resumable; duplicate detection is not a job and must be rerun after completion.

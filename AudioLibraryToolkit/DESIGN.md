@@ -164,7 +164,10 @@ final stage states. The public protocol owns fields and fixed stage budgets. Est
 counting pre-pass is added. An unknown-total stage may report a separate monotonic `estimatedFraction` from layout
 already being walked (`AlbumCollection.cpp#DiscoveryEstimate`: sibling folders entered under the library root or its
 single-folder chain), which advances its weighted budget and a `~` ETA without inventing a total. Nested-stage
-heartbeats cannot overwrite a newer active stage. These are client-neutral observations, not new safety,
+heartbeats cannot overwrite a newer active stage. A worker `resume` passes the saved record's completed share to
+`ConfigureOperationProgress`, which seeds the estimate with that share of the per-item stage budget; conversion and
+repair item stages count earlier verified files through `PhaseProgress::AddResumed` (original total, session-rate
+ETA). These are client-neutral observations, not new safety,
 transaction, audio or matching policies.
 
 All worker operations are application capabilities independent of any client implementation. The native build,

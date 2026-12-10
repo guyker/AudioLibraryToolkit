@@ -2637,9 +2637,14 @@ int ConvertConfiguredLibraries(const std::vector<MediaDirectoryElement>& mediaDi
     }
     summary.Start();
     std::size_t totalFiles = 0;
-    for (const auto& plan : plans) totalFiles += plan.audio.size() + plan.companions.size();
+    std::size_t resumedFiles = 0;
+    for (const auto& plan : plans) {
+        totalFiles += plan.audio.size() + plan.companions.size() + plan.resumedInstalled;
+        resumedFiles += plan.resumedInstalled;
+    }
     RunLogging::PhaseProgress overallProgress("Conversion overall", totalFiles,
         "files", "", "conversion.execution");
+    overallProgress.AddResumed(resumedFiles);
     bool partial = false;
     for (std::size_t index = 0; index < plans.size(); ++index) {
         spdlog::info("Conversion source folder: '{}'.", pathToUtf8(plans[index].input));

@@ -2033,8 +2033,10 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         plan.audio.size(), plan.companions.size(), plan.skippedDirectories.size());
     std::unique_ptr<ScopedPhaseProgress> localProgress;
     if (!overallProgress) {
-        localProgress = std::make_unique<ScopedPhaseProgress>("Conversion overall", totalFiles,
+        // A resumed job counts its earlier verified installs, so the phase continues the original total.
+        localProgress = std::make_unique<ScopedPhaseProgress>("Conversion overall", totalFiles + plan.resumedInstalled,
             "files", "", "conversion.execution");
+        localProgress->AddResumed(plan.resumedInstalled);
         overallProgress = localProgress.get();
     }
     const auto outputPath = [&](const fs::path& path) {

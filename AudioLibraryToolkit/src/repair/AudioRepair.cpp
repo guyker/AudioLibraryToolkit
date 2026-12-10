@@ -2375,7 +2375,9 @@ int Execute(Plan& plan, std::size_t* repaired, std::size_t* copied)
     // Albums (source folders) with a file claimed in this session: an album-scope pause lets them finish.
     std::set<fs::path> startedAlbums;
     bool paused = false;
-    RepairProgress execution("installation", pending.size(), "verified files installed");
+    RepairProgress execution("installation", plan.files.size(), "verified files installed");
+    // Files installed by earlier sessions keep the original total, so a resume does not restart at 0%.
+    execution.AddResumed(plan.files.size() - pending.size());
     for (std::size_t next = 0; next < pending.size() && error.empty();) {
         std::vector<std::size_t> batch;
         if (jobRun.Active()) {

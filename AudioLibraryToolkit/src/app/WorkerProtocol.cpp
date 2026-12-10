@@ -988,13 +988,18 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         std::string operation;
         getString(request, "operation", operation, true, error);
         std::string progressOperation = operation;
+        double resumedFraction = 0;
         if (options.action == CommandAction::Resume) {
             if (const auto record = Jobs::LoadRecord(options.jobId)) {
                 progressOperation = record->operation;
+                if (record->total > 0) {
+                    resumedFraction = static_cast<double>((std::min)(record->completed, record->total)) /
+                        static_cast<double>(record->total);
+                }
             }
         }
         RunLogging::ConfigureOperationProgress(progressOperation, options.preview,
-            options.duplicateQuarantinePaths.size());
+            options.duplicateQuarantinePaths.size(), resumedFraction);
         RunLogging::SetProgressEventHandler([&output, &outputMutex, requestId](
             std::string message, RunLogging::ProgressSnapshot progress) {
             std::lock_guard lock(outputMutex);

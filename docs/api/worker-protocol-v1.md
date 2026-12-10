@@ -351,7 +351,7 @@ do not extract counts or percentages from `message`. Configuration requests need
 | `elapsedMs`, `phaseElapsedMs` | Request and stage elapsed milliseconds; elapsed time does not advance counters |
 | `etaMs` | Current-stage estimate, or `null`; available after five seconds with nonzero completed work and known remaining work, or (unknown total) a nonzero `estimatedFraction` below 1 |
 | `estimatedFraction` | Optional, only while `total` is `null`: monotonic coarse layout estimate in `[0,1]` (scan discovery: share of sibling library folders entered; not a count). Absent when no estimate exists |
-| `overallFraction` | Monotonic weighted-stage **estimate** in `[0, 0.99]`, not a measured time/completion percentage |
+| `overallFraction` | Monotonic weighted-stage **estimate** in `[0, 0.99]`, not a measured time/completion percentage. A `resume` starts it from the saved job's completed share of its per-item stage budget |
 | `item` | Optional `{path, stage, index?, total?, fraction?}`; the fraction is measured encoding work, or repair strict-decode input bytes, in `[0,1]`, not installation |
 
 Counts/times/IDs are nonnegative integers (IDs are positive). Item paths are display context, not authority to open or
