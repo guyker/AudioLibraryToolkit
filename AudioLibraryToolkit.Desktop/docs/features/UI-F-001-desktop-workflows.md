@@ -92,16 +92,26 @@ if needed. If the operation cannot be made safe within those bounds, the window 
 main window, and operation events target the current renderer.
 Checking for saved jobs is visible immediately at startup as a status line, not a button. New runs and recovery
 actions cannot race an unfinished-work check or dismissal; both pending actions show status rather than silently
-disabling buttons. Each job card appears only on its owning task's page; other pages show a compact notice with
-**View** that opens that page.
+disabling buttons. **Notifications** beside the global status strip contains saved-job checks, recovery notices
+and task errors in a bounded drawer outside the page scroller. Each job card appears there only when its owning
+task is selected; other pages show a compact notice with **View** that opens that task. Opening notifications does
+not move the page title or form; Close or Escape returns focus to the trigger. New errors open the drawer
+automatically, and its count keeps outstanding notices discoverable when collapsed.
 Refresh updates status only. Resume shows that saved progress is loading before processing continues.
 The computer is kept awake while an operation runs.
 Each selected source displays an asynchronous approximate audio-folder count, refreshed on load and source-path edits.
 No audio is decoded, links are skipped, late results are discarded, and read errors are explicit instead of zero counts.
 Convert audio offers **Existing output files** (stop if any already exist, convert only new and changed files, or replace existing
-files), **Parallel jobs** (automatic or 1-16) and **Keep going when a file fails**; the
+files), **Parallel jobs** (automatic or 1-16) and **When a file fails** (stop at the first failed file, record
+failed files and continue, or continue but pause after a number of failures, 1-100000, default 10); the
 latter two start from the saved `ParallelJobs`/`ContinueOnError` settings, and the confirmation lists the chosen
-modes. **Write an album playlist (.m3u8)** starts from the saved `Playlists` setting. **Metadata sidecars** (None, Binary, JSON or Both) starts from the effective `MetadataSidecars` policy and format for the output format, marked "(from Settings)"; another choice applies to this run only and None is not offered when Settings require sidecars. The output format offers FLAC, MP3, Opus and AAC (.m4a); Opus and AAC show a **Bitrate** starting from `Tools.FFmpeg.Opus`/`Aac.BitrateKbps`. For lossy formats, **Already-lossy sources** (skip, copy unchanged, or transcode) starts from the saved `LossySources` setting and **ReplayGain** (off, track, or track and album) from `ReplayGain`, and **Split single-file albums using their cue sheet** from `SplitCueSheets`; for MP3 only, **Artwork size** (keep original size or fit within N px) starts from `Tools.FFmpeg.Mp3.MaxArtworkSize`. When `Conversion.Presets` has entries, a **Preset** list (Custom by default) fills the output format and its options from the chosen preset, resetting unspecified options to the saved settings; changing any of those options returns the list to Custom. The client sends the resulting explicit options, not the preset name. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
+modes. Catalog library has an **Errors** section with **When a track cannot be read** (keep the previous catalog
+unchanged, the default; publish readable tracks and record failures; or the same but pause after a number of
+failures). When the selected collections have recorded unreadable tracks, **Tracks that could not be read** lists
+them per collection (path, message, attempts, whether the previous record was kept); **Retry unreadable tracks…**
+selects only those collections with Quick rescan and the record-failures policy for the user to start. Unfinished
+work entries with recorded failed files can expand **Review N failed files** before **Retry failed files**.
+**Write an album playlist (.m3u8)** starts from the saved `Playlists` setting. **Metadata sidecars** (None, Binary, JSON or Both) starts from the effective `MetadataSidecars` policy and format for the output format, marked "(from Settings)"; another choice applies to this run only and None is not offered when Settings require sidecars. The output format offers FLAC, MP3, Opus and AAC (.m4a); Opus and AAC show a **Bitrate** starting from `Tools.FFmpeg.Opus`/`Aac.BitrateKbps`. For lossy formats, **Already-lossy sources** (skip, copy unchanged, or transcode) starts from the saved `LossySources` setting and **ReplayGain** (off, track, or track and album) from `ReplayGain`, and **Split single-file albums using their cue sheet** from `SplitCueSheets`; for MP3 only, **Artwork size** (keep original size or fit within N px) starts from `Tools.FFmpeg.Mp3.MaxArtworkSize`. When `Conversion.Presets` has entries, a **Preset** list (Custom by default) fills the output format and its options from the chosen preset, resetting unspecified options to the saved settings; changing any of those options returns the list to Custom. The client sends the resulting explicit options, not the preset name. A run finishing with recorded file failures is reported as failed while its verified outputs remain.
 Repair retains a manual input. Scan tier/archive and MP3 quality defaults follow
 the backend snapshot. Catalog groups its outputs under **Save to**: the **Catalog database (always saved)** is always
 written (shown checked and disabled, required for Find duplicates), **Catalog JSON files** is optional, and
@@ -253,9 +263,12 @@ Catalog preparation shows that saved records are loading instead of reporting an
 Logs open on demand in a same-window overlay or a separate log window; long lines scroll horizontally at a readable
 monospace size. Both views show the latest 200,000 characters for the current or most recent operation.
 Logs never open automatically; previews and failures point to them from the status message.
-Failures also show a dedicated panel with the backend's actual errors, full affected paths and known resolution steps.
-The panel stays on the page where the operation failed. Elsewhere, a compact notice names the task and links back
-to its details; the active global status strip also offers a return action while work continues on another page.
+Failures also show a dedicated panel in Notifications with the backend's actual errors, full affected paths and known
+resolution steps. The panel appears only while its owning task is selected. Elsewhere, a compact notice in the drawer
+names the task and links back to its details; the global status strip also offers a return action during active work.
+FLAC session-setting groups have full-width clickable headers, visible chevrons, Expand/Collapse hints and distinct
+expanded, hover and keyboard-focus states. Edited counts stay visible while collapsed; opening groups never saves
+or changes settings.
 An interrupted conversion can offer **Choose another output folder**: selection preserves previous output and
 requires a fresh preview before running. Source-state errors instead explain how to inspect the selected source;
 the app never deletes source files or clears conversion markers. Older workers expose retained raw diagnostics
@@ -283,6 +296,9 @@ rather than an invented cause.
   external capabilities, not private backend code.
 
 ## Acceptance checks
+- [ ] `npm run test:notifications-ui --workspace @audio-library/desktop` checks notification placement,
+      owning-task navigation, automatic error display, bounded layout at 1360px and 760px, Close/Escape focus
+      return and FLAC disclosure cues without saving settings.
 - [x] Hidden Electron configuration smoke exercises full library edits, names/paths/on-off display, private source choices,
       sources, grouped saves, numeric FLAC depth, map clearing and configured scan/MP3 defaults; compact rows align
       at wide widths and wrap without overflow at the minimum supported window width.
@@ -293,7 +309,8 @@ rather than an invented cause.
 - [x] Restore cancellation and backend-read errors preserve drafts; successful restoration keeps other pages'
       edits and writes nothing until Save. Library reset clears configured paths, and profile/connection resets
       remain draft-only.
-- [ ] Convert sends `update`, `overwrite`, `jobs`, `continueOnError`, `playlists`, (lossy targets) `lossySources`, `replayGain` and `splitCueSheets`, (MP3) `maxArtworkSize` and (Opus/AAC) `bitrate` from the run options without changing Settings.
+- [ ] Convert sends `update`, `overwrite`, `jobs`, `continueOnError` (plus `maxErrors` for Pause after N), `playlists`, (lossy targets) `lossySources`, `replayGain` and `splitCueSheets`, (MP3) `maxArtworkSize` and (Opus/AAC) `bitrate` from the run options without changing Settings.
+- [ ] Catalog sends `continueOnError`/`maxErrors` only for a non-stop error policy; recorded unreadable tracks are listed for the selected collections and Retry preselects them without starting a run.
 - [x] Metadata sidecars: an untouched choice sends nothing; Binary/JSON under a `disabled` policy sends `metadataSidecar`; None is absent under `required` (`test/metadata-sidecar.test.mjs`).
 - [x] FLAC session overrides: editing the "FLAC encoding" section sends only the changed values as `flac`,
       lists them in the confirmation, invalidates the preview and never changes Settings; **Use saved values** sends no

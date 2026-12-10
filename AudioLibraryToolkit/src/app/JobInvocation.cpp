@@ -69,6 +69,7 @@ void writeConversion(JsonWriter& writer, const CommandLineOptions& options)
     }
     if (resolutions) writer.EndObject();
     if (conversion.continueOnError) { writer.Key("continueOnError"); writer.Bool(*conversion.continueOnError); }
+    if (conversion.maxErrors) { writer.Key("maxErrors"); writer.Uint64(*conversion.maxErrors); }
     if (conversion.playlists) { writer.Key("playlists"); writer.Bool(*conversion.playlists); }
     if (conversion.splitCueSheets) { writer.Key("splitCueSheets"); writer.Bool(*conversion.splitCueSheets); }
     if (conversion.lossySources) writeString(writer, "lossySources", LossySourcePolicyName(*conversion.lossySources));
@@ -129,6 +130,8 @@ void writeCatalog(JsonWriter& writer, const CommandLineOptions& options)
     }
     writer.Key("exportJson"); writer.Bool(options.exportCatalogJson);
     writer.Key("allowMassRemoval"); writer.Bool(options.allowMassRemoval);
+    if (options.catalogContinueOnError) { writer.Key("continueOnError"); writer.Bool(true); }
+    if (options.maxErrors) { writer.Key("maxErrors"); writer.Uint64(*options.maxErrors); }
     if (!options.replacementCatalogs.empty()) {
         writer.Key("replaceCatalogs");
         writer.StartArray();
@@ -284,6 +287,7 @@ std::string fingerprintJob(const std::string& invocation, const AppSettingsJson&
             rapidjson::Value parameters(request["parameters"], allocator);
             parameters.RemoveMember("jobs");
             parameters.RemoveMember("continueOnError");
+            parameters.RemoveMember("maxErrors");
             identity.AddMember("parameters", parameters, allocator);
         }
     }

@@ -37,7 +37,8 @@ written to source libraries. Job state has two parts:
   Restoring saved records reports progress before discovery. Journal records are restored in one pass without
   constructing and reparsing another JSON copy of every track; older batch checkpoints remain compatible.
 - **Automatic pause.** Before claiming each item the run pauses when the output folder is unreachable (drive removed)
-  or its drive has less than 1 GiB free (`output-unavailable` / `low-disk-space`).
+  or its drive has less than 1 GiB free (`output-unavailable` / `low-disk-space`). Convert and catalog runs given an
+  error limit (`--max-errors`/`maxErrors` with continue-on-error) pause with `error-limit` after that many failures.
   Job-state write failures also stop new work and log the cause (`job-state-write-failed`); initial persistence
   failure refuses to start media work rather than running without recoverable state.
 - **Abnormal stop.** A crash, kill or power loss leaves the job `interrupted`, detected by the job's lock not being held.

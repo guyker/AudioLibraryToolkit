@@ -3176,7 +3176,11 @@ struct CatalogScanPublication
     fs::path scopedExport;
     SourceFolderScope::Folders excludedFolders;
     bool exportJson{false};
-    std::function<bool(const DirectoryContentEntryList&)> commit;
+    // Error policy: with continueOnError, unreadable tracks are left out of the commit and recorded as
+    // catalog failures; maxErrors > 0 stops the run (pausing an active job) once that many tracks failed.
+    bool continueOnError{false};
+    std::size_t maxErrors{0};
+    std::function<bool(const DirectoryContentEntryList&, const std::vector<CatalogFileFailure>&)> commit;
     std::function<bool(const DirectoryContentEntryList&, const fs::path&, ScanReport&)> exportArchives;
     std::function<bool()> canceled;
 };
@@ -3186,6 +3190,16 @@ struct PreparedCatalogDiscovery
     std::vector<MediaAlbumListPtr> batches;
     ScanDiscoveryCounts counts;
 };
+
+void logCatalogPartial(std::size_t failedTracks)
+{
+    if (failedTracks > 0) {
+        spdlog::error("SQLite catalog committed with errors: {} track(s) could not be read.", failedTracks);
+    }
+    else {
+        spdlog::error("SQLite catalog committed, but one or more optional outputs failed.");
+    }
+}
 
 int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryList, bool bIncludeMetadata,
     const fs::path& outputRoot, MetadataSidecarFormat archiveFormat, bool preview = false,
@@ -3575,6 +3589,18 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
         int count = 0;
         std::size_t processedAlbums = 0;
         std::unique_ptr<RunLogging::PhaseProgress> metadataProgress;
+        // Error policy: tracks that failed in this session, and whether the run must stop without a job pause.
+        std::atomic<std::size_t> sessionFailures{0};
+        std::atomic<bool> errorLimitStop{false};
+        const auto trackFailed = [&](const fs::path& track) {
+            const auto failures = ++sessionFailures;
+            if (!publication || !publication->continueOnError || publication->maxErrors == 0 ||
+                failures != publication->maxErrors) return;
+            spdlog::error("Catalog stopped after {} unreadable track(s) (latest: '{}').",
+                failures, pathToUtf8(track));
+            if (jobRun.Active()) Jobs::PauseController::Request(Jobs::PauseScope::Item, "error-limit");
+            else errorLimitStop = true;
+        };
         try {
             if (!job.id.empty()) {
                 std::string jobError;
@@ -3595,6 +3621,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             };
             const auto writeBatch = [&](const MediaAlbumListPtr& albumListPtr) {
                 spdlog::debug("Received batch with {} albums", albumListPtr->size());
+                if (errorLimitStop) return;
                 const int countBefore = count;
                 if (bIncludeMetadata) {
                     if (!metadataProgress) {
@@ -3610,6 +3637,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                     std::mutex claimMutex;
                     std::set<fs::path> startedAlbums;
                     const auto mayStart = [&](const fs::path& track) {
+                        if (errorLimitStop) return false;
                         if (!jobRun.Active()) return true;
                         std::lock_guard lock(claimMutex);
                         const auto scope = Jobs::PauseController::Requested();
@@ -3628,7 +3656,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                                 jobRun.Log().Scanned(Jobs::ItemKey(libraryIoPath, track),
                                     SerializeMediaRecord(record));
                             }
-                        });
+                        }, trackFailed);
                     if (jobRun.Active() &&
                         Jobs::PauseController::Requested() != Jobs::PauseScope::None) {
                         paused = true;
@@ -3923,15 +3951,57 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
             return 1;
         }
         bool partial = false;
+        std::size_t failedTracks = 0;
         if (publication) {
             auto& albums = (*capturedAlbums)[libraryIndex];
-            const auto complete = [](const auto& album) {
-                return std::ranges::all_of(album.trackList, [](const auto& track) {
-                    return !track.LastErroString && track.catalogRecord && track.catalogRecord->sampleRateHz > 0 &&
-                        track.catalogRecord->channels > 0;
-                });
+            const auto trackComplete = [](const auto& track) {
+                return !track.LastErroString && track.catalogRecord && track.catalogRecord->sampleRateHz > 0 &&
+                    track.catalogRecord->channels > 0;
             };
-            if (!std::ranges::all_of(albums, complete) || !publication->commit(albums)) {
+            const auto complete = [&](const auto& album) {
+                return std::ranges::all_of(album.trackList, trackComplete);
+            };
+            std::vector<CatalogFileFailure> failures;
+            if (errorLimitStop) {
+                scanReport.diagnostics.push_back({
+                    std::nullopt, std::nullopt,
+                    { "catalog", "catalog", "catalog-error-limit-reached", DiagnosticSeverity::Error,
+                        "The catalog stopped after " + std::to_string(publication->maxErrors) +
+                        " unreadable track(s). The prior SQLite catalog was not replaced." }
+                });
+                writeFailureReport(nullptr);
+                cleanupStaging();
+                return 1;
+            }
+            if (publication->continueOnError) {
+                for (auto& album : albums) {
+                    const auto& albumPath = album.path.path();
+                    std::erase_if(album.trackList, [&](const auto& track) {
+                        if (trackComplete(track)) return false;
+                        CatalogFileFailure failure;
+                        failure.path = (albumPath / track.trackPath).lexically_normal();
+                        failure.album = albumPath;
+                        failure.stage = "metadata";
+                        failure.code = "extraction-incomplete";
+                        const auto& diagnostics = !track.diagnostics.empty() || !track.catalogRecord
+                            ? track.diagnostics : track.catalogRecord->diagnostics;
+                        const auto error = std::ranges::find_if(diagnostics, [](const auto& diagnostic) {
+                            return diagnostic.severity == DiagnosticSeverity::Error;
+                        });
+                        if (error != diagnostics.end()) {
+                            failure.stage = error->stage;
+                            failure.code = error->code;
+                            failure.message = error->message;
+                        }
+                        else if (track.LastErroString) failure.message = *track.LastErroString;
+                        else failure.message = "No audio stream properties could be read.";
+                        failures.push_back(std::move(failure));
+                        return true;
+                    });
+                }
+                std::erase_if(albums, [](const auto& album) { return album.trackList.empty(); });
+            }
+            if (!std::ranges::all_of(albums, complete) || !publication->commit(albums, failures)) {
                 if (publication->canceled && publication->canceled()) {
                     cleanupStaging();
                     return jobRun.Finished("abandoned") ? 0 : 1;
@@ -3946,10 +4016,24 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                 return 1;
             }
             scanReport.sqliteCommitted = true;
+            failedTracks = failures.size();
+            if (!failures.empty()) {
+                // Completed with errors: never reported as plain success, so the failures are reviewed.
+                partial = true;
+                spdlog::error("Catalog committed without {} unreadable track(s); they are recorded for review and retry.",
+                    failures.size());
+                scanReport.diagnostics.push_back({
+                    std::nullopt, std::nullopt,
+                    { "catalog", "catalog", "catalog-tracks-failed", DiagnosticSeverity::Error,
+                        "SQLite committed without " + std::to_string(failures.size()) +
+                        " unreadable track(s). Their previous records, if any, were kept; review and retry them "
+                        "from the catalog failures list." }
+                });
+            }
             if (publication->exportArchives) {
                 const bool archived = publication->exportArchives(albums, libraryIoPath, scanReport);
                 scanReport.catalogArchiveOutcome = archived ? "installed" : "failed";
-                partial = !archived;
+                partial = partial || !archived;
             }
             // Until verified installation succeeds, all subsequent JSON publication errors leave this outcome failed.
             if (publication->exportJson) scanReport.catalogJsonOutcome = "failed";
@@ -3979,7 +4063,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                 }
                 cleanupStaging();
                 jobRun.Finished("completed");
-                if (partial) spdlog::error("SQLite catalog committed, but one or more optional outputs failed.");
+                if (partial) logCatalogPartial(failedTracks);
                 return partial ? 1 : 0;
             }
         }
@@ -4091,7 +4175,7 @@ int ScanFolderAndCreateJSON(std::vector<MediaDirectoryElement> mediaDirectoryLis
                 std::chrono::steady_clock::now() - startTime).count());
         ++libraryIndex;
         if (partial) {
-            spdlog::error("SQLite catalog committed, but one or more optional outputs failed.");
+            logCatalogPartial(failedTracks);
             return 1;
         }
     }
@@ -5602,10 +5686,13 @@ static int runCatalog(const CommandLineOptions& request,
             publication.scopedExport = publication.reportRoot / "partial" / pathFromUtf8(plan.job.id);
         }
         publication.exportJson = request.exportCatalogJson;
+        publication.continueOnError = request.catalogContinueOnError;
+        publication.maxErrors = request.maxErrors.value_or(0);
         bool published = false;
         auto approval = MenuConfirmation::Run;
         publication.canceled = [&] { return approval != MenuConfirmation::Run; };
-        publication.commit = [&](const auto& albums) {
+        publication.commit = [&](const auto& albums, const auto& failures) {
+            catalog.failures = failures;
             if (replacingCatalogs) {
                 for (const auto& approval : request.replacementCatalogs) {
                     if (hasUnfinishedReplacementJob(approval.libraryUid)) {
@@ -6170,6 +6257,61 @@ int databaseMissingFiles(const CommandLineOptions& options, const fs::path& data
     }
     return 0;
 }
+
+// One record per selected active collection with its tracks that the latest covering run could not read.
+int databaseCatalogFailures(const CommandLineOptions& options, const fs::path& databasePath,
+    const AppSettingsJson& settings)
+{
+    constexpr std::size_t maximumReportedFailures = 1000;
+    std::vector<CatalogLibraryInfo> libraries;
+    if (!CatalogDatabase::ListLibraries(databasePath, libraries, settings.CatalogStorageKind)) return 1;
+    for (const auto& id : options.databaseLibraryIds) {
+        if (std::ranges::find(libraries, id, &CatalogLibraryInfo::libraryUid) == libraries.end()) {
+            spdlog::error("No saved collection has library ID '{}'.", id);
+            return 1;
+        }
+    }
+    std::vector<CatalogFailureInfo> failures;
+    if (!CatalogDatabase::ReadFailures(databasePath, options.databaseLibraryIds, failures,
+            settings.CatalogStorageKind)) return 1;
+    for (const auto& library : libraries) {
+        if (library.lifecycleState != "active") continue;
+        if (!options.databaseLibraryIds.empty() &&
+            std::ranges::find(options.databaseLibraryIds, library.libraryUid) == options.databaseLibraryIds.end()) {
+            continue;
+        }
+        std::vector<const CatalogFailureInfo*> own;
+        for (const auto& failure : failures) {
+            if (failure.libraryUid == library.libraryUid) own.push_back(&failure);
+        }
+        printDatabaseRecord("catalogFailures", [&](DatabaseJsonWriter& writer) {
+            writeJsonString(writer, "libraryId", library.libraryUid);
+            writeJsonString(writer, "name", library.name);
+            writeJsonString(writer, "sourcePath", pathToUtf8(library.currentRoot));
+            writer.Key("failed"); writer.Uint64(own.size());
+            writer.Key("failures");
+            writer.StartArray();
+            for (std::size_t index = 0; index < own.size() && index < maximumReportedFailures; ++index) {
+                const auto& failure = *own[index];
+                writer.StartObject();
+                writeJsonString(writer, "path", failure.relativePath);
+                writeJsonString(writer, "album", failure.albumRelativePath);
+                writeJsonString(writer, "stage", failure.stage);
+                writeJsonString(writer, "code", failure.code);
+                writeJsonString(writer, "message", failure.message);
+                writeJsonString(writer, "runId", failure.runId);
+                writeJsonString(writer, "firstFailedUtc", failure.firstFailedUtc);
+                writeJsonString(writer, "lastFailedUtc", failure.lastFailedUtc);
+                writer.Key("attempts"); writer.Uint64(failure.attempts);
+                writer.Key("hasPreviousRecord"); writer.Bool(failure.hasPreviousRecord);
+                writer.EndObject();
+            }
+            writer.EndArray();
+            writer.Key("truncated"); writer.Bool(own.size() > maximumReportedFailures);
+        });
+    }
+    return 0;
+}
 }
 
 int ApplicationServiceOperations::Database(const CommandLineOptions& options)
@@ -6184,6 +6326,7 @@ int ApplicationServiceOperations::Database(const CommandLineOptions& options)
     if (command == "info") return databaseInfo(databasePath, *settings);
     if (command == "statistics") return databaseStatistics(options, databasePath, *settings);
     if (command == "missingFiles") return databaseMissingFiles(options, databasePath, *settings);
+    if (command == "catalogFailures") return databaseCatalogFailures(options, databasePath, *settings);
     if (command == "check") {
         if (!CatalogDatabase::Validate(databasePath, settings->CatalogStorageKind)) return 1;
         printDatabaseRecord("databaseCheck", [&](DatabaseJsonWriter& writer) {

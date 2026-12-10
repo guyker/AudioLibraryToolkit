@@ -1129,9 +1129,123 @@ struct CatalogReconciliation
     std::vector<std::pair<std::string, bool>> unseenFiles;
 };
 
+struct IndexedFailure
+{
+    std::string albumRelative;
+    const CatalogFileFailure* failure{ nullptr };
+};
+using CatalogFailureIndex = std::map<std::string, IndexedFailure>;
+
+// Failed tracks are identified like snapshot records (library-relative, '/' separated) and must not overlap them.
+CatalogFailureIndex indexFailures(const std::vector<CatalogFileFailure>& failures,
+    const fs::path& canonicalLibraryRoot, const SourceFolderScope::Folders& excludedFolders,
+    const CatalogRecordIndex& inputFilePaths)
+{
+    CatalogFailureIndex index;
+    std::error_code ec;
+    for (const auto& failure : failures) {
+        const auto canonical = fs::weakly_canonical(failure.path, ec);
+        if (ec || !isSameOrChildPath(canonical, canonicalLibraryRoot) || samePath(canonical, canonicalLibraryRoot)) {
+            throw std::runtime_error("A failed catalog track is outside the configured library root.");
+        }
+        const auto relative = canonical.lexically_relative(canonicalLibraryRoot);
+        if (!isSafeRelative(relative) || SourceFolderScope::Excludes(excludedFolders, relative)) {
+            throw std::runtime_error("A failed catalog track is not a safe in-scope library-relative path.");
+        }
+        auto key = pathString(relative);
+        if (inputFilePaths.contains(key)) {
+            throw std::runtime_error("A catalog track cannot be both published and recorded as failed.");
+        }
+        auto albumRelative = relative.parent_path();
+        if (!failure.album.empty()) {
+            const auto album = fs::weakly_canonical(failure.album, ec);
+            if (ec || !(samePath(album, canonicalLibraryRoot) || isSameOrChildPath(album, canonicalLibraryRoot)) ||
+                !isSameOrChildPath(canonical, album)) {
+                throw std::runtime_error("A failed catalog track is outside its album.");
+            }
+            albumRelative = samePath(album, canonicalLibraryRoot) ? fs::path() :
+                album.lexically_relative(canonicalLibraryRoot);
+        }
+        index.emplace(std::move(key), IndexedFailure{
+            albumRelative.empty() ? std::string(".") : pathString(albumRelative), &failure });
+    }
+    return index;
+}
+
+constexpr const char* catalogFailuresSchema = R"sql(
+CREATE TABLE IF NOT EXISTS catalog_failures ( -- Tracks that could not be extracted by the latest run covering them.
+ library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, -- Owning library.
+ relative_path TEXT NOT NULL, -- Library-relative track path, '/' separated.
+ album_path TEXT NOT NULL, -- Library-relative album path; '.' for the library root.
+ run_id TEXT NOT NULL, -- Latest committed run that recorded the failure.
+ stage TEXT NOT NULL, -- Processing stage that failed.
+ code TEXT NOT NULL, -- Stable failure code.
+ message TEXT NOT NULL, -- Human-readable failure reason.
+ first_failed_utc TEXT NOT NULL, -- First run time in UTC that recorded this failure.
+ last_failed_utc TEXT NOT NULL, -- Latest run time in UTC that recorded this failure.
+ attempts INTEGER NOT NULL DEFAULT 1, -- Committed runs that recorded this failure.
+ PRIMARY KEY(library_id, relative_path)
+);
+)sql";
+
+bool tableExists(sqlite3* db, const char* table)
+{
+    return hasObject(db, "table", table);
+}
+
+// Replaces this library's recorded failures inside the publication scope with the run's failures.
+void recordCatalogFailures(sqlite3* db, std::int64_t libraryId, const CatalogFailureIndex& failures,
+    const SourceFolderScope::Folders& excludedFolders, std::string_view runId, std::string_view nowUtc)
+{
+    if (failures.empty() && !tableExists(db, "catalog_failures")) return;
+    execute(db, catalogFailuresSchema);
+    std::vector<std::string> inScope;
+    {
+        auto existing = prepare(db, "SELECT relative_path FROM catalog_failures WHERE library_id=?;");
+        checkSqlite(sqlite3_bind_int64(existing.handle, 1, libraryId), db, "Binding library id");
+        int step;
+        while ((step = sqlite3_step(existing.handle)) == SQLITE_ROW) {
+            const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(existing.handle, 0));
+            const std::string path = text ? text : "";
+            if (!failures.contains(path) &&
+                !SourceFolderScope::Excludes(excludedFolders, CommonUtils::path_from_utf8(path))) {
+                inScope.push_back(path);
+            }
+        }
+        if (step != SQLITE_DONE) checkSqlite(step, db, "Reading recorded catalog failures");
+    }
+    auto remove = prepare(db, "DELETE FROM catalog_failures WHERE library_id=? AND relative_path=?;");
+    for (const auto& path : inScope) {
+        checkSqlite(sqlite3_bind_int64(remove.handle, 1, libraryId), db, "Binding library id");
+        bindText(db, remove.handle, 2, path);
+        stepDone(db, remove.handle, "Clearing a resolved catalog failure");
+        checkSqlite(sqlite3_reset(remove.handle), db, "Resetting catalog failure removal");
+    }
+    auto upsert = prepare(db, R"sql(
+INSERT INTO catalog_failures(library_id,relative_path,album_path,run_id,stage,code,message,
+                             first_failed_utc,last_failed_utc,attempts)
+VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,1)
+ON CONFLICT(library_id,relative_path) DO UPDATE SET album_path=excluded.album_path,run_id=excluded.run_id,
+ stage=excluded.stage,code=excluded.code,message=excluded.message,last_failed_utc=excluded.last_failed_utc,
+ attempts=catalog_failures.attempts+1;
+)sql");
+    for (const auto& [path, failure] : failures) {
+        checkSqlite(sqlite3_bind_int64(upsert.handle, 1, libraryId), db, "Binding library id");
+        bindText(db, upsert.handle, 2, path);
+        bindText(db, upsert.handle, 3, failure.albumRelative);
+        bindText(db, upsert.handle, 4, runId);
+        bindText(db, upsert.handle, 5, failure.failure->stage.empty() ? "metadata" : failure.failure->stage);
+        bindText(db, upsert.handle, 6, failure.failure->code.empty() ? "extraction-failed" : failure.failure->code);
+        bindText(db, upsert.handle, 7, failure.failure->message);
+        bindText(db, upsert.handle, 8, nowUtc);
+        stepDone(db, upsert.handle, "Recording a catalog failure");
+        checkSqlite(sqlite3_reset(upsert.handle), db, "Resetting catalog failure record");
+    }
+}
+
 CatalogReconciliation measureRemovals(sqlite3* database, sqlite3_int64 libraryId,
     const CatalogRecordIndex& inputFilePaths, const fs::path& root,
-    const SourceFolderScope::Folders& excludedFolders)
+    const SourceFolderScope::Folders& excludedFolders, const CatalogFailureIndex& failedFiles = {})
 {
     CatalogReconciliation reconciliation;
     auto query = prepare(database,
@@ -1153,7 +1267,8 @@ CatalogReconciliation measureRemovals(sqlite3* database, sqlite3_int64 libraryId
         if (SourceFolderScope::Excludes(excludedFolders, relative)) continue;
         const bool wasIncluded = sqlite3_column_int(query.handle, 1) == 0;
         if (wasIncluded) ++reconciliation.preview.presentFiles;
-        if (inputFilePaths.contains(file)) continue;
+        // A failed track keeps its previous record; it is neither removed nor excluded by this run.
+        if (inputFilePaths.contains(file) || failedFiles.contains(file)) continue;
         if (!isSafeRelative(relative)) {
             throw std::runtime_error("Unsafe file path in catalog reconciliation.");
         }
@@ -1198,6 +1313,8 @@ bool CatalogDatabase::Import(const DirectoryContentEntryList& albums,
 
         const auto canonicalLibraryRoot = requireReachableLibraryRoot(library.currentRoot);
         const auto inputFilePaths = indexInputRecords(albums, canonicalLibraryRoot, library.excludedFolders);
+        const auto failedFiles = indexFailures(library.failures, canonicalLibraryRoot, library.excludedFolders,
+            inputFilePaths);
         rapidjson::StringBuffer scopeBuffer;
         rapidjson::Writer<rapidjson::StringBuffer> scopeWriter(scopeBuffer);
         scopeWriter.StartArray();
@@ -1454,7 +1571,7 @@ FROM catalog_runs r JOIN libraries l ON l.id=r.library_id WHERE r.run_id=?;
             }
             const auto libraryId = getLibraryId(database.handle, library, libraryRootUtf8, startedUtc);
             const auto reconciliation = measureRemovals(database.handle, libraryId, inputFilePaths,
-                canonicalLibraryRoot, library.excludedFolders);
+                canonicalLibraryRoot, library.excludedFolders, failedFiles);
             const auto& removalPreview = reconciliation.preview;
             if (removalPreview.RequiresMassRemovalApproval() && !allowMassRemoval) {
                 throw MassRemovalRefused(std::format(
@@ -1537,13 +1654,29 @@ WHERE library_id=?3 AND relative_path=?4;
             }
             updateUnseenFile = Statement{};
 
+            // Albums holding a failed track keep their previous state until the track can be read again.
+            execute(database.handle,
+                "CREATE TEMP TABLE IF NOT EXISTS failed_catalog_files(relative_path TEXT PRIMARY KEY);"
+                "DELETE FROM temp.failed_catalog_files;");
+            {
+                auto addFailed = prepare(database.handle,
+                    "INSERT OR IGNORE INTO temp.failed_catalog_files(relative_path) VALUES(?);");
+                for (const auto& [path, failure] : failedFiles) {
+                    bindText(database.handle, addFailed.handle, 1, path);
+                    stepDone(database.handle, addFailed.handle, "Indexing failed catalog tracks");
+                    checkSqlite(sqlite3_reset(addFailed.handle), database.handle, "Resetting failed track index");
+                }
+            }
+
             auto removeMissingAlbums = prepare(database.handle, R"sql(
 UPDATE albums AS a
 SET excluded_by_config=EXISTS(SELECT 1 FROM files f WHERE f.album_id=a.id AND f.removed_run IS NULL),
     removed_run=CASE WHEN NOT EXISTS(SELECT 1 FROM files f WHERE f.album_id=a.id AND f.removed_run IS NULL) THEN ?1 END,
     removed_reason=CASE WHEN NOT EXISTS(SELECT 1 FROM files f WHERE f.album_id=a.id AND f.removed_run IS NULL) THEN 'not_found' END
 WHERE library_id=?2 AND last_seen_run<>?1 AND removed_run IS NULL
- AND (NOT ?3 OR id IN (SELECT album_id FROM files WHERE removed_run=?1));
+ AND (NOT ?3 OR id IN (SELECT album_id FROM files WHERE removed_run=?1))
+ AND NOT EXISTS(SELECT 1 FROM files f JOIN temp.failed_catalog_files x ON x.relative_path=f.relative_path
+                WHERE f.album_id=a.id);
 )sql");
             bindText(database.handle, removeMissingAlbums.handle, 1, runId);
             checkSqlite(sqlite3_bind_int64(removeMissingAlbums.handle, 2, libraryId),
@@ -1552,6 +1685,9 @@ WHERE library_id=?2 AND last_seen_run<>?1 AND removed_run IS NULL
                 database.handle, "Binding publication scope");
             stepDone(database.handle, removeMissingAlbums.handle, "Soft-removing absent catalog albums");
             removeMissingAlbums = Statement{};
+            execute(database.handle, "DELETE FROM temp.failed_catalog_files;");
+            recordCatalogFailures(database.handle, libraryId, failedFiles, library.excludedFolders, runId,
+                startedUtc);
 
             auto finishRun = prepare(database.handle, R"sql(
 UPDATE catalog_runs SET status='committed',committed_utc=?,album_count=?,file_count=?
@@ -1617,6 +1753,8 @@ bool CatalogDatabase::PreviewReconciliation(const DirectoryContentEntryList& alb
         }
         const auto canonicalLibraryRoot = requireReachableLibraryRoot(library.currentRoot);
         const auto inputFilePaths = indexInputRecords(albums, canonicalLibraryRoot, library.excludedFolders);
+        const auto failedFiles = indexFailures(library.failures, canonicalLibraryRoot, library.excludedFolders,
+            inputFilePaths);
         std::error_code ec;
         const auto absoluteDatabase = fs::absolute(databasePath, ec).lexically_normal();
         if (ec || absoluteDatabase.filename().empty()) {
@@ -1668,7 +1806,7 @@ bool CatalogDatabase::PreviewReconciliation(const DirectoryContentEntryList& alb
                     reinterpret_cast<const char*>(sqlite3_column_text(findLibrary.handle, 1))), canonicalLibraryRoot);
                 preview = measureRemovals(database.handle,
                     sqlite3_column_int64(findLibrary.handle, 0), inputFilePaths,
-                    canonicalLibraryRoot, library.excludedFolders).preview;
+                    canonicalLibraryRoot, library.excludedFolders, failedFiles).preview;
                 preview.generation = static_cast<std::uint64_t>(sqlite3_column_int64(findLibrary.handle, 2));
             }
         }
@@ -2716,6 +2854,55 @@ bool CatalogDatabase::ReadCurrentFiles(const fs::path& databasePath, std::string
     }
     catch (const std::exception& error) {
         spdlog::error("Cannot read current catalog files: {}", error.what());
+        return false;
+    }
+}
+
+bool CatalogDatabase::ReadFailures(const fs::path& databasePath, const std::vector<std::string>& libraryUids,
+    std::vector<CatalogFailureInfo>& failures, std::string_view storageKind)
+{
+    try {
+        std::vector<CatalogFailureInfo> result;
+        Database database;
+        openCatalogSnapshot(database, databasePath, storageKind);
+        execute(database.handle, "BEGIN;");
+        validateSchema(database.handle);
+        if (tableExists(database.handle, "catalog_failures")) {
+            auto query = prepare(database.handle, R"sql(
+SELECT l.library_uid,l.name,x.relative_path,x.album_path,x.stage,x.code,x.message,x.run_id,
+       x.first_failed_utc,x.last_failed_utc,x.attempts,
+       EXISTS(SELECT 1 FROM current_files f WHERE f.library_id=x.library_id AND f.relative_path=x.relative_path)
+FROM catalog_failures x JOIN libraries l ON l.id=x.library_id
+WHERE l.lifecycle_state='active'
+ORDER BY l.name,l.library_uid,x.relative_path;
+)sql");
+            int step;
+            while ((step = sqlite3_step(query.handle)) == SQLITE_ROW) {
+                auto uid = columnText(query.handle, 0);
+                if (!libraryUids.empty() && std::ranges::find(libraryUids, uid) == libraryUids.end()) continue;
+                CatalogFailureInfo info;
+                info.libraryUid = std::move(uid);
+                info.libraryName = columnText(query.handle, 1);
+                info.relativePath = columnText(query.handle, 2);
+                info.albumRelativePath = columnText(query.handle, 3);
+                info.stage = columnText(query.handle, 4);
+                info.code = columnText(query.handle, 5);
+                info.message = columnText(query.handle, 6);
+                info.runId = columnText(query.handle, 7);
+                info.firstFailedUtc = columnText(query.handle, 8);
+                info.lastFailedUtc = columnText(query.handle, 9);
+                info.attempts = static_cast<std::uint64_t>(sqlite3_column_int64(query.handle, 10));
+                info.hasPreviousRecord = sqlite3_column_int(query.handle, 11) != 0;
+                result.push_back(std::move(info));
+            }
+            if (step != SQLITE_DONE) checkSqlite(step, database.handle, "Reading catalog failures");
+        }
+        execute(database.handle, "COMMIT;");
+        failures = std::move(result);
+        return true;
+    }
+    catch (const std::exception& error) {
+        spdlog::error("Cannot read catalog failures: {}", error.what());
         return false;
     }
 }

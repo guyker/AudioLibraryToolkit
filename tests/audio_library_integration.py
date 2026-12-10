@@ -703,6 +703,24 @@ class ConversionTests(unittest.TestCase):
         self.assertTrue(sidecar.is_file(), "resume should rebuild audio when its required sidecar is missing")
         self.assert_converted_library(library, sources)
 
+    def test_job_convert_error_limit_pauses_and_resume_continues(self):
+        library, sources = self.job_library(albums=2, tracks=2)
+        broken = sorted(library.rglob("*.flac"))[:2]
+        for source in broken:
+            source.write_bytes(b"invalid FLAC source")
+        env = self.job_environment()
+        limited = self.job_convert(library, env, "--continue-on-error", "--max-errors", "2")
+        self.assertEqual(limited.returncode, 3, limited.stdout + limited.stderr)
+        self.assertIn("error limit", limited.stdout)
+        [record] = self.job_records(env)
+        self.assertEqual((record["status"], record["pauseReason"]), ("paused", "error-limit"), record)
+        for source in broken:
+            source.write_bytes(sources[source])
+        resumed = run(ARGS.converter, "resume", record["jobId"], env=env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assert_converted_library(library, sources)
+        self.assertEqual(self.job_records(env, "--all"), [])
+
     def test_job_retry_replaces_failed_destination_instead_of_skipping_it(self):
         library, sources = self.job_library(albums=1, tracks=1)
         source = next(library.rglob("*.flac"))
@@ -6769,6 +6787,63 @@ class ConversionTests(unittest.TestCase):
                      "--config", config_path)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(output.read_bytes(), previous)
+
+    def test_catalog_continue_on_error_keeps_previous_records_and_records_failures(self):
+        album = self.source / "album"
+        album.mkdir()
+        good = album / "good.flac"
+        bad = album / "bad.flac"
+        good.write_bytes(self.fixture.read_bytes())
+        bad.write_bytes(self.fixture.read_bytes())
+        config = json.loads(self.config.read_text(encoding="utf-8"))
+        config.update({"UseFFmpegLibraryAPI": False, "UseAsyncFFmpegCalls": False})
+        config_path = self.work / "error-policy-config.json"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        env = self.job_environment()
+
+        def catalog(*extra):
+            return run(ARGS.converter, "catalog", self.source, "--output-dir", self.output,
+                       "--config", config_path, *extra, env=env)
+
+        def failures():
+            with closing(sqlite3.connect(self.catalog_database)) as connection:
+                if not connection.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='catalog_failures'").fetchone():
+                    return []
+                return connection.execute(
+                    "SELECT relative_path, attempts FROM catalog_failures ORDER BY relative_path").fetchall()
+
+        def current_files():
+            with closing(sqlite3.connect(self.catalog_database)) as connection:
+                return connection.execute("SELECT COUNT(*) FROM current_files").fetchone()[0]
+
+        result = catalog()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        files_before = current_files()
+        bad.write_bytes(b"")
+
+        strict = catalog()
+        self.assertNotEqual(strict.returncode, 0, strict.stdout + strict.stderr)
+        self.assertEqual(failures(), [])
+
+        tolerant = catalog("--continue-on-error")
+        self.assertNotEqual(tolerant.returncode, 0, tolerant.stdout + tolerant.stderr)
+        self.assertIn("committed with errors", tolerant.stdout + tolerant.stderr)
+        self.assertEqual(failures(), [("album/bad.flac", 1)])
+        self.assertEqual(current_files(), files_before, "the failed track keeps its previous record")
+
+        limited = catalog("--continue-on-error", "--max-errors", "1")
+        self.assertEqual(limited.returncode, 3, limited.stdout + limited.stderr)
+        [record] = self.job_records(env)
+        self.assertEqual((record["status"], record["pauseReason"]), ("paused", "error-limit"), record)
+        self.assertEqual(failures(), [("album/bad.flac", 1)], "a paused run publishes nothing")
+        dismissed = run(ARGS.converter, "jobs", "dismiss", record["jobId"], env=env)
+        self.assertEqual(dismissed.returncode, 0, dismissed.stdout + dismissed.stderr)
+
+        bad.write_bytes(self.fixture.read_bytes())
+        retried = catalog("--continue-on-error")
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertEqual(failures(), [])
 
     def test_scan_retains_chapters_and_picture_descriptors(self):
         self.track.unlink()

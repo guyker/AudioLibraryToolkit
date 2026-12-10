@@ -45,7 +45,8 @@ audit list kept, unverified, mismatched-profile, and orphan destinations. Audio 
 (`--jobs 0-16`, 0 automatic: hardware
 threads, at most 8). By default the first failed file stops the run; with `ContinueOnError` or `--continue-on-error`
 failed audio or companion files are recorded and the rest are converted, ending `completed-with-errors` with exit
-code 1.
+code 1. `--max-errors N` (worker `maxErrors`, continue mode only) pauses a job run with reason `error-limit` once
+N files failed in the session; resume retries them and the count restarts.
 With `Playlists`, `--playlists` or worker `playlists`, each output folder receiving audio (planned or up to date) gets
 `<folder name>.m3u8` (the library root uses the output folder's name): `#EXTM3U` plus UTF-8 file names sorted by
 name, omitting tracks that failed. It is written through verify-then-install, kept when unchanged in update mode,

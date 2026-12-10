@@ -78,6 +78,12 @@ default; `verify` adds full-decode integrity and `analyze` adds signal-statistic
 retained in the record without discarding successfully read tags.
 If discovery cannot read a directory, writing a JSON batch fails, or any accepted track has a read error or lacks usable audio technical metadata, the scan fails
 before installing staged JSON, leaving the previous generated files unchanged.
+**Error policy.** That strict behaviour is the default. With `--continue-on-error` (worker `continueOnError`) an
+unreadable track is left out of the publication instead: its previous record and album are kept, the readable
+tracks are committed, and the track is recorded in `catalog_failures` with stage, code, message and an attempt
+count. The run ends `failed` (exit 1) with a `catalog-tracks-failed` diagnostic; the worker `catalogFailures`
+action lists the recorded tracks, and a later run that reads a track clears its record. `--max-errors N` pauses
+an active job (`error-limit`) after N unreadable tracks without publishing. Directory and output errors still fail.
 Album objects include the source `"Library Root"` for stable downstream identity. With incremental cataloging enabled,
 unchanged records are reused only when the source path, file size, full-precision modification time match and the
 cached profile is the requested profile or higher; `catalog --full-rescan` forces metadata rereads.
@@ -95,7 +101,8 @@ uses the in-memory records and does not require JSON or FLAC archives. Optional 
 the SQLite commit, and a per-run report identifies whether SQLite was committed when an export fails.
 
 ## Entry points
-- `AudioLibraryToolkit catalog <library-id-or-path...> [--profile standard|verify|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--output-dir]` and worker `catalog` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::Catalog`
+- `AudioLibraryToolkit catalog <library-id-or-path...> [--profile standard|verify|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--continue-on-error [--max-errors N]] [--output-dir]` and worker `catalog` → `app/AudioLibraryToolkitMain.cpp#ApplicationServiceOperations::Catalog`
+- Recorded failures: worker database action `catalogFailures` → `catalog/CatalogDatabase.cpp#CatalogDatabase::ReadFailures`
 - Menu option 2 → `app/AudioLibraryToolkitMain.cpp#CatalogConfiguredLibraries`, `app/AudioLibraryToolkitMain.cpp#installGeneratedFiles`
 - `catalog/AlbumCollection.cpp#AlbumCollection::LoadAlbumsCo`, `catalog/AlbumCollection.cpp#AlbumCollection::ImportMetadata`,
   `catalog/AlbumCollection.cpp#AlbumCollection::SaveAlbumsToJSON`
@@ -139,6 +146,9 @@ the SQLite commit, and a per-run report identifies whether SQLite was committed 
 - [ ] Analysis scans emit per-channel signal measurements and report zero-padded-hi-res evidence without claiming universal quality.
 - [ ] Generated sine, leading/trailing silence, and full-scale integer fixtures verify loudness, silence, and clipping measurements within tolerances.
 - [ ] A malformed or unusable accepted track fails the scan instead of installing an incomplete catalog.
+- [ ] With `--continue-on-error`, an unreadable track keeps its previous SQLite record and album, readable tracks are
+      committed, the run exits 1 with `catalog-tracks-failed`, and `catalogFailures` lists the track with its attempt
+      count; a later successful read clears it; `--max-errors 1` pauses the job (`error-limit`) without publishing.
 - [ ] A TagLib extraction failure reports the source path and underlying diagnostic.
 - [ ] Session logs retain contextual TagLib/FFmpeg diagnostics without assigning unscoped errors to a track; redirected output has no terminal control sequences (F-010).
 - [ ] Output directory overlapping the source library is rejected.

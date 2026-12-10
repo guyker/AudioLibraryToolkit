@@ -47,8 +47,9 @@ export async function runSourceBatch(request, paths, run, { signal, onSource, on
   let completed = 0;
   let failed = 0;
   let failure;
-  // With continueOnError a source that finished with recorded file failures does not stop the batch.
-  const continueAfterFailure = request.operation === "convert" && request.parameters?.continueOnError === true;
+  // With continueOnError a source that finished with recorded file or track failures does not stop the batch.
+  const continueAfterFailure = ["convert", "catalog"].includes(request.operation) &&
+    request.parameters?.continueOnError === true;
   let stdout = "";
   let stderr = "";
   let result;

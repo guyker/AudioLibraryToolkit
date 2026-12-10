@@ -470,7 +470,11 @@ and replace changed ones. When existing outputs lack a trusted matching manifest
 choose `--unverified-output rebuild|keep`; `keep` does not trust them on later runs. Orphan outputs are reported,
 never deleted. `--jobs N` (0-16) sets parallel encodes
 and `--continue-on-error` records failed files, converts the rest and exits 1 with audit status
-`completed-with-errors`. `--playlists` (or `Conversion.Playlists`) writes a UTF-8 `<folder>.m3u8` with relative
+`completed-with-errors`; adding `--max-errors N` pauses the job (resumable, reason `error-limit`) after N failed
+files. `catalog --continue-on-error` publishes every readable track, keeps the previous record of each unreadable
+track, records it in the catalog database (reviewable with the worker `catalogFailures` action) and exits 1; a later
+run that reads the track clears it. Without it, one unreadable track leaves the previous catalog unchanged.
+`--playlists` (or `Conversion.Playlists`) writes a UTF-8 `<folder>.m3u8` with relative
 entries in each output folder receiving audio; failed tracks are omitted. `catalog` publishes each complete library directly to shared SQLite. Incremental runs reuse metadata when file path,
 size, and modification time are unchanged (a quick rescan); pass `--deep` (alias `--full-rescan`) for a deep rescan
 that rereads every file. After publication each library logs the reused, read and missing-file-removed counts. In the

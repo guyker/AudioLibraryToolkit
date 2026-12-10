@@ -19,6 +19,7 @@ import {
   CollectionDatabaseActions, DatabaseMaintenance, DatabaseOverview, databaseTabs, type DatabaseTab,
 } from "./DatabasePanel";
 import { RunProgress } from "./RunProgress";
+import { CatalogFailuresPanel } from "./CatalogFailures";
 import { ActionIcon } from "./ActionIcon";
 import { formatProgressTime } from "./progressPresentation.mjs";
 import { OperationFailure, type OperationFailureDetails } from "./OperationFailure";
@@ -111,7 +112,42 @@ const pauseReasonText: Record<string, string> = {
   user: "paused by you",
   "low-disk-space": "paused automatically: the output drive is almost full",
   "output-unavailable": "paused automatically: the output folder became unavailable",
+  "error-limit": "paused automatically: the failure limit was reached",
 };
+
+/** Run-level error policy: stop (strict), record failures and continue, or pause after a number of failures. */
+type ErrorPolicy = "stop" | "continue" | "limit";
+
+function errorPolicyOf(value: unknown): ErrorPolicy {
+  return value === "continue" || value === "limit" ? value : "stop";
+}
+
+function errorLimitOf(value: unknown): number {
+  const limit = Math.round(Number(value));
+  return Number.isFinite(limit) ? Math.min(100000, Math.max(1, limit)) : 10;
+}
+
+function errorPolicyParameters(policy: unknown, limit: unknown): Pick<WorkerOperationParameters,
+  "continueOnError" | "maxErrors"> {
+  const resolved = errorPolicyOf(policy);
+  return {
+    continueOnError: resolved !== "stop",
+    ...(resolved === "limit" ? { maxErrors: errorLimitOf(limit) } : {}),
+  };
+}
+
+function describeErrorPolicy(kind: "convert" | "catalog", policy: unknown, limit: unknown): string {
+  const resolved = errorPolicyOf(policy);
+  if (resolved === "limit") {
+    return `pause after ${errorLimitOf(limit)} ${kind === "convert" ? "failed files" : "unreadable tracks"}; ` +
+      "resume continues from there";
+  }
+  if (resolved === "continue") {
+    return kind === "convert" ? "record it and continue"
+      : "publish the readable tracks and keep unreadable ones for review and retry";
+  }
+  return kind === "convert" ? "stop" : "keep the previous catalog unchanged";
+}
 
 function describeUnfinishedWork(work: UnfinishedWork): string {
   const progress = work.total > 0 ? `${work.completed}/${work.total} items` : `${work.completed} items`;
@@ -320,7 +356,7 @@ function operationParameters(
         overwrite: options.existingOutput === "replace",
         update: options.existingOutput === "update",
         jobs: Number(options.convertJobs),
-        continueOnError: options.continueOnError === true,
+        ...errorPolicyParameters(options.convertErrorPolicy, options.convertMaxErrors),
         playlists: options.playlists === true,
         ...metadataSidecar,
       };
@@ -334,6 +370,8 @@ function operationParameters(
         archiveFlacMetadata: ["binary", "json", "both"].includes(String(options.archiveFlacMetadata))
           ? String(options.archiveFlacMetadata) as "binary" | "json" | "both" : "none",
         exportJson: options.exportJson === true,
+        ...(errorPolicyOf(options.catalogErrorPolicy) !== "stop"
+          ? errorPolicyParameters(options.catalogErrorPolicy, options.catalogMaxErrors) : {}),
       };
     case "duplicates":
       return duplicateFindParameters({
@@ -485,7 +523,10 @@ export function App() {
     jobs: 4,
     existingOutput: "stop",
     convertJobs: 0,
-    continueOnError: false,
+    convertErrorPolicy: "stop",
+    convertMaxErrors: 10,
+    catalogErrorPolicy: "stop",
+    catalogMaxErrors: 10,
     playlists: false,
     splitCueSheets: false,
     lossySources: "skip",
@@ -969,6 +1010,18 @@ export function App() {
   }, new Map<WorkflowOperation, number>())];
   const pageResumeChanges = pendingResumeChanges && workScreen(pendingResumeChanges.work) === screen
     ? pendingResumeChanges : null;
+  const notificationsRef = useRef<HTMLDetailsElement>(null);
+  const notificationCount = Number(Boolean(operationFailure)) + Number(Boolean(errorMessage)) +
+    Number(Boolean(folderScopeError) || !folderScopesReady || folderScopeSaving) +
+    (!activeRequest ? unfinishedWork.length + Number(Boolean(unfinishedMessage)) +
+      Number(Boolean(dismissedWorkNotice)) + Number(refreshingUnfinishedWork || dismissingWork) +
+      Number(Boolean(pendingResumeChanges)) : 0);
+  useEffect(() => {
+    if (notificationsRef.current &&
+        (operationFailure || errorMessage || folderScopeError || unfinishedMessage || pendingResumeChanges)) {
+      notificationsRef.current.open = true;
+    }
+  }, [operationFailure, errorMessage, folderScopeError, unfinishedMessage, pendingResumeChanges]);
   const pageDescription = databaseTab
     ? "Inspect, export and maintain the shared SQLite catalog, including collections no longer in Settings."
     : metadata?.description ?? "Choose the backend executable and local paths used by this desktop client.";
@@ -1008,6 +1061,16 @@ export function App() {
     setSourceOverrides(Object.fromEntries(sourceRows.map(({ key, library }) =>
       [key, library.LibraryId === libraryId])));
     setOption("fullRescan", deep);
+    setScreen("catalog");
+  }
+
+  /** Prepares a quick rescan of the collections with unreadable tracks; the user starts it as usual. */
+  function retryUnreadableTracks(libraryIds: string[]) {
+    const ids = new Set(libraryIds);
+    setSourceOverrides(Object.fromEntries(sourceRows.map(({ key, library }) =>
+      [key, ids.has(String(library.LibraryId))])));
+    setOption("fullRescan", false);
+    if (errorPolicyOf(options.catalogErrorPolicy) === "stop") setOption("catalogErrorPolicy", "continue");
     setScreen("catalog");
   }
 
@@ -1682,7 +1745,7 @@ export function App() {
       ...configuredConvertDefaults(configuration),
       metadataSidecar: "",
       ...(typeof convertJobs === "number" ? { convertJobs } : {}),
-      ...(typeof continueOnError === "boolean" ? { continueOnError } : {}),
+      ...(typeof continueOnError === "boolean" ? { convertErrorPolicy: continueOnError ? "continue" : "stop" } : {}),
       ...(typeof playlists === "boolean" ? { playlists } : {}),
       ...(typeof splitCueSheets === "boolean" ? { splitCueSheets } : {}),
       ...(typeof tier === "string" ? { tier } : {}),
@@ -2073,7 +2136,7 @@ export function App() {
           : `Input: ${operationInput}`}\nOutput folder: ${target}\n\n` +
           (selectedOperation === "convert"
             ? `Existing output files: ${options.existingOutput === "update" ? "update (keep current, convert new and changed)" : options.existingOutput === "replace" ? "replace all" : "stop before writing"}\n` +
-              `On a failed file: ${options.continueOnError === true ? "record it and continue" : "stop"}\n` +
+              `On a failed file: ${describeErrorPolicy("convert", options.convertErrorPolicy, options.convertMaxErrors)}\n` +
               `Folder playlists: ${options.playlists === true ? "write .m3u8" : "none"}\n` +
               `${describeSidecar(configurationSnapshot?.configuration ?? null, String(options.target), String(options.metadataSidecar ?? ""))}\n` +
               (isLossyTarget(options.target) ? `Lossy sources: ${options.lossySources === "copy" ? "copy unchanged" : options.lossySources === "transcode" ? `transcode (${targetNames[options.target as ConvertTarget]} sources copied)` : "skip"}\n` : "") +
@@ -2086,6 +2149,7 @@ export function App() {
               "\n"
             : selectedOperation === "catalog"
             ? `Rescan: ${options.fullRescan === true ? "deep (re-read every file)" : "quick (reuse unchanged files)"}\n` +
+              `On an unreadable track: ${describeErrorPolicy("catalog", options.catalogErrorPolicy, options.catalogMaxErrors)}\n` +
               "Catalog database: updated (always saved)\n" +
               `Catalog JSON files: ${options.exportJson === true ? "written" : "not written"}\n` +
               `${describeArchive(configurationSnapshot?.configuration ?? null, String(options.archiveFlacMetadata ?? ""))}\n${replacementMessage}\n`
@@ -2726,7 +2790,7 @@ export function App() {
       </aside>
 
       <div className="workbench-layout">
-      <main className="workbench">
+      <div className="application-status">
         <section className="run-status" aria-label="Operation status">
           <span className={`status-mark mark-${runState}`} aria-hidden="true">
             {runState === "succeeded" ? "✓" : runState === "failed" ? "!" : runState === "cancelled" ? "–" :
@@ -2763,31 +2827,29 @@ export function App() {
             <ActionIcon name="logs" />View logs
           </button>
         </section>
-        <header className="page-head">
-          <div>
-            <h1>{pageTitle}</h1>
-            <p>{pageDescription}</p>
-          </div>
-          {selectedOperation === "catalog" && (
-            <button className="quiet-button" type="button" onClick={() => void openDatabaseTab("collections")}
-              title="Saved collections, export and database maintenance">
-              <ActionIcon name="database" />
-              {savedCollectionCount > 0
-                ? `Database · ${savedCollectionCount} saved collection${savedCollectionCount === 1 ? "" : "s"}`
-                : "Open Database"}
-            </button>
-          )}
-          <div className={`run-chip run-${pageRunState}`}>
-            <span className="state-dot" />
-            {pageRunState === "running" ? "Working" :
-              selectedOperation === "duplicates" && duplicateLoadingMessage ? "Checking" :
-              selectedOperation === "duplicates" && catalogInventoryBlocked ? "Needs attention" :
-              pageRunState === "succeeded" ? "Complete" :
-              pageRunState === "failed" ? "Needs attention" : pageRunState === "cancelled" ? "Stopped" :
-              pageRunState === "paused" ? "Paused" : "Ready"}
-          </div>
-        </header>
-
+        <details ref={notificationsRef} className="notification-center" onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }
+        }}>
+          <summary className="notification-trigger">
+            Notifications <span className="notification-count" role="status">{notificationCount}</span>
+            {refreshingUnfinishedWork && <span className="notification-checking">Checking saved jobs…</span>}
+          </summary>
+          <section className="notification-drawer" aria-label="Notifications">
+            <header className="notification-heading">
+              <div><h2>Notifications</h2><p>App notices and activity for {pageTitle}.</p></div>
+              <button type="button" className="quiet-button compact-button"
+                onClick={() => {
+                  if (notificationsRef.current) {
+                    notificationsRef.current.open = false;
+                    notificationsRef.current.querySelector("summary")?.focus();
+                  }
+                }}>Close</button>
+            </header>
+            {notificationCount === 0 && <p className="field-note">No notifications to review.</p>}
         {operationFailure && operationFailureScreen !== screen && operationFailureScreen && (
           <div className="task-global-notice" role="status">
             <strong>{taskTitle(operationFailureScreen)} needs attention.</strong>
@@ -2816,23 +2878,6 @@ export function App() {
               onClick={() => setErrorMessage("")}>
               Dismiss
             </button>
-          </div>
-        )}
-
-        {databaseTab && (
-          <div className="settings-tabs database-tabs" role="tablist" aria-label="Database sections">
-            {databaseTabs.map(({ tab, label }) => (
-              <button
-                aria-selected={databaseTab === tab}
-                className={databaseTab === tab ? "active" : ""}
-                key={tab}
-                role="tab"
-                type="button"
-                onClick={() => void openDatabaseTab(tab)}
-              >
-                {label}
-              </button>
-            ))}
           </div>
         )}
 
@@ -2911,6 +2956,15 @@ export function App() {
                         Stopped repeatedly on: {work.suspects[0]}
                         {work.suspects.length > 1 ? ` (+${work.suspects.length - 1} more)` : ""}
                       </span>
+                    )}
+                    {(work.failedItems?.length ?? 0) > 0 && (
+                      <details className="unfinished-failed-items">
+                        <summary>Review {work.failedItems!.length.toLocaleString()} failed {work.failedItems!.length === 1 ? "file" : "files"}</summary>
+                        <ul>
+                          {work.failedItems!.slice(0, 200).map((item) => <li key={item}><code>{item}</code></li>)}
+                        </ul>
+                        {work.failedItems!.length > 200 && <p className="field-note">Only the first 200 files are shown.</p>}
+                      </details>
                     )}
                   </div>
                   <div className="unfinished-actions">
@@ -2991,6 +3045,50 @@ export function App() {
           onConfirmCatalogUpdate={pendingMassRemoval && !isRunning
             ? () => void confirmCatalogMassRemoval() : undefined}
           onDismiss={() => { setOperationFailure(null); setPendingMassRemoval(null); }} />}
+          </section>
+        </details>
+      </div>
+      <main className="workbench">
+        <header className="page-head">
+          <div>
+            <h1>{pageTitle}</h1>
+            <p>{pageDescription}</p>
+          </div>
+          {selectedOperation === "catalog" && (
+            <button className="quiet-button" type="button" onClick={() => void openDatabaseTab("collections")}
+              title="Saved collections, export and database maintenance">
+              <ActionIcon name="database" />
+              {savedCollectionCount > 0
+                ? `Database · ${savedCollectionCount} saved collection${savedCollectionCount === 1 ? "" : "s"}`
+                : "Open Database"}
+            </button>
+          )}
+          <div className={`run-chip run-${pageRunState}`}>
+            <span className="state-dot" />
+            {pageRunState === "running" ? "Working" :
+              selectedOperation === "duplicates" && duplicateLoadingMessage ? "Checking" :
+              selectedOperation === "duplicates" && catalogInventoryBlocked ? "Needs attention" :
+              pageRunState === "succeeded" ? "Complete" :
+              pageRunState === "failed" ? "Needs attention" : pageRunState === "cancelled" ? "Stopped" :
+              pageRunState === "paused" ? "Paused" : "Ready"}
+          </div>
+        </header>
+        {databaseTab && (
+          <div className="settings-tabs database-tabs" role="tablist" aria-label="Database sections">
+            {databaseTabs.map(({ tab, label }) => (
+              <button
+                aria-selected={databaseTab === tab}
+                className={databaseTab === tab ? "active" : ""}
+                key={tab}
+                role="tab"
+                type="button"
+                onClick={() => void openDatabaseTab(tab)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {screen === "database" ? (
           <DatabaseOverview key={databaseRevision} supported={databaseSupported} busy={isRunning}
@@ -3801,9 +3899,10 @@ export function App() {
                         .sort((a, b) => a - b).map((jobs) => <option value={jobs} key={jobs}>{jobs}</option>)}
                   </SelectField>
                 </div>
-                <div className="check-list">
-                  <CheckField label="Keep going when a file fails" help={configurationFields.ContinueOnError.help} checked={options.continueOnError === true} onChange={(value) => setOption("continueOnError", value)} />
-                </div>
+                <ErrorPolicyFields kind="convert" policy={errorPolicyOf(options.convertErrorPolicy)}
+                  limit={options.convertMaxErrors} disabled={isRunning}
+                  onPolicyChange={(value) => setOption("convertErrorPolicy", value)}
+                  onLimitChange={(value) => setOption("convertMaxErrors", value)} />
                 </FormSection>
               )}
               {selectedOperation === "repair" && (
@@ -3978,6 +4077,14 @@ export function App() {
                   </SelectField>
                   <p className="field-note">Choices here apply to this run only. Change the default in Settings.</p>
                 </fieldset>
+                </FormSection>
+                <FormSection title="Errors" description="What happens when a track cannot be read.">
+                  <ErrorPolicyFields kind="catalog" policy={errorPolicyOf(options.catalogErrorPolicy)}
+                    limit={options.catalogMaxErrors} disabled={isRunning}
+                    onPolicyChange={(value) => setOption("catalogErrorPolicy", value)}
+                    onLimitChange={(value) => setOption("catalogMaxErrors", value)} />
+                  <CatalogFailuresPanel libraryIds={selectedSourceIds} supported={databaseSupported === true}
+                    busy={isRunning} refreshKey={String(databaseRevision)} onRetry={retryUnreadableTracks} />
                 </FormSection>
                 </>
               )}
@@ -4433,6 +4540,40 @@ function ConfigurationField({
   );
 }
 
+function ErrorPolicyFields({ kind, policy, limit, disabled, onPolicyChange, onLimitChange }: {
+  kind: "convert" | "catalog";
+  policy: ErrorPolicy;
+  limit: unknown;
+  disabled?: boolean;
+  onPolicyChange: (policy: ErrorPolicy) => void;
+  onLimitChange: (limit: number) => void;
+}) {
+  const limitId = useId();
+  const convert = kind === "convert";
+  return (
+    <div className="field-grid">
+      <SelectField label={convert ? "When a file fails" : "When a track cannot be read"} disabled={disabled}
+        help={convert
+          ? "Stop ends the run at the first failed file and keeps completed outputs. Continue records each failed file in the audit and converts the rest; the run then finishes with failed files that you can retry from Unfinished work. Pause after a limit continues the same way but pauses once that many files failed, so you can fix the cause and resume."
+          : "Keep the previous catalog unchanged publishes nothing when any track cannot be read. Continue publishes every readable track, keeps the previous record of each unreadable one and lists them under Tracks that could not be read for review and retry. Pause after a limit continues the same way but pauses once that many tracks failed; resume re-reads them."}
+        value={policy} onChange={(event) => onPolicyChange(errorPolicyOf(event.target.value))}>
+        <option value="stop">{convert ? "Stop at the first failed file" : "Keep the previous catalog unchanged"}</option>
+        <option value="continue">{convert ? "Record failed files and continue" : "Publish readable tracks and record failures"}</option>
+        <option value="limit">{convert ? "Continue, but pause after a number of failures" : "Publish readable tracks, but pause after a number of failures"}</option>
+      </SelectField>
+      {policy === "limit" && (
+        <div className="field">
+          <FieldHeading id={limitId} htmlFor={limitId} label={convert ? "Failed files before pausing" : "Unreadable tracks before pausing"}
+            help="The run pauses when this many items have failed in the current session. Resume retries them and continues with the rest; the count starts again." />
+          <input id={limitId} aria-describedby={`${limitId}-help`} type="number" min={1} max={100000} step={1}
+            disabled={disabled} value={errorLimitOf(limit)}
+            onChange={(event) => onLimitChange(errorLimitOf(event.target.valueAsNumber))} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FormSection({ id, title, description, className, children }: {
   id?: string;
   title: string;
@@ -4474,6 +4615,7 @@ function FlacSessionSettings({ configuration, values, text, changeCount, errors,
           Use saved values
         </button>
       </div>
+      <p className="session-settings-hint">Expand a section to review or change its settings for this run.</p>
       {errors.length > 0 && <p className="session-settings-error" role="alert">{errors.join(" ")}</p>}
       {flacSessionSections.map((section) => {
         const keys = section.keys.filter((key) => flacSessionValue(configuration, values, key) !== undefined);
@@ -4484,6 +4626,10 @@ function FlacSessionSettings({ configuration, values, text, changeCount, errors,
             <summary>
               <span>{section.title}</span>
               {edited > 0 && <small>{edited} edited</small>}
+              <span className="session-disclosure-hint" aria-hidden="true">
+                <span className="when-collapsed">Expand</span>
+                <span className="when-expanded">Collapse</span>
+              </span>
             </summary>
             <div className="session-group-fields">
               {keys.map((key) => (

@@ -1057,6 +1057,7 @@ int FolderConvert::PrepareConversion(
         return -1;
     }
     plan.continueOnError = options.continueOnError.value_or(AppSettingsJson::AppSetting()->ContinueOnError);
+    plan.maxErrors = plan.continueOnError ? options.maxErrors.value_or(0) : 0;
     plan.playlists = options.playlists.value_or(AppSettingsJson::AppSetting()->Playlists);
     if (!options.lossySources) {
         LossySourcePolicy configured{};
@@ -2257,6 +2258,15 @@ int FolderConvert::ExecuteConversion(const FolderConversionPlan& plan, Conversio
         else {
             spdlog::error("Conversion failed for '{}' ({}); continuing with the remaining files.",
                 CommonUtils::path_to_utf8(record.file->source.lexically_relative(plan.input)), record.errorType);
+            if (plan.maxErrors > 0 && failedFiles == plan.maxErrors) {
+                spdlog::error("Conversion stopped after {} failed file(s) (error limit).", failedFiles);
+                // A job pauses so failed and remaining files continue on resume; otherwise the run fails.
+                if (jobRun.Active()) Jobs::PauseController::Request(Jobs::PauseScope::Item, "error-limit");
+                else {
+                    if (firstFailure.empty()) firstFailure = "LIMIT";
+                    stopRequested = true;
+                }
+            }
         }
     };
     try {

@@ -103,7 +103,9 @@ public:
 		RunLogging::PhaseProgress* progress = nullptr,
 		const std::filesystem::path& progressRoot = {},
 		const std::function<bool(const std::filesystem::path&)>& mayStart = {},
-		const std::function<void(const std::filesystem::path&, const MediaRecord&)>& completed = {});
+		const std::function<void(const std::filesystem::path&, const MediaRecord&)>& completed = {},
+		// Called (possibly concurrently) for each track whose metadata could not be read.
+		const std::function<void(const std::filesystem::path&)>& failed = {});
 	CatalogWorkEstimate EstimateCatalogWork(const std::vector<MediaAlbumListPtr>& batches,
 		const std::map<std::string, MediaRecord>& cachedRecords,
 		const CatalogExtractionSelection& extractionSelection, bool fullRescan) const;

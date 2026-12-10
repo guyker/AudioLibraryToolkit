@@ -314,6 +314,50 @@ int main()
             "files omitted but still present should be retained outside current duplicate scope");
         import(safetyDatabase, options("stable-safety-library", "Safety Library", safetyLibrary), massRemoval);
 
+        // Error policy: a track that failed extraction keeps its previous record and album, is not reconciled
+        // as removed or excluded, and is recorded for review until a later run reads it.
+        const auto failureLibrary = root / "sources" / "failure-library";
+        const auto failureDatabase = root / "database" / "failures.sqlite";
+        createAlbumDirectory(failureLibrary, "Album F");
+        createAlbumDirectory(failureLibrary, "Album G");
+        std::ofstream(failureLibrary / "Album F" / "01 - track.flac", std::ios::binary).put('f');
+        std::ofstream(failureLibrary / "Album G" / "01 - track.flac", std::ios::binary).put('g');
+        const auto failureOptions = options("stable-failure-library", "Failure Library", failureLibrary);
+        import(failureDatabase, failureOptions,
+            { makeAlbum(failureLibrary, "Album F", "Track F"), makeAlbum(failureLibrary, "Album G", "Track G") });
+        auto withFailure = failureOptions;
+        withFailure.failures.push_back({ failureLibrary / "Album G" / "01 - track.flac", failureLibrary / "Album G",
+            "metadata", "metadata_read_failed", "Unreadable FLAC" });
+        CatalogRemovalPreview failurePreview;
+        require(CatalogDatabase::PreviewReconciliation({ makeAlbum(failureLibrary, "Album F", "Track F") },
+                withFailure, failureDatabase, failurePreview) && failurePreview.filesToRemove == 0,
+            "a failed track must not be previewed as removed");
+        import(failureDatabase, withFailure, { makeAlbum(failureLibrary, "Album F", "Track F") });
+        import(failureDatabase, withFailure, { makeAlbum(failureLibrary, "Album F", "Track F") });
+        require(scalarInt(failureDatabase, "SELECT COUNT(*) FROM current_files;") == 2 &&
+                scalarInt(failureDatabase, "SELECT COUNT(*) FROM current_albums;") == 2 &&
+                scalarInt(failureDatabase, "SELECT COUNT(*) FROM catalog_failures;") == 1 &&
+                scalarInt(failureDatabase, "SELECT attempts FROM catalog_failures;") == 2,
+            "a failed track should keep its previous record and album and count repeated failures");
+        std::vector<CatalogFailureInfo> recordedFailures;
+        require(CatalogDatabase::ReadFailures(failureDatabase, {}, recordedFailures, "auto") &&
+                recordedFailures.size() == 1 && recordedFailures[0].relativePath == "Album G/01 - track.flac" &&
+                recordedFailures[0].albumRelativePath == "Album G" && recordedFailures[0].hasPreviousRecord &&
+                recordedFailures[0].code == "metadata_read_failed" &&
+                CatalogDatabase::Validate(failureDatabase, "auto"),
+            "recorded failures should be readable and keep the catalog valid");
+        require(CatalogDatabase::ReadFailures(failureDatabase, { "other-library" }, recordedFailures, "auto") &&
+                recordedFailures.empty(), "failures should be filtered by library ID");
+        auto conflicting = withFailure;
+        conflicting.failures[0].path = failureLibrary / "Album F" / "01 - track.flac";
+        conflicting.failures[0].album = failureLibrary / "Album F";
+        require(!CatalogDatabase::Import({ makeAlbum(failureLibrary, "Album F", "Track F") }, conflicting,
+                failureDatabase, false), "a track cannot be both published and recorded as failed");
+        import(failureDatabase, failureOptions,
+            { makeAlbum(failureLibrary, "Album F", "Track F"), makeAlbum(failureLibrary, "Album G", "Track G") });
+        require(CatalogDatabase::ReadFailures(failureDatabase, {}, recordedFailures, "auto") &&
+                recordedFailures.empty(), "a successful read should clear the recorded failure");
+
         createAlbumDirectory(replacementChildA, "Album A");
         createAlbumDirectory(replacementChildB, "Album B");
         const auto replacementTrackA = replacementChildA / "Album A" / "01 - track.flac";

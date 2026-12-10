@@ -377,6 +377,13 @@ def main():
                             "replaceCatalogs": [{"libraryId": "saved-id", "generation": 2}],
                             "excludedFolders": ["partial"],
                             "configPath": str(root / "first-run" / "config.json")}},
+            {"protocolVersion": 1, "requestId": "max-errors-without-continue", "type": "run",
+             "operation": "catalog", "parameters": {"inputPath": str(input_dir), "maxErrors": 3}},
+            {"protocolVersion": 1, "requestId": "max-errors-out-of-range", "type": "preview",
+             "operation": "convert",
+             "parameters": {"inputPath": str(input_dir), "continueOnError": True, "maxErrors": -1}},
+            {"protocolVersion": 1, "requestId": "catalog-failures-bad-ids", "type": "run",
+             "operation": "catalogFailures", "parameters": {"libraryIds": "id"}},
             {"protocolVersion": 1, "requestId": "configured-inventory", "type": "run",
              "operation": "listCatalogs", "parameters": {"configPath": str(inventory_config)}},
         ]
@@ -426,6 +433,11 @@ def main():
         assert "replaceCatalogs must be a non-empty array" in errors["replace-empty"]["message"], errors
         assert "backupPath" in errors["replace-missing-backup"]["message"], errors
         assert "integer generation" in errors["replace-invalid-generation"]["message"], errors
+        assert "maxErrors requires continueOnError" in errors["max-errors-without-continue"]["message"], errors
+        assert "maxErrors must be an integer" in errors["max-errors-out-of-range"]["message"], errors
+        assert "libraryIds must be an array" in errors["catalog-failures-bad-ids"]["message"], errors
+        assert "catalogFailures" in events[0]["capabilities"], events[0]
+        assert "operation.error-policy.v1" in events[0]["features"], events[0]
         scoped_replacement = next(event for event in events
                                   if event.get("requestId") == "replace-scoped" and
                                   event["type"] == "completed")

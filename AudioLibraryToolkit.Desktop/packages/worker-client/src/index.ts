@@ -21,11 +21,11 @@ export type WorkerRequestOperation = WorkerOperation | "initializeConfig" | "ini
 /** Database panel operations; all require `DATABASE_MAINTENANCE_FEATURE`. */
 export type DatabaseOperation =
   | "databaseInfo" | "checkDatabase" | "backupDatabase" | "catalogStatistics" | "missingFiles"
-  | "optimizeDatabase" | "relocateCatalog" | "pruneCatalog" | "restoreDatabase";
+  | "catalogFailures" | "optimizeDatabase" | "relocateCatalog" | "pruneCatalog" | "restoreDatabase";
 
 export const DATABASE_OPERATIONS: readonly DatabaseOperation[] = [
   "databaseInfo", "checkDatabase", "backupDatabase", "catalogStatistics", "missingFiles",
-  "optimizeDatabase", "relocateCatalog", "pruneCatalog", "restoreDatabase",
+  "catalogFailures", "optimizeDatabase", "relocateCatalog", "pruneCatalog", "restoreDatabase",
 ];
 
 /** Where a requested pause stops: after the current album (default) or after the files already running. */
@@ -33,6 +33,11 @@ export type PauseScope = "album" | "item";
 
 /** Workers advertising this feature accept pause control lines and report `paused` completions. */
 export const PAUSE_FEATURE = "operation.pause.v1";
+/**
+ * Workers advertising this feature accept `maxErrors` for convert and catalog, catalog `continueOnError`,
+ * and the `catalogFailures` database operation.
+ */
+export const ERROR_POLICY_FEATURE = "operation.error-policy.v1";
 /** Workers advertising this feature honor catalog optional-group overrides. */
 export const CATALOG_GROUP_OVERRIDES_FEATURE = "catalog.group-overrides.v1";
 /** Workers advertising this feature support track-level duplicate reports. */
@@ -102,6 +107,33 @@ export interface MissingFilesRecord {
   truncated: boolean;
 }
 
+/** One track that the latest catalog run covering it could not read. */
+export interface CatalogFailure {
+  /** Library-relative path, `/` separated. */
+  path: string;
+  /** Library-relative album path; `.` for the library root. */
+  album: string;
+  stage: string;
+  code: string;
+  message: string;
+  runId: string;
+  firstFailedUtc: string;
+  lastFailedUtc: string;
+  attempts: number;
+  /** A previously committed record of the track is still current in the catalog. */
+  hasPreviousRecord: boolean;
+}
+
+export interface CatalogFailuresRecord {
+  type: "catalogFailures";
+  libraryId: string;
+  name: string;
+  sourcePath: string;
+  failed: number;
+  failures: CatalogFailure[];
+  truncated: boolean;
+}
+
 export interface CatalogPruneRecord {
   type: "catalogPrune";
   libraryId: string;
@@ -117,6 +149,7 @@ export type DatabaseRecord =
   | DatabaseInfoRecord
   | CatalogStatisticsRecord
   | MissingFilesRecord
+  | CatalogFailuresRecord
   | CatalogPruneRecord
   | { type: "databaseCheck"; ok: boolean }
   | { type: "databaseBackup"; backupPath: string }
@@ -125,7 +158,7 @@ export type DatabaseRecord =
   | { type: "catalogRelocated"; libraryId: string; previousPath: string; sourcePath: string; generation: number };
 
 const databaseRecordTypes = new Set([
-  "databaseInfo", "catalogStatistics", "missingFiles", "catalogPrune", "databaseCheck", "databaseBackup",
+  "databaseInfo", "catalogStatistics", "missingFiles", "catalogFailures", "catalogPrune", "databaseCheck", "databaseBackup",
   "databaseOptimized", "databaseRestored", "catalogRelocated",
 ]);
 
@@ -140,6 +173,9 @@ export function parseDatabaseRecords(text: string): DatabaseRecord[] {
       if (value.type === "missingFiles" &&
           (typeof value.libraryId !== "string" || !Array.isArray(value.missingPaths) ||
            !value.missingPaths.every((item: unknown) => typeof item === "string"))) continue;
+      if (value.type === "catalogFailures" &&
+          (typeof value.libraryId !== "string" || !Array.isArray(value.failures) ||
+           !value.failures.every((item: unknown) => isObject(item) && typeof item.path === "string"))) continue;
       records.push(value as unknown as DatabaseRecord);
     } catch {
       // Output may contain non-record text.
@@ -166,6 +202,8 @@ export interface UnfinishedWork {
   total: number;
   completed: number;
   failed: number;
+  /** Output-relative items recorded as failed in this job (older workers may omit it). */
+  failedItems?: string[];
   suspects: string[];
   invocation: Record<string, unknown>;
 }
@@ -181,6 +219,8 @@ export function parseUnfinishedWork(text: string): UnfinishedWork[] {
           typeof value.operation === "string") {
         records.push({
           suspects: [], invocation: {}, ...value,
+          failedItems: Array.isArray(value.failedItems)
+            ? value.failedItems.filter((item: unknown): item is string => typeof item === "string") : [],
         } as unknown as UnfinishedWork);
       }
     } catch {
@@ -376,8 +416,16 @@ export interface WorkerOperationParameters {
   update?: boolean;
   /** Convert with update: choose what to do with existing outputs that the audit cannot verify. */
   unverifiedOutputPolicy?: "rebuild" | "keep";
-  /** Convert: record a failed file and convert the rest instead of stopping. */
+  /**
+   * Convert: record a failed file and convert the rest instead of stopping. Catalog (with
+   * `ERROR_POLICY_FEATURE`): publish readable tracks and record unreadable ones for review and retry.
+   */
   continueOnError?: boolean;
+  /**
+   * With `continueOnError` and `ERROR_POLICY_FEATURE`: stop after this many failed items (0 = no limit);
+   * a job pauses with reason `error-limit` and can be resumed.
+   */
+  maxErrors?: number;
   playlists?: boolean;
   /** Convert to MP3, Opus or AAC: cut single-file albums described by a .cue sheet into tracks. */
   splitCueSheets?: boolean;

@@ -96,6 +96,10 @@ struct CommandLineOptions
     std::vector<std::string> catalogGroupsToInclude;
     std::vector<std::string> catalogGroupsToExclude;
     bool exportCatalogJson{ false };
+    // Catalog error policy for one run: record unreadable tracks and publish the rest; maxErrors (shared with
+    // conversion.maxErrors for convert) stops the run once that many items failed (0 or unset: no limit).
+    bool catalogContinueOnError{ false };
+    std::optional<std::size_t> maxErrors;
     std::optional<std::uint64_t> catalogBaseGeneration; // Internal catalog job replay only.
     bool interactiveCatalogResume{ false };
     // Persistent jobs (F-014): resume <id>, jobs list|dismiss|retry.

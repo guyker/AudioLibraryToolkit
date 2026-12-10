@@ -712,7 +712,8 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
     const std::map<std::string, MediaRecord>* cachedRecords, RunLogging::PhaseProgress* progress,
     const std::filesystem::path& progressRoot,
     const std::function<bool(const std::filesystem::path&)>& mayStart,
-    const std::function<void(const std::filesystem::path&, const MediaRecord&)>& completed)
+    const std::function<void(const std::filesystem::path&, const MediaRecord&)>& completed,
+    const std::function<void(const std::filesystem::path&)>& failed)
 {
 	if (albumListPtr == nullptr || albumListPtr->empty())
 	{
@@ -851,6 +852,7 @@ size_t AlbumCollection::ImportMetadata(std::shared_ptr<DirectoryContentEntryList
                         *target.track->LastErroString
                     });
                 }
+                if (!target.track->catalogRecord && failed) failed(target.path);
 
                 if (pipelineDecode && target.track->catalogRecord &&
                     scanTierRank(target.track->catalogRecord->scanTier) < requestedTier) {

@@ -38,12 +38,28 @@ test("parses job, pause-request and paused completion events", () => {
   assert.throws(() => parse({ type: "job", jobId: 1, operation: "convert", resumed: false }));
 });
 
+test("parses catalog failure records and rejects malformed failures", () => {
+  const failure = { path: "album/bad.flac", album: "album", stage: "metadata", code: "read-failed", message: "x",
+    runId: "r", firstFailedUtc: "t", lastFailedUtc: "t", attempts: 2, hasPreviousRecord: true };
+  const records = parseDatabaseRecords([
+    JSON.stringify({ type: "catalogFailures", libraryId: "a", name: "A", sourcePath: "D:\\A", failed: 1,
+      failures: [failure], truncated: false }),
+    JSON.stringify({ type: "catalogFailures", libraryId: "b", failures: [{ path: 3 }] }),
+    JSON.stringify({ type: "catalogFailures", failures: [] }),
+  ].join("\n"));
+  assert.equal(records.length, 1);
+  assert.equal(records[0].failures[0].attempts, 2);
+});
+
 test("parses unfinished-work records and ignores other output", () => {
   const record = { jobId: "j-1", operation: "repair", status: "interrupted", total: 4, completed: 2 };
   const work = parseUnfinishedWork(`No header\n${JSON.stringify(record)}\n{not json\n{"jobId":1}\n`);
   assert.equal(work.length, 1);
   assert.equal(work[0].status, "interrupted");
   assert.deepEqual(work[0].suspects, []);
+  assert.deepEqual(work[0].failedItems, []);
+  const failed = parseUnfinishedWork(JSON.stringify({ ...record, status: "failed-items", failedItems: ["a.flac", 4] }));
+  assert.deepEqual(failed[0].failedItems, ["a.flac"]);
 });
 
 test("parses catalog inventory records and ignores malformed or non-record output", () => {

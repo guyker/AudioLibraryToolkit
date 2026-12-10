@@ -71,10 +71,16 @@ The workbench contains positioned form text so it scrolls without making the out
 action bar reserves the same native scrollbar gutter without drawing a scrollbar of its own. Primary run, preview,
 search, save and database actions remain visible and aligned with the form. Record-specific actions and backup
 restore stay beside the records or explanations they apply to.
-The status strip remains global while work is active and offers a return action when the user changes pages;
-the page badge describes only that page's last task. Operation failures and transient errors stay in their
-owning page. Away from that page, a compact sticky notice identifies the task and links back to its details; it
-does not repeat the full failure panel on unrelated pages.
+The status strip and **Notifications** control live above the independently scrolling page; the page badge
+describes only that page's last task. Notifications opens a bounded, independently scrollable drawer without
+moving the page title or controls. App-wide folder-selection state, saved-job checks, recovery notices and
+task errors live there instead of stacking below page titles. Full job cards and failure details remain scoped
+to their owning page; elsewhere the drawer identifies their task and links to it. Its count includes outstanding
+notices and saved jobs. New errors and settings-change recovery prompts open the drawer automatically; Close or
+Escape collapses it and returns focus to the trigger. Field validation stays beside the affected control.
+FLAC session-setting sections use full-width disclosure headers with a visible chevron, Expand/Collapse hint,
+hover/focus treatment and a distinct expanded state. Edited counts remain visible while collapsed; opening a
+section changes no setting.
 Removing a row changes configuration only.
 Before removing a source entry from Settings, the renderer explains that its database records and saved-root reservation
 remain. All database actions live in the **Database** panel (`DatabasePanel.tsx`, rail Data › Database), with
@@ -159,10 +165,14 @@ Desktop `inputPaths` is not a worker-protocol field: main dispatches one ordinar
 source, sequentially, with common options and output root. Conversion previews every selected source before one
 confirmation listing the sources; changing selections/options/configuration invalidates the preview, including
 changes during preview. A batch stops on its first failure or cancellation, preserving completed outputs without
-rollback; remaining sources are not started. Exception: a conversion with `continueOnError` whose source finishes with
+rollback; remaining sources are not started. Exception: a conversion or catalog run with `continueOnError` whose source finishes with
 recorded file failures (status `failed` with an exit code) continues with the next source, and the batch reports
 `failed` with the count of such sources. A paused source also stops the batch; later sources are not started and
-are not part of the backend job, so the user reruns them after resuming. Source-index labels and per-source progress resets distinguish the current
+are not part of the backend job, so the user reruns them after resuming. The error-policy choice maps to protocol
+fields only: Stop sends `continueOnError: false`; Continue sends `continueOnError: true`; Pause after N sends both
+and `maxErrors`. The catalog page reads unreadable tracks with the database action `catalogFailures` for the selected
+collections and refreshes it when a run ends; its retry only preselects those collections with a quick rescan and
+the continue policy, and the user starts the run. Source-index labels and per-source progress resets distinguish the current
 worker; the batch's estimated overall fraction weights each source equally, while logs retain the source headings.
 Only the aggregate successful result completes the batch.
 Selected rows display approximate album counts from asynchronous directory enumeration, refreshed on app load and

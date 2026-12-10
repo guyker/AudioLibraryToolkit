@@ -88,6 +88,23 @@ bool getBool(const rapidjson::Value& object, const char* key, bool& value, std::
     return true;
 }
 
+// Error policy limit: 1..100000 failed items, or 0 for no limit; requires continueOnError: true.
+bool getMaxErrors(const rapidjson::Value& object, bool continueOnError, std::optional<std::size_t>& value,
+    std::string& error)
+{
+    if (!object.HasMember("maxErrors")) return true;
+    if (!object["maxErrors"].IsUint64() || object["maxErrors"].GetUint64() > 100000) {
+        error = "maxErrors must be an integer from 0 (no limit) to 100000.";
+        return false;
+    }
+    if (!continueOnError) {
+        error = "maxErrors requires continueOnError: true.";
+        return false;
+    }
+    value = static_cast<std::size_t>(object["maxErrors"].GetUint64());
+    return true;
+}
+
 bool parseTagIssueResolutions(const rapidjson::Value& params, ConversionOptions& conversion,
     std::string& error)
 {
@@ -152,7 +169,7 @@ std::string databaseCommandFor(const std::string& operation)
 {
     static const std::map<std::string, std::string> commands{
         {"databaseInfo", "info"}, {"checkDatabase", "check"}, {"backupDatabase", "backup"},
-        {"catalogStatistics", "statistics"}, {"missingFiles", "missingFiles"},
+        {"catalogStatistics", "statistics"}, {"missingFiles", "missingFiles"}, {"catalogFailures", "catalogFailures"},
         {"optimizeDatabase", "optimize"}, {"relocateCatalog", "relocate"}, {"pruneCatalog", "prune"},
         {"restoreDatabase", "restore"} };
     const auto found = commands.find(operation);
@@ -295,7 +312,8 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             !getString(params, "backupPath", options.catalogBackupPath, false, error)) return false;
         if (databaseCommand == "restore" &&
             !getString(params, "restorePath", options.databaseRestorePath, true, error)) return false;
-        if ((databaseCommand == "statistics" || databaseCommand == "missingFiles") &&
+        if ((databaseCommand == "statistics" || databaseCommand == "missingFiles" ||
+             databaseCommand == "catalogFailures") &&
             params.HasMember("libraryIds")) {
             if (!params["libraryIds"].IsArray()) {
                 error = "libraryIds must be an array.";
@@ -540,6 +558,8 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
             if (!getBool(params, "continueOnError", continueOnError, error)) return false;
             options.conversion.continueOnError = continueOnError;
         }
+        if (!getMaxErrors(params, options.conversion.continueOnError.value_or(false),
+                options.conversion.maxErrors, error)) return false;
         if (params.HasMember("playlists")) {
             bool playlists = false;
             if (!getBool(params, "playlists", playlists, error)) return false;
@@ -663,7 +683,9 @@ bool makeOptions(const rapidjson::Value& request, CommandLineOptions& options,
     else if (operation == "catalog") {
         if (!getBool(params, "fullRescan", options.fullRescan, error)) return false;
         if (!getBool(params, "exportJson", options.exportCatalogJson, error) ||
-            !getBool(params, "allowMassRemoval", options.allowMassRemoval, error)) return false;
+            !getBool(params, "allowMassRemoval", options.allowMassRemoval, error) ||
+            !getBool(params, "continueOnError", options.catalogContinueOnError, error) ||
+            !getMaxErrors(params, options.catalogContinueOnError, options.maxErrors, error)) return false;
         if (params.HasMember("replaceCatalogs")) {
             const auto& replacements = params["replaceCatalogs"];
             if (!replacements.IsArray() || replacements.Empty()) {
@@ -815,7 +837,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         for (const auto* capability : std::array{
                 "convert", "catalog", "duplicates", "trackDuplicates", "listCatalogs", "forgetCatalog",
                 "deleteCatalog", "exportCatalogCsv", "listSourceFolders", "databaseInfo", "checkDatabase", "backupDatabase",
-                "catalogStatistics", "missingFiles", "optimizeDatabase", "relocateCatalog", "pruneCatalog",
+                "catalogStatistics", "missingFiles", "catalogFailures", "optimizeDatabase", "relocateCatalog", "pruneCatalog",
                 "restoreDatabase", "repair", "initializeConfig",
                 "initializeDefaultConfig", "readConfiguration", "validateConfiguration",
                 "saveConfiguration", "checkConfigurationUpgrade", "migrateConfiguration",
@@ -844,6 +866,7 @@ int WorkerProtocol::Run(std::istream& input, std::ostream& output, const Operati
         writer.String("catalog.replace.v1");
         writer.String("catalog.replace-scoped.v1");
         writer.String("operation.pause.v1");
+        writer.String("operation.error-policy.v1");
         writer.EndArray();
     });
 

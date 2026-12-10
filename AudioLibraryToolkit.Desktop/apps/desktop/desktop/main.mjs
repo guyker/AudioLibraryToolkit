@@ -447,7 +447,7 @@ async function deleteCatalogCollection(_event, libraryId, generation, name) {
 }
 
 const databaseActions = new Set(["databaseInfo", "checkDatabase", "backupDatabase", "catalogStatistics",
-  "missingFiles", "optimizeDatabase", "relocateCatalog", "pruneCatalog", "restoreDatabase"]);
+  "missingFiles", "catalogFailures", "optimizeDatabase", "relocateCatalog", "pruneCatalog", "restoreDatabase"]);
 
 function timestampForFile() {
   return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);

@@ -98,8 +98,8 @@ flowchart LR
 
 | Mode | Entry | Notes |
 |---|---|---|
-| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar\|--metadata-sidecar none\|binary\|json\|both] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--metadata-sidecar` chooses the run's sidecar format (`none` rejected for `required`); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run |
-| `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan\|--deep] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports |
+| `convert <input> [--to flac\|mp3\|opus\|aac] [--mp3-quality 0-9] [--bitrate N] [--downmix-to-stereo] [--overwrite\|--update] [--jobs 0-16] [--continue-on-error\|--stop-on-error] [--max-errors N] [--playlists\|--no-playlists] [--lossy-sources skip\|copy\|transcode] [--replaygain off\|track\|album] [--max-artwork-size 0\|64-8192] [--split-cue\|--no-split-cue] [--preset name] [--no-metadata-sidecar\|--metadata-sidecar none\|binary\|json\|both] [--output-dir]` | `RunWithArguments` → `ApplicationServices::Run` → `FolderConvert::ConvertAudioFolderToOutput` | Output `<root>/<normalized-flac\|converted-mp3\|converted-opus\|converted-aac>/<input folder name>`; `--no-metadata-sidecar` is valid only for an `optional` sidecar policy (K-038); `--metadata-sidecar` chooses the run's sidecar format (`none` rejected for `required`); `--jobs`/failure flags override `ParallelJobs`/`ContinueOnError` for one run; `--max-errors N` (with `--continue-on-error`) pauses the job after N failed files |
+| `catalog <library-id-or-path...> [--profile standard\|verify\|analyze] [--include-group name] [--exclude-group name] [--store json,archive] [--full-rescan\|--deep] [--continue-on-error [--max-errors N]] [--allow-mass-removal] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::Catalog` | Preflight selected roots together; publish each library independently to SQLite; optional extraction groups and JSON/FLAC archive exports; `--continue-on-error` publishes readable tracks and records unreadable ones |
 | `catalog-export --library-id <id> [...] [--format csv\|json] [--include field] [--audio-format value] [--finding-code code] [--preview] [--output-dir]` | `ApplicationServices::Run` → `ApplicationServiceOperations::ExportCatalogCsv` | Read-only committed snapshot preview or configurable CSV/JSON export; refuses existing outputs and source/database overlap |
 | `duplicates --library-id <id> ... [--open] [--report <file>]` | `ApplicationServices::Run` → `FindCatalogDuplicates` | Reads committed SQLite snapshots; `--report` writes a new JSON report; opens folders only with `--open` |
 | `track-duplicates --library-id <id> ... --report <file>` | `ApplicationServices::Run` → `FindCatalogTrackDuplicates` | Reports exact byte/PCM track matches from stored SQLite hashes; unavailable hashes remain insufficient evidence |
@@ -590,7 +590,13 @@ mismatched declared track/disc totals without treating the folder as proof of al
 Unavailable properties are omitted, including unknown FLAC STREAMINFO sample counts and MD5 signatures.
 An inaccessible discovered directory, an output write/close error, or an accepted audio track with a read/JSON error or
 without usable sample-rate/channel data fails the scan before installation, preserving the prior generated JSON
-(K-035). TagLib reads use a read-only stream. The menu preview discovers albums without reading track metadata and
+(K-035). Catalog error policy: with `--continue-on-error`/worker `continueOnError`, an unreadable accepted track is
+instead removed from the publication and recorded in the database table `catalog_failures` (created on demand; path,
+stage, code, message, run, first/last failure and attempts per track); its previous record and its album are kept,
+the readable tracks are committed, and the run ends `failed` (exit 1, `catalog-tracks-failed`). A later run of the
+collection that reads the track clears its row (`CatalogDatabase::ReadFailures`, worker `catalogFailures`). With
+`--max-errors N` an active job pauses (`error-limit`) once N tracks failed in the session and publishes nothing.
+Inaccessible directories and output errors still fail the run. TagLib reads use a read-only stream. The menu preview discovers albums without reading track metadata and
 reuses the discovered batches. A scan preview preflight or discovery failure may write a diagnostic report in a safe
 system temporary directory before confirmation, but never installs a catalog. `profile` selects `standard` (default),
 `verify`, or `analyze`; the profile maps to metadata-only, full-decode integrity, or decode plus signal-analysis work.
@@ -923,7 +929,8 @@ database integration fixtures cover the corresponding output paths.
   `ContinueOnError`/`--continue-on-error`/worker `continueOnError`, a failed audio file or companion copy is recorded
   (`status: failed`, per-file `errorType`) and the remaining files are converted; the run ends
   `completed-with-errors` (exit 1, marker removed, folder not renamed). Structural, I/O and unexpected errors still
-  abort. Menu runs continue with the next library and report Partially completed.
+  abort. `--max-errors N`/worker `maxErrors` (requires continue mode) pauses a job run with `pauseReason: error-limit`
+  once N files failed in the session (without a job the run stops); resume retries them. Menu runs continue with the next library and report Partially completed.
 - **Folder playlists (opt-in):** `Conversion.Playlists`/`--playlists`/worker `playlists` adds a `PlannedPlaylist`
   per output folder with audio (`<folder>.m3u8`, entries relative and sorted). Planned after companions so a copied
   source playlist of the same name wins; written last from the destinations that did not fail

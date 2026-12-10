@@ -18,6 +18,34 @@ struct CatalogReplacementApproval
     std::uint64_t generation{ 0 };
 };
 
+// A source track that could not be extracted in a catalog run published under the continue error policy.
+// Its previous committed record (if any) stays current; the failure is kept for review and retry.
+struct CatalogFileFailure
+{
+    std::filesystem::path path; // Absolute source track path inside the library root.
+    std::filesystem::path album; // Absolute album directory; the track's parent when empty.
+    std::string stage;
+    std::string code;
+    std::string message;
+};
+
+// One recorded failure as read back from the catalog.
+struct CatalogFailureInfo
+{
+    std::string libraryUid;
+    std::string libraryName;
+    std::string relativePath;     // '/' separated, relative to the library's current root.
+    std::string albumRelativePath; // '.' for the library root.
+    std::string stage;
+    std::string code;
+    std::string message;
+    std::string runId;            // Latest run that recorded the failure.
+    std::string firstFailedUtc;
+    std::string lastFailedUtc;
+    std::uint64_t attempts{ 0 };
+    bool hasPreviousRecord{ false }; // A previously committed record of the file is still current.
+};
+
 struct CatalogLibraryOptions
 {
     std::string libraryUid;
@@ -32,6 +60,9 @@ struct CatalogLibraryOptions
     SourceFolderScope::Folders excludedFolders;
     std::vector<CatalogReplacementApproval> replacementCatalogs;
     std::filesystem::path replacementBackupPath;
+    // Tracks that failed under the continue error policy. They are omitted from the snapshot without being
+    // reconciled as removed or excluded, and replace this library's recorded failures in the publication scope.
+    std::vector<CatalogFileFailure> failures;
 };
 
 struct CatalogLibraryInfo
@@ -164,6 +195,9 @@ public:
         const std::vector<std::string>& libraryUids, CatalogStatistics& statistics, std::string_view storageKind);
     static bool ReadCurrentFiles(const std::filesystem::path& databasePath, std::string_view libraryUid,
         std::vector<CatalogCurrentFile>& files, std::string_view storageKind);
+    // Recorded extraction failures of the selected libraries (all when empty); none before the first such run.
+    static bool ReadFailures(const std::filesystem::path& databasePath, const std::vector<std::string>& libraryUids,
+        std::vector<CatalogFailureInfo>& failures, std::string_view storageKind);
     // Deletes soft-removed files/albums and runs no longer referenced (never the latest run).
     // A preview reports the same counts and rolls back.
     static bool PruneLibrary(const std::filesystem::path& databasePath, const CatalogLibraryInfo& library,

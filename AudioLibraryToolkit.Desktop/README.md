@@ -41,8 +41,10 @@ The saved policy also applies when resuming. Paused or interrupted (crashed or k
 are listed under **Unfinished work**, where you can resume, retry failed items or dismiss them; the desktop and
 toolkit must be updated together for this feature.
 At startup, the status line **Checking for saved jobs before starting new work…** is shown before new runs are
-allowed. Each job appears under **Unfinished work** on the page of the task that owns it; other pages show a
-compact notice with **View**. **Refresh unfinished work**
+allowed. Open **Notifications** beside operation status to review app notices and **Unfinished work**.
+Job cards and detailed failures appear there when their owning task is selected; other pages show a compact
+notice with **View**. New errors open the drawer automatically; Close or Escape hides it without moving the form.
+**Refresh unfinished work**
 only reloads saved job status; **Resume** actually continues the selected job and may need time to restore
 saved results before processing continues.
 If a job's output drive is unavailable, reconnect it and select **Refresh unfinished work**. Dismissing a

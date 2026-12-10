@@ -1242,7 +1242,7 @@ async function exerciseFlacSession() {
   const hiddenForLossy = true;
   choose(target(), "flac");
   await until(() => document.querySelector(".session-settings"));
-  const sections = [...document.querySelectorAll(".session-group > summary > span")].map((item) => item.textContent);
+  const sections = [...document.querySelectorAll(".session-group > summary > span:first-child")].map((item) => item.textContent);
   const savedValues = { compression: field("CompressionLevel").value, cue: field("Cue").value,
     encoder: JSON.parse(field("ExtraEncoderOptions").value), resampler: field("Resampler.Engine").value };
   const untouchedStatus = status();
@@ -1377,6 +1377,63 @@ async function exerciseTooltips() {
   return output;
 }
 
+async function exerciseNotifications() {
+  const until = async (probe) => {
+    const start = performance.now();
+    while (!probe()) {
+      if (performance.now() - start > 5000) throw Error("Notification UI did not reach expected state");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return probe();
+  };
+  const button = (text) => [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+  await until(() => document.querySelector(".session-group") &&
+    document.querySelector('.run-source-list input:checked') && button("Build catalog") === undefined);
+  const group = document.querySelector(".session-group");
+  const summary = group.querySelector("summary");
+  if (group.open || getComputedStyle(summary, "::before").content === "none" ||
+      getComputedStyle(summary.querySelector(".when-collapsed")).display === "none")
+    throw Error("Collapsed FLAC section lacks visible expansion cues");
+  summary.click();
+  if (!group.open || getComputedStyle(summary.querySelector(".when-expanded")).display === "none" ||
+      getComputedStyle(summary.querySelector(".when-collapsed")).display !== "none")
+    throw Error("Expanded FLAC section lacks a visible collapse state");
+  summary.click();
+  if (group.open) throw Error("FLAC section did not collapse");
+
+  button("Catalog library").click();
+  await until(() => button("Build catalog") && !button("Build catalog").disabled);
+  window.rejectStartOperation = true;
+  button("Build catalog").click();
+  const center = await until(() => {
+    const element = document.querySelector(".notification-center");
+    return element?.open && element.textContent.includes("Fixture worker launch failed") && element;
+  });
+  if (document.querySelector(".workbench .alert, .workbench .operation-failure, .workbench .task-global-notice"))
+    throw Error("Operation-level messages still appear below the page title");
+  const bounds = center.querySelector(".notification-drawer").getBoundingClientRect();
+  if (bounds.left < 0 || bounds.right > innerWidth || bounds.bottom > innerHeight)
+    throw Error(`Notifications exceed viewport: ${JSON.stringify(bounds.toJSON())}`);
+  const before = document.querySelector(".page-head").getBoundingClientRect().top;
+  button("Convert audio").click();
+  await until(() => document.querySelector(".notification-drawer .task-global-notice"));
+  if (!center.textContent.includes("Catalog library needs attention"))
+    throw Error("Other-page failure lost its owning task");
+  button("View details").click();
+  await until(() => document.querySelector(".page-head h1")?.textContent === "Catalog library");
+  button("Close").click();
+  if (center.open || document.activeElement !== center.querySelector("summary"))
+    throw Error("Closing notifications failed to return focus");
+  center.querySelector("summary").click();
+  center.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  if (center.open || document.activeElement !== center.querySelector("summary"))
+    throw Error("Escape failed to close notifications and return focus");
+  if (document.querySelector(".page-head").getBoundingClientRect().top !== before)
+    throw Error("Opening notifications moved the page title");
+  if (window.saveCount !== 0) throw Error("Reviewing notifications or FLAC sections saved configuration");
+  return { width: innerWidth, notificationCount: center.querySelector(".notification-count").textContent };
+}
+
 app.whenReady().then(async () => {
   const directory = mkdtempSync(join(tmpdir(), "configuration-ui-"));
   const preload = join(directory, "fixture.cjs");
@@ -1387,6 +1444,16 @@ app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, width: 1360, height: 900,
     webPreferences: { preload, partition: "configuration-smoke", backgroundThrottling: false } });
   await window.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+  if (process.argv.includes("--notifications-only")) {
+    for (const width of [1360, 760]) {
+      window.setContentSize(width, 900);
+      if (width === 760) await window.loadFile(fileURLToPath(new URL("../build/renderer/index.html", import.meta.url)));
+      console.log(await window.webContents.executeJavaScript(`(${exerciseNotifications})()`));
+    }
+    clearTimeout(timeout);
+    app.exit(0);
+    return;
+  }
   if (process.argv.includes("--tooltips-only")) {
     for (const width of [1360, 760]) {
       window.setContentSize(width, 900);

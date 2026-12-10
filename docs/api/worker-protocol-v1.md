@@ -18,8 +18,8 @@ checks, collision handling, and output safety rules remain authoritative.
 
 | Operation | Required parameters | Optional parameters |
 |---|---|---|
-| `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `unverifiedOutputPolicy` (`rebuild` or `keep`, update only), `jobs` (0-16), `continueOnError`, `playlists`, `noMetadataSidecar`, `metadataSidecar` (`none`, `binary`, `json` or `both`; run-only, overrides `MetadataSidecars` except that `none` is rejected under `required`; not combinable with `noMetadataSidecar: true`), `tagIssueResolutions`, `outputDirectory`, `configPath` |
-| `catalog` | `inputPath` (configured library ID or directory) | `fullRescan`, `profile` (`standard`, `verify`, `analyze`), `groupOverrides` (optional extraction-group booleans), `exportJson`, `archiveFlacMetadata`, `allowMassRemoval`, `replaceCatalogs` (feature `catalog.replace.v1`), `backupPath` (required with `replaceCatalogs`), `outputDirectory`, `configPath` |
+| `convert` | `inputPath` | `target` (`flac`, `mp3`, `opus` or `aac`), `mp3Quality` (0-9, MP3 only), `bitrate` (kbit/s, Opus 6-510 or AAC 32-512), `downmixToStereo`, `overwrite`, `update`, `unverifiedOutputPolicy` (`rebuild` or `keep`, update only), `jobs` (0-16), `continueOnError`, `maxErrors` (0-100000, 0 = no limit; feature `operation.error-policy.v1`, requires `continueOnError: true`), `playlists`, `noMetadataSidecar`, `metadataSidecar` (`none`, `binary`, `json` or `both`; run-only, overrides `MetadataSidecars` except that `none` is rejected under `required`; not combinable with `noMetadataSidecar: true`), `tagIssueResolutions`, `outputDirectory`, `configPath` |
+| `catalog` | `inputPath` (configured library ID or directory) | `fullRescan`, `profile` (`standard`, `verify`, `analyze`), `groupOverrides` (optional extraction-group booleans), `exportJson`, `archiveFlacMetadata`, `continueOnError` and `maxErrors` (feature `operation.error-policy.v1`), `allowMassRemoval`, `replaceCatalogs` (feature `catalog.replace.v1`), `backupPath` (required with `replaceCatalogs`), `outputDirectory`, `configPath` |
 | `duplicates` | `libraryIds` (non-empty array of committed library IDs) | `openFolders`, `reportPath`, `duplicateQuarantinePaths` (string array), `outputDirectory`, `configPath` |
 | `trackDuplicates` | `libraryIds` (non-empty array of committed library IDs), `reportPath` | `configPath` |
 | `listCatalogs` | none | `outputDirectory`, `configPath` |
@@ -27,7 +27,7 @@ checks, collision handling, and output safety rules remain authoritative.
 | `forgetCatalog` | `libraryId`, `generation` (decimal string from inventory) | `outputDirectory`, `configPath` |
 | `deleteCatalog` | `libraryId`, `generation` (decimal string from inventory), `backupPath` | `outputDirectory`, `configPath` |
 | `databaseInfo`, `checkDatabase`, `optimizeDatabase` | none | `configPath` |
-| `catalogStatistics`, `missingFiles` | none | `libraryIds` (string array; default all saved collections), `configPath` |
+| `catalogStatistics`, `missingFiles`, `catalogFailures` | none | `libraryIds` (string array; default all saved collections), `configPath` |
 | `backupDatabase` | `backupPath` | `configPath` |
 | `relocateCatalog` | `libraryId`, `generation`, `newRoot` | `configPath` |
 | `pruneCatalog` | `libraryId`, `generation`; `backupPath` for `run` | `configPath` |
@@ -149,6 +149,8 @@ deleting them. If existing outputs have no trusted manifest or have a different 
 must be `rebuild` or `keep`; `keep` does not make those outputs trusted for future updates. Source snapshots are
 checked before installing results. `update` cannot be combined with `overwrite`. `jobs` sets concurrent encodes for this request (0 automatic) and
 `continueOnError` records failed files and converts the rest; both default to `ParallelJobs` and `ContinueOnError`.
+With `continueOnError: true`, `maxErrors` pauses the job (`pauseReason: "error-limit"`, exit code 3) once that many
+files have failed in the current session; resume retries them and the count starts again.
 `playlists` writes a `<folder>.m3u8` per output folder and defaults to `Playlists`.
 `lossySources` (`skip`|`copy`|`transcode`, lossy targets only; invalid values are rejected) defaults to `LossySources`.
 `replayGain` (`off`|`track`|`album`, lossy targets only; invalid values are rejected) defaults to `ReplayGain`.
@@ -239,12 +241,13 @@ them. Each emits one JSON record per line on the stdout output event, identified
 | `backupDatabase` | `databaseBackup` | `backupPath` |
 | `catalogStatistics` | `catalogStatistics` | `albums`, `files`, `totalBytes`, `totalDurationSeconds`, and count maps `formats`, `sampleRates`, `bitDepths`, `channels`, `missingTags`, `findingSeverities`, `findingCodes` over current records |
 | `missingFiles` | `missingFiles` (one per collection) | `libraryId`, `name`, `sourcePath`, `rootAvailable`, `checked`, `savedFiles`, `missing`, `missingPaths` (at most 1000), `truncated` |
+| `catalogFailures` | `catalogFailures` (one per collection) | `libraryId`, `name`, `sourcePath`, `failed`, `failures` (at most 1000: `path`, `album`, `stage`, `code`, `message`, `runId`, `firstFailedUtc`, `lastFailedUtc`, `attempts`, `hasPreviousRecord`), `truncated` |
 | `optimizeDatabase` | `databaseOptimized` | `bytesBefore`, `bytesAfter` (database plus WAL) |
 | `relocateCatalog` | `catalogRelocated` | `libraryId`, `previousPath`, `sourcePath`, `generation` |
 | `pruneCatalog` | `catalogPrune` | `libraryId`, `preview`, `files`, `albums`, `runs`, `generation`; `backupPath` when run |
 | `restoreDatabase` | `databaseRestored` | `restoredFrom`, `backupPath` |
 
-Info, check, statistics and missing-file checks are read-only; `missingFiles` only tests whether saved paths exist
+Info, check, statistics, missing-file and failure checks are read-only; `missingFiles` only tests whether saved paths exist
 and reports `rootAvailable: false` without checking files when the root is unreachable. Backup paths must be new
 files outside the live database and all configured/saved source roots; the backup is validated after creation.
 `optimizeDatabase` runs `ANALYZE`, `PRAGMA optimize` and `VACUUM`. `relocateCatalog` repoints an active saved
@@ -420,6 +423,14 @@ records are reused. Resume progress events use the original operation's stage we
 unreachable or its drive has less than 1 GiB free; the job's `pauseReason` is then `output-unavailable` or
 `low-disk-space` instead of `user`. Journal/registry write failures log an error and request a safe stop with
 `pauseReason: "job-state-write-failed"`; completed items whose evidence could not be saved may need to run again.
+With `operation.error-policy.v1`, a run given `maxErrors` pauses with `pauseReason: "error-limit"` when that many
+items failed in the session; a catalog run publishes nothing in that case.
+
+**Catalog error policy** (feature `operation.error-policy.v1`). By default (`continueOnError` false) a catalog run that
+cannot read a track publishes nothing and the previous catalog stays unchanged. With `continueOnError: true` it
+publishes every readable track, keeps each unreadable track's previous record (and its album), records the tracks in
+the database and completes as `failed` (exit code 1) with a `catalog-tracks-failed` diagnostic after committing. The
+recorded failures are listed by `catalogFailures` and cleared when a later run of that collection reads the track.
 
 **Unfinished work** (feature `jobs.resume.v1`). `listUnfinishedWork` completes with `output` text containing one JSON
 record per line; ignore other lines. Each record has `jobId`, `operation` (`convert`, `repair`, `catalog`), `status`,

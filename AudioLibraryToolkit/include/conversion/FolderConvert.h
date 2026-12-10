@@ -76,6 +76,7 @@ struct FolderConversionPlan {
     // Resolved run policies.
     bool update{ false };
     bool continueOnError{ false };
+    std::size_t maxErrors{ 0 }; // 0: no limit; only meaningful with continueOnError.
     std::size_t workers{ 1 };
     bool playlists{ false };
     bool splitCueSheets{ false };

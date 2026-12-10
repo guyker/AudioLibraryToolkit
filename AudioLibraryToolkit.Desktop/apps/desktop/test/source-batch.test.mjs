@@ -142,6 +142,16 @@ test("continueOnError conversion runs every source and reports sources with fail
   assert.deepEqual(result.sourceBatch, { completed: 2, failed: 1, total: 3 });
 });
 
+test("continueOnError catalog runs every collection after one completes with unreadable tracks", async () => {
+  let calls = 0;
+  const batch = { ...request, operation: "catalog", parameters: { ...request.parameters, continueOnError: true } };
+  const result = await runSourceBatch(batch, paths, async () =>
+    ++calls === 1 ? { ...success, status: "failed", exitCode: 1, stderr: "track failed" } : success, options());
+  assert.equal(calls, 3);
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.sourceBatch, { completed: 2, failed: 1, total: 3 });
+});
+
 test("cancellation prevents subsequent sources even when the current source finished successfully", async () => {
   const controller = new AbortController();
   let calls = 0;

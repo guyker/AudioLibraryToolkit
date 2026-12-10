@@ -245,12 +245,16 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     convert->add_option("--jobs", options.conversion.jobs,
         "Parallel audio encodes for this run: 0 automatic (up to 8) or 1-16. Defaults to ParallelJobs.")
         ->check(CLI::Range(0, 16));
-    convert->add_flag_function("--continue-on-error", [&options](std::int64_t) {
+    auto* convertContinue = convert->add_flag_function("--continue-on-error", [&options](std::int64_t) {
         options.conversion.continueOnError = true;
     }, "Record failed files in the audit and convert the rest (exit code 1). Defaults to ContinueOnError.");
     convert->add_flag_function("--stop-on-error", [&options](std::int64_t) {
         options.conversion.continueOnError = false;
     }, "Stop at the first failed file, overriding ContinueOnError.")->excludes("--continue-on-error");
+    convert->add_option_function<std::size_t>("--max-errors", [&options](const std::size_t& value) {
+        options.conversion.maxErrors = value;
+    }, "With --continue-on-error: stop after this many failed files (0 = no limit); a job pauses and resumes later.")
+        ->check(CLI::Range(0, 100000))->needs(convertContinue);
     convert->add_flag_function("--playlists", [&options](std::int64_t) {
         options.conversion.playlists = true;
     }, "Write <folder>.m3u8 in each output folder with converted audio. Defaults to Playlists.");
@@ -447,6 +451,13 @@ int ParseCommandLine(int argc, const char* const argv[], CommandLineOptions& opt
     catalog->add_flag("--full-rescan,--deep", options.fullRescan,
         "Deep rescan: re-read every file instead of reusing unchanged committed records (default: quick rescan).");
     catalog->add_flag("--allow-mass-removal", options.allowMassRemoval, "Authorize catalog reconciliation above the safety threshold.");
+    auto* catalogContinue = catalog->add_flag("--continue-on-error", options.catalogContinueOnError,
+        "Publish the readable tracks and record unreadable ones for review and retry (exit code 1). "
+        "By default any unreadable track leaves the previous catalog unchanged.");
+    catalog->add_option_function<std::size_t>("--max-errors", [&options](const std::size_t& value) {
+        options.maxErrors = value;
+    }, "With --continue-on-error: stop after this many unreadable tracks (0 = no limit); a job pauses and resumes later.")
+        ->check(CLI::Range(0, 100000))->needs(catalogContinue);
     add_config_option(catalog, options);
     catalog->callback([&options] {
         options.action = CommandAction::Catalog;

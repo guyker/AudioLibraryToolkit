@@ -310,6 +310,8 @@ struct ConversionOptions
     UpdateUnverifiedOutputPolicy updateUnverifiedOutputPolicy{ UpdateUnverifiedOutputPolicy::Unspecified };
     // Unset runtime choices use Conversion.ContinueOnError / Conversion.ParallelJobs.
     std::optional<bool> continueOnError{};
+    // With continueOnError: stop the run once this many files failed (pausing an active job); 0/unset: no limit.
+    std::optional<std::size_t> maxErrors{};
     int jobs{ -1 }; // -1 configured; 0 automatic; otherwise 1-16 parallel audio encodes.
     // Unset uses Conversion.Playlists: write an .m3u8 per output folder containing audio.
     std::optional<bool> playlists{};
