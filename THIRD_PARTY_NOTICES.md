@@ -16,6 +16,10 @@ Installed licence texts are in the `licenses` directory next to this notice.
 | MSVC runtime (Windows Release) | Microsoft redistribution terms | App-local redistributable runtime selected by CMake `InstallRequiredSystemLibraries`; review the applicable Visual Studio licence and redistributable list. |
 | GCC runtime (Linux) | GPL with GCC Runtime Library Exception where applicable | Installation copies required non-system runtime libraries and available `gcc-*-base` copyright notices. Review the exact packaged dependency inventory. |
 
+The separately installed `AudioLibraryToolkit.Mcp` Python package depends on the
+[MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT). Its Python dependencies are resolved
+independently; distributors of an MCP package must review the licences and notices of their resolved dependencies.
+
 An FFmpeg build can include additional third-party libraries with their own notices and source obligations.
 Distributors must review the exact FFmpeg build, its component licences and corresponding-source requirements;
 this notice alone does not establish distribution compliance. See [FFmpeg's licensing guidance](https://ffmpeg.org/legal.html).

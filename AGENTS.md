@@ -9,6 +9,8 @@ AudioLibraryToolkit is a C++ audio conversion and library-management utility. Th
 libraries. See `AudioLibraryToolkit/README.md` for the toolkit feature overview.
 `AudioLibraryToolkit.Desktop/` is an optional, independently built client with its own `AGENTS.md` and documentation.
 Dependency direction is strictly client to the toolkit's public worker protocol, never toolkit to client.
+`AudioLibraryToolkit.Mcp/` is an independently installed, read-only MCP server consuming the SQLite catalog schema;
+the toolkit does not depend on it. Its contracts are in `AudioLibraryToolkit.Mcp/DESIGN.md`.
 
 The core C++ sources must remain portable across Windows, Linux and macOS. CMake is the only build definition; Visual
 Studio is used through its CMake "Open Folder" support, not a hand-maintained solution. Isolate
@@ -29,6 +31,7 @@ See `.github/instructions/audio-cpp.instructions.md`.
 | `AudioLibraryToolkit/src/`, `AudioLibraryToolkit/include/` | Implementation and headers grouped by responsibility (`app`, `catalog`, `common`, `conversion`, `duplicates`, `media`, `metadata`, `platform`, `repair`); vendored RapidJSON stays under `include/rapidjson/` | `AudioLibraryToolkit/DESIGN.md` component map, then the file |
 | `docs/features/` | Toolkit features (F-xxx): behaviour, entry points, acceptance checks | `docs/features/index.md` |
 | `AudioLibraryToolkit.Desktop/` | Independent desktop workspace, build, docs and knowledge | `AudioLibraryToolkit.Desktop/AGENTS.md` |
+| `AudioLibraryToolkit.Mcp/` | Independent Python MCP server for read-only catalog access | `AudioLibraryToolkit.Mcp/README.md`, `AudioLibraryToolkit.Mcp/DESIGN.md` |
 | `tests/` | Native regression and Python integration tests, registered with CTest | `tests/CMakeLists.txt` |
 | `external/` | Third-party source/SDK dependencies | `CMakeLists.txt` and `cmake/platform/` for expected paths |
 
