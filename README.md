@@ -1,5 +1,8 @@
 # AudioLibraryToolkit repository
 
+A read-only MCP server for GitHub Copilot is available on the `guyker-catalog-mcp-server` branch;
+broader MCP client support is planned.
+
 Three independently built modules live here:
 
 | Module | Purpose | Documentation |
